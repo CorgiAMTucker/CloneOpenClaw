@@ -69,7 +69,9 @@ function collectLegacyDefaultModelAllowRefs(defaults: unknown): string[] | null 
       }
     }
   }
-  const refs = Object.keys(defaults.models).filter((key) => {
+  const allKeys = Object.keys(defaults.models);
+  const hasNonBlankKey = allKeys.some((key) => key.trim().length > 0);
+  const refs = allKeys.filter((key) => {
     const trimmed = key.trim();
     if (trimmed.length === 0) {
       return false;
@@ -81,5 +83,10 @@ function collectLegacyDefaultModelAllowRefs(defaults: unknown): string[] | null 
       parseModelPolicyWildcardRef(trimmed) !== null
     );
   });
-  return refs.length > 0 ? refs : [];
+  // Blank-only maps (every key is whitespace) are unrestricted — return null.
+  // Maps with real keys that were all rejected are fail-closed — return [].
+  if (refs.length > 0) {
+    return refs;
+  }
+  return hasNonBlankKey ? [] : null;
 }
