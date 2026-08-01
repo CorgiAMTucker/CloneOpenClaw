@@ -38,7 +38,10 @@ import {
   writeArchiveStreamToFile,
 } from "./backup-create-stream.js";
 import { writeTarArchiveWithRetry } from "./backup-tar-retry.js";
-import { sweepStaleBackupTempDirectories } from "./backup-temp-sweep.js";
+import {
+  keepBackupTempDirectoryAlive,
+  sweepStaleBackupTempDirectories,
+} from "./backup-temp-sweep.js";
 import { isTransientSqliteBackupPath, isVolatileBackupPath } from "./backup-volatile-filter.js";
 import {
   createBackupLinkCache,
@@ -787,14 +790,19 @@ export async function createBackupArchive(
     log: opts.log,
   });
   const tempDir = await fs.mkdtemp(path.join(tempRoot, "openclaw-backup-"));
+  // Claim both temp dirs for this run: `tar` only reads the staging directory,
+  // so a multi-hour archive would otherwise age it into another run's sweep.
+  const stopTempDirKeepAlive = keepBackupTempDirectoryAlive(tempDir);
   const manifestPath = path.join(tempDir, "manifest.json");
   let publication: BackupArchivePublication;
   try {
     publication = await createBackupArchivePublication(outputPath, opts.log);
   } catch (error) {
+    stopTempDirKeepAlive();
     await fs.rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
     throw error;
   }
+  const stopPublishDirKeepAlive = keepBackupTempDirectoryAlive(publication.stagingDir);
   const tempArchivePath = publication.tempArchivePath;
   const preservedStatePaths = [
     plan.configPath,
@@ -1028,6 +1036,8 @@ export async function createBackupArchive(
       log: opts.log,
     });
   } finally {
+    stopPublishDirKeepAlive();
+    stopTempDirKeepAlive();
     await cleanupBackupArchivePublication(publication, opts.log);
     await fs.rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
   }
