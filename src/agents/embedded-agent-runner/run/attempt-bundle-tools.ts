@@ -17,6 +17,7 @@ import type { prepareEmbeddedAttemptSetup } from "./attempt-setup.js";
 import {
   applyEmbeddedAttemptToolsAllow,
   shouldCreateBundleLspRuntimeForAttempt,
+  listMaterializableMcpServerNames,
   shouldCreateBundleMcpRuntimeForAttempt,
 } from "./attempt-tool-construction-plan.js";
 import type { prepareEmbeddedAttemptToolBase } from "./attempt-tool-prepare.js";
@@ -82,9 +83,10 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
           isRuntimeToolAllowed(definition.function.name, effectiveToolsAllow),
         )
       : providedClientTools;
-  const configuredMcpServerNames = Object.entries(params.attempt.config?.mcp?.servers ?? {})
-    .filter(([, server]) => server && server.enabled !== false)
-    .map(([name]) => name);
+  const configuredMcpServerNames = listMaterializableMcpServerNames({
+    servers: params.attempt.config?.mcp?.servers,
+    toolOverrides: params.attempt.toolOverrides,
+  });
   const bundleMcpEnabled =
     !params.attempt.forceRestartSafeTools &&
     !params.attempt.forceCodeModeReconciliationTools &&
