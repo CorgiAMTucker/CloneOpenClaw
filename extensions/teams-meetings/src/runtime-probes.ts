@@ -19,7 +19,8 @@ const probes = MeetingPlatformAdapter.createRuntimeProbes<
   invalidRequest: teamsMeetingsInvalidRequest,
   resolveTimeoutMs: (input, fallback) =>
     MeetingPlatformAdapter.resolveProbeTimeoutMs(input, fallback, teamsMeetingsInvalidRequest),
-  shouldWaitForListening: (session) => Boolean(session.chrome?.browserTab?.targetId),
+  shouldWaitForListening: (session) =>
+    Boolean(session.chrome?.launched || session.chrome?.browserTab?.targetId),
   talkBackMode: MeetingPlatformAdapter.isTalkBackMode,
 });
 
