@@ -246,6 +246,7 @@
   "realtime-voice-activation",
   "realtime-voice",
   "meeting-runtime",
+  "meeting-runtime-probes",
   "transcripts",
   "media-understanding",
   "media-understanding-runtime",
