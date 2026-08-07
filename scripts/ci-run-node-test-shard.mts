@@ -24,6 +24,7 @@ import { isDirectRunUrl } from "./lib/direct-run.mjs";
 // inner test-projects parallelism 1 so a job never exceeds two Vitest runs;
 // stacking outer and inner parallelism oversubscribes the 4 vCPU runner class.
 const PLAN_CONCURRENCY = 2;
+const PLAN_CONCURRENCY_ENV_KEY = "OPENCLAW_NODE_TEST_PLAN_CONCURRENCY";
 const FS_MODULE_CACHE_PATH_ENV_KEY = "OPENCLAW_VITEST_FS_MODULE_CACHE_PATH";
 const FS_MODULE_CACHE_WRITER_ENV_KEY = "OPENCLAW_VITEST_FS_MODULE_CACHE_WRITER";
 const NODE_COMPILE_CACHE_PATH_ENV_KEY = "NODE_COMPILE_CACHE";
@@ -98,6 +99,21 @@ export function resolveShardPlans(env: NodeJS.ProcessEnv = process.env): ShardPl
     name: plan.shard_name ?? plan.configs?.[0] ?? "group",
     plan,
   }));
+}
+
+export function parsePlanConcurrency(raw: string | undefined) {
+  const text = raw?.trim();
+  if (text === undefined || text === "") {
+    return undefined;
+  }
+  if (!/^\d+$/u.test(text)) {
+    throw new Error(`${PLAN_CONCURRENCY_ENV_KEY} must be a positive integer`);
+  }
+  const value = Number(text);
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new Error(`${PLAN_CONCURRENCY_ENV_KEY} must be a positive integer`);
+  }
+  return value;
 }
 
 export function buildChildEnv(
@@ -307,7 +323,11 @@ export async function runShardPlans(plans: ShardPlan[], options: RunShardOptions
   const baseEnv = options.env ?? process.env;
   const parsedVitestExtraArgs = parseJsonEnv(baseEnv, VITEST_EXTRA_ARGS_ENV_KEY, []);
   const vitestExtraArgs = isStringArray(parsedVitestExtraArgs) ? parsedVitestExtraArgs : [];
-  const concurrency = Math.max(1, options.concurrency ?? PLAN_CONCURRENCY);
+  const requestedConcurrency = options.concurrency ?? PLAN_CONCURRENCY;
+  if (!Number.isSafeInteger(requestedConcurrency) || requestedConcurrency < 1) {
+    throw new Error("Shard plan concurrency must be a positive safe integer");
+  }
+  const concurrency = Math.min(requestedConcurrency, Math.max(1, plans.length));
   const runner = options.runChild ?? runChild;
   const scratchDir = options.scratchDir ?? mkdtempSync(join(tmpdir(), "openclaw-node-shard-"));
   const persistentCacheRoot = baseEnv[FS_MODULE_CACHE_PATH_ENV_KEY]?.trim();
@@ -385,6 +405,15 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
   const plans = resolveShardPlans();
   // Bins holding spawn/signal-timing suites are marked planConcurrency 1 by
   // the planner; overlapping them with a sibling Vitest run causes flakes.
-  const planConcurrency = Number(process.env.OPENCLAW_NODE_TEST_PLAN_CONCURRENCY) || undefined;
-  process.exitCode = await runShardPlans(plans, { concurrency: planConcurrency });
+  const planConcurrency = parsePlanConcurrency(process.env[PLAN_CONCURRENCY_ENV_KEY]);
+  const releaseLock = acquireLocalHeavyCheckLockSync({
+    cwd: process.cwd(),
+    env: process.env,
+    toolName: "test",
+  });
+  try {
+    process.exitCode = await runShardPlans(plans, { concurrency: planConcurrency });
+  } finally {
+    releaseLock();
+  }
 }

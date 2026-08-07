@@ -15,6 +15,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   buildChildEnv,
   clonePersistentCacheSlots,
+  parsePlanConcurrency,
   pruneFsModuleCache,
   resolveShardChildCommand,
   resolveShardPlans,
@@ -37,6 +38,21 @@ afterEach(() => {
 });
 
 describe("scripts/ci-run-node-test-shard.mts", () => {
+  it("rejects malformed plan concurrency values", () => {
+    expect(parsePlanConcurrency(undefined)).toBeUndefined();
+    expect(parsePlanConcurrency("1")).toBe(1);
+    expect(parsePlanConcurrency("01")).toBe(1);
+    expect(() => parsePlanConcurrency("Infinity")).toThrow(
+      "OPENCLAW_NODE_TEST_PLAN_CONCURRENCY must be a positive integer",
+    );
+    expect(() => parsePlanConcurrency("1.5")).toThrow(
+      "OPENCLAW_NODE_TEST_PLAN_CONCURRENCY must be a positive integer",
+    );
+    expect(() => parsePlanConcurrency("0")).toThrow(
+      "OPENCLAW_NODE_TEST_PLAN_CONCURRENCY must be a positive integer",
+    );
+  });
+
   it("launches the current TypeScript child runner directly with Node", () => {
     expect(resolveShardChildCommand(["one.config.ts"], "/runtime/node")).toEqual({
       command: "/runtime/node",
@@ -166,6 +182,26 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
     expect(peakActive).toBeLessThanOrEqual(2);
     expect(seen.map((run) => run.label).toSorted()).toEqual(["a", "b", "c"]);
     expect(new Set(seen.map((run) => run.cache)).size).toBe(3);
+  });
+
+  it("does not create more workers than plans", async () => {
+    const scratchDir = makeScratchDir();
+    let runs = 0;
+    const exitCode = await runShardPlans(
+      [{ kind: "group", name: "one", plan: { configs: ["one.config.ts"] } }],
+      {
+        concurrency: Number.MAX_SAFE_INTEGER,
+        env: {},
+        runChild: async () => {
+          runs += 1;
+          return 0;
+        },
+        scratchDir,
+      },
+    );
+
+    expect(exitCode).toBe(0);
+    expect(runs).toBe(1);
   });
 
   it("runs per-config groups serially through one persistent cache slot", async () => {
