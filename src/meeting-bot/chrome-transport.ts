@@ -11,6 +11,10 @@ import {
   type MeetingAudioRuntime,
 } from "./audio-backend.js";
 import { openMeetingWithBrowser, recoverMeetingBrowserTab } from "./browser-controller.js";
+import {
+  remainingMeetingBrowserDeadlineMs,
+  waitForMeetingBrowserDeadline,
+} from "./browser-deadline.js";
 import { callMeetingBrowserProxyOnNode, resolveMeetingBrowserNode } from "./browser-node.js";
 import { resolveLocalMeetingBrowserRequest } from "./browser-request.js";
 import {
@@ -342,7 +346,6 @@ export function createMeetingChromeTransport<
   async function resolveChromeNode(params: {
     runtime: PluginRuntime;
     requestedNode?: string;
-    deadline?: number;
   }): Promise<string> {
     return await resolveMeetingBrowserNode({
       ...params,
@@ -594,39 +597,42 @@ export function createMeetingChromeTransport<
     trackedTargetId?: string;
     transport: "chrome" | "chrome-node";
     timeoutMs?: number;
-    deadline?: number;
     url?: string;
   }) {
     const deadline =
-      params.deadline ??
-      (params.timeoutMs === undefined ? undefined : Date.now() + Math.max(1, params.timeoutMs));
+      params.timeoutMs === undefined ? undefined : Date.now() + Math.max(1, params.timeoutMs);
     const nodeId =
       params.transport === "chrome-node"
         ? (params.nodeId ??
-          (await resolveChromeNode({
-            runtime: params.runtime,
-            requestedNode: params.config.chromeNode.node,
+          (await waitForMeetingBrowserDeadline(
+            async () =>
+              await resolveChromeNode({
+                runtime: params.runtime,
+                requestedNode: params.config.chromeNode.node,
+              }),
             deadline,
-          })))
+          )))
         : undefined;
+    const callBrowser = nodeId
+      ? async (request: Parameters<MeetingBrowserRequestCaller>[0]) =>
+          await callNodeBrowser({
+            runtime: params.runtime,
+            nodeId,
+            method: request.method,
+            path: request.path,
+            body: request.body,
+            timeoutMs: request.timeoutMs,
+          })
+      : await waitForMeetingBrowserDeadline(
+          async () => await resolveLocalMeetingBrowserRequest(params.runtime),
+          deadline,
+        );
     return {
       transport: params.transport,
       ...(nodeId ? { nodeId } : {}),
       ...(await recoverMeetingBrowserTab({
         adapter: options.platform,
-        callBrowser: nodeId
-          ? async (request) =>
-              await callNodeBrowser({
-                runtime: params.runtime,
-                nodeId,
-                method: request.method,
-                path: request.path,
-                body: request.body,
-                timeoutMs: request.timeoutMs,
-              })
-          : await resolveLocalMeetingBrowserRequest(params.runtime, {
-              deadline,
-            }),
+        callBrowser,
         captureCaptions:
           params.mode === "transcribe" ||
           resolveTranscriptsConfig(params.fullConfig?.transcripts).enabled,
@@ -635,11 +641,10 @@ export function createMeetingChromeTransport<
         meetingSessionId: params.meetingSessionId,
         mode: params.mode,
         readOnly: params.readOnly,
-        deadline,
         requestedMeetingUrl: params.url,
         trackedMeetingUrl: params.trackedMeetingUrl,
         trackedTargetId: params.trackedTargetId,
-        timeoutMs: params.timeoutMs,
+        timeoutMs: remainingMeetingBrowserDeadlineMs(deadline) ?? params.timeoutMs,
       })),
     };
   }

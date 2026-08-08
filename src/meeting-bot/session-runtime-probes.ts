@@ -17,6 +17,13 @@ export type MeetingBrowserRecoveryFailure = {
   message: string;
 };
 
+export type MeetingSessionRuntimeHealthRefreshOptions = {
+  force?: boolean;
+  readOnly?: boolean;
+  timeoutMs?: number;
+  deadline?: number;
+};
+
 type MeetingBrowserRecoveryHealth = MeetingBrowserHealth &
   MeetingPluginProbeHealth & {
     audioInputActive?: boolean;
@@ -105,7 +112,7 @@ type MeetingSessionRuntimeProbeAccess<TSession, TRequest> = {
 
 type MeetingSessionRuntimeHealthRefresh<TSession> = (
   session: TSession,
-  options?: { force?: boolean; readOnly?: boolean; timeoutMs?: number; deadline?: number },
+  options?: MeetingSessionRuntimeHealthRefreshOptions,
 ) => Promise<MeetingBrowserHealthRefreshOutcome>;
 
 type MeetingSessionRuntimeRecoveryFailure<TSession> = (

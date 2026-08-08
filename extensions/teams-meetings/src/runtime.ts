@@ -1,4 +1,5 @@
 import { MeetingPlatformAdapter } from "openclaw/plugin-sdk/meeting-runtime";
+import { createMeetingRuntimeFacadeForProbe } from "openclaw/plugin-sdk/meeting-runtime-probes";
 import type { TeamsMeetingsConfig, TeamsMeetingsMode, TeamsMeetingsTransport } from "./config.js";
 import { testTeamsMeetingListening, testTeamsMeetingSpeech } from "./runtime-probes.js";
 import { getTeamsMeetingsSetupStatus } from "./runtime-setup.js";
@@ -12,7 +13,7 @@ import {
 import { TEAMS_MEETINGS_PLATFORM_ADAPTER } from "./transports/teams-meetings-platform-adapter.js";
 import type { TeamsMeetingsChromeHealth } from "./transports/types.js";
 
-export const TeamsMeetingsRuntime = MeetingPlatformAdapter.createRuntimeFacade<
+export const TeamsMeetingsRuntime = createMeetingRuntimeFacadeForProbe<
   TeamsMeetingsConfig,
   TeamsMeetingsTransport,
   TeamsMeetingsMode,

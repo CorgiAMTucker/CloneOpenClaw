@@ -1,4 +1,5 @@
 import { MeetingPlatformAdapter } from "openclaw/plugin-sdk/meeting-runtime";
+import { createMeetingRuntimeProbesForProbe } from "openclaw/plugin-sdk/meeting-runtime-probes";
 import type { TeamsMeetingsConfig, TeamsMeetingsMode, TeamsMeetingsTransport } from "./config.js";
 import { teamsMeetingsInvalidRequest } from "./errors.js";
 import type {
@@ -7,7 +8,7 @@ import type {
   TeamsMeetingsSession,
 } from "./transports/types.js";
 
-const probes = MeetingPlatformAdapter.createRuntimeProbes<
+const probes = createMeetingRuntimeProbesForProbe<
   TeamsMeetingsConfig,
   TeamsMeetingsMode,
   TeamsMeetingsTransport,

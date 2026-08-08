@@ -366,6 +366,50 @@ describe("google meet chrome transport", () => {
     expect(gatewayRequest).not.toHaveBeenCalled();
   });
 
+  it("does not focus or inspect a tab returned after the probe deadline", async () => {
+    let resolveTabs!: (result: { tabs: Array<Record<string, unknown>> }) => void;
+    const tabs = new Promise<{ tabs: Array<Record<string, unknown>> }>((resolve) => {
+      resolveTabs = resolve;
+    });
+    const gatewayRequest = vi.fn(async (_method, params) => {
+      if (params.path === "/tabs") {
+        return await tabs;
+      }
+      if (params.path === "/tabs/focus" || params.path === "/act") {
+        return { ok: true };
+      }
+      throw new Error(`unexpected browser request path ${String(params.path)}`);
+    });
+    const recovery = recoverCurrentMeetTab({
+      runtime: browserRuntime(gatewayRequest),
+      config: resolveGoogleMeetConfig({}),
+      timeoutMs: 5,
+      trackedMeetingUrl: "https://meet.google.com/abc-defg-hij",
+      trackedTargetId: "meet-tab",
+      url: "https://meet.google.com/abc-defg-hij",
+    }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 20);
+    });
+    resolveTabs({
+      tabs: [
+        {
+          targetId: "meet-tab",
+          title: "Meet",
+          url: "https://meet.google.com/abc-defg-hij?hl=en",
+        },
+      ],
+    });
+
+    await expect(recovery).resolves.toEqual(expect.any(Error));
+    expect(String(await recovery)).toContain("timed out");
+    expect(gatewayRequest.mock.calls.map(([, params]) => params.path)).toEqual(["/tabs"]);
+  });
+
   it("does not start Gateway discovery after the probe deadline", async () => {
     const gatewayRequest = vi.fn(async () => ({ tabs: [] }));
     const isAvailable = vi.fn(async () => true);

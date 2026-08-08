@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginRuntime, RuntimeLogger } from "../plugins/runtime/types.js";
 import type { createMeetingRealtimeEngineBindings } from "./agent-consult.js";
@@ -124,6 +124,23 @@ const cases = [
   { name: "Teams", preserveTrackedBrowserOnEngineFailure: false, expectedLeaves: 1 },
   { name: "Zoom", preserveTrackedBrowserOnEngineFailure: true, expectedLeaves: 0 },
 ] as const;
+
+describe("meeting Chrome transport public contract", () => {
+  it("keeps the probe deadline private", () => {
+    type TestTransport = ReturnType<
+      typeof createMeetingChromeTransport<
+        TestConfig,
+        TestMode,
+        MeetingBrowserHealth,
+        MeetingTranscriptSnapshot
+      >
+    >;
+    type RecoveryOptions = Parameters<TestTransport["recoverCurrentTab"]>[0];
+
+    expectTypeOf<Extract<keyof RecoveryOptions, "deadline">>().toEqualTypeOf<never>();
+    expectTypeOf<RecoveryOptions["timeoutMs"]>().toEqualTypeOf<number | undefined>();
+  });
+});
 
 describe.each(cases)("$name Chrome transport parity", (testCase) => {
   beforeEach(() => {

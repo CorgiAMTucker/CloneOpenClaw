@@ -1,5 +1,14 @@
 /** Private bundled seam for lifecycle-owned meeting probe freshness. */
 
+export {
+  remainingMeetingBrowserDeadlineMs,
+  waitForMeetingBrowserDeadline,
+} from "../meeting-bot/browser-deadline.js";
+export {
+  createMeetingRuntimeProbesForProbe,
+  type MeetingProbeContextForProbe,
+} from "../meeting-bot/runtime-probes.js";
+export { createMeetingRuntimeFacadeForProbe } from "../meeting-bot/runtime-facade.js";
 import {
   getMeetingSessionRuntimeProbeAccess,
   recordNonAuthoritativeMeetingBrowserRecoveryFailure,
@@ -7,6 +16,7 @@ import {
   type MeetingBrowserHealthRefreshOutcome,
   type MeetingBrowserRecoveryFailure,
   type MeetingSessionProbeJoinResult,
+  type MeetingSessionRuntimeHealthRefreshOptions,
 } from "../meeting-bot/session-runtime-probes.js";
 import type {
   MeetingBrowserHealth,
@@ -18,6 +28,7 @@ export type {
   MeetingBrowserHealthRefreshOutcome,
   MeetingBrowserRecoveryFailure,
   MeetingSessionProbeJoinResult,
+  MeetingSessionRuntimeHealthRefreshOptions,
 };
 
 type MeetingSessionJoinRuntimeForProbe<TSession, TRequest> = {
@@ -27,7 +38,7 @@ type MeetingSessionJoinRuntimeForProbe<TSession, TRequest> = {
 type MeetingSessionHealthRuntimeForProbe<TSession> = {
   refreshBrowserHealth(
     session: TSession,
-    options?: { force?: boolean; readOnly?: boolean; timeoutMs?: number; deadline?: number },
+    options?: MeetingSessionRuntimeHealthRefreshOptions,
   ): Promise<void>;
   refreshCaptionHealth(session: TSession): Promise<void>;
 };
@@ -83,7 +94,7 @@ export function registerMeetingSessionRuntimeHealthRefreshForProbe<TSession>(
   runtime: MeetingSessionHealthRuntimeForProbe<TSession>,
   refresh: (
     session: TSession,
-    options?: { force?: boolean; readOnly?: boolean; timeoutMs?: number; deadline?: number },
+    options?: MeetingSessionRuntimeHealthRefreshOptions,
   ) => Promise<MeetingBrowserHealthRefreshOutcome>,
 ): void {
   registerMeetingSessionRuntimeHealthRefresh(runtime, refresh);

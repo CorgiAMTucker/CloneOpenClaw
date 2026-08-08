@@ -289,7 +289,7 @@ describe("official external plugin catalog", () => {
     expect(resolveOfficialExternalPluginInstall(expectCatalogEntry("google-meet"))).toEqual({
       npmSpec: "@openclaw/google-meet",
       defaultChoice: "npm",
-      minHostVersion: ">=2026.7.2",
+      minHostVersion: ">=2026.8.1",
     });
   });
 
