@@ -87,7 +87,7 @@ describe("Microsoft Teams meeting runtime probes", () => {
 
   it("bounds a blocked caption refresh by the per-request listening timeout", async () => {
     vi.useFakeTimers();
-    vi.setSystemTime(0);
+    vi.setSystemTime(1_000);
     const session = {
       agentId: "main",
       chrome: { health: { inCall: true }, launched: true },
@@ -118,8 +118,8 @@ describe("Microsoft Teams meeting runtime probes", () => {
     const result = await pending;
 
     expect(result.listenTimedOut).toBe(true);
-    expect(refreshCaptionHealth).toHaveBeenCalledWith(session, 300);
-    expect(Date.now()).toBe(350);
+    expect(refreshCaptionHealth).toHaveBeenCalledWith(session, 1_300);
+    expect(Date.now()).toBe(1_350);
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -311,7 +311,7 @@ describe("Microsoft Teams meeting runtime probes", () => {
 
   it("does not accept caption progress that arrives after the listening deadline", async () => {
     vi.useFakeTimers();
-    vi.setSystemTime(0);
+    vi.setSystemTime(1_000);
     const session = {
       agentId: "main",
       chrome: { health: { inCall: true }, launched: true },

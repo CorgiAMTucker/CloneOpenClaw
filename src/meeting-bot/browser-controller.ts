@@ -516,7 +516,6 @@ export async function recoverMeetingBrowserTab<
   mode: Mode;
   requestedMeetingUrl: string | undefined;
   readOnly?: boolean;
-  deadline?: number;
   timeoutMs?: number;
   trackedMeetingUrl: string | undefined;
   trackedTargetId: string | undefined;
@@ -533,8 +532,7 @@ export async function recoverMeetingBrowserTab<
       ? configuredTimeoutMs
       : Math.max(1, Math.min(configuredTimeoutMs, params.timeoutMs));
   const deadline = params.timeoutMs === undefined ? undefined : Date.now() + timeoutMs;
-  const recoveryDeadline = params.deadline ?? deadline;
-  const tabsTimeoutMs = remainingMeetingBrowserDeadlineMs(recoveryDeadline) ?? timeoutMs;
+  const tabsTimeoutMs = remainingMeetingBrowserDeadlineMs(deadline) ?? timeoutMs;
   const tabs = asMeetingBrowserTabs(
     await params.callBrowser({
       method: "GET",
@@ -542,7 +540,7 @@ export async function recoverMeetingBrowserTab<
       timeoutMs: Math.min(tabsTimeoutMs, 5_000),
     }),
   );
-  if (isMeetingBrowserDeadlinePast(recoveryDeadline)) {
+  if (isMeetingBrowserDeadlinePast(deadline)) {
     throw new Error(MEETING_BROWSER_RECOVERY_TIMEOUT_MESSAGE);
   }
   const trackedCandidate = params.trackedTargetId
@@ -591,7 +589,7 @@ export async function recoverMeetingBrowserTab<
     callBrowser: params.callBrowser,
     captureCaptions: params.captureCaptions,
     config: params.config,
-    ...(recoveryDeadline === undefined ? {} : { deadline: recoveryDeadline }),
+    ...(deadline === undefined ? {} : { deadline }),
     meetingSessionId: params.meetingSessionId,
     mode: params.mode,
     readOnly: params.readOnly,

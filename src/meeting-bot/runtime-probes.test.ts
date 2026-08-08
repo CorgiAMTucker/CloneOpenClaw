@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { MeetingPlatformAdapter } from "./platform-adapter.js";
-import { createMeetingRuntimeProbes } from "./runtime-probes.js";
+import {
+  createMeetingRuntimeProbes,
+  createMeetingRuntimeProbesForProbe,
+} from "./runtime-probes.js";
 import type { MeetingBrowserHealth } from "./session-types.js";
 
 type Mode = "agent" | "bidi" | "transcribe";
@@ -68,7 +71,7 @@ const cases = [
 
 describe.each(cases)("$name meeting runtime probe parity", (testCase) => {
   const createProbes = () =>
-    createMeetingRuntimeProbes<Config, Mode, Transport, Health, Session, Request>({
+    createMeetingRuntimeProbesForProbe<Config, Mode, Transport, Health, Session, Request>({
       defaultSpeechMessage: `Say exactly: ${testCase.name} speech test complete.`,
       invalidRequest: (message) => {
         const error = new Error(message);
@@ -497,6 +500,53 @@ describe.each(cases)("$name meeting runtime probe parity", (testCase) => {
         manualAction: authoritativeAction,
       });
       expect(refreshCaptionHealth).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("public meeting runtime probe compatibility", () => {
+  it("keeps caption refresh callbacks on the remaining-time contract", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    try {
+      const session: Session = {
+        id: "public-timeout",
+        chrome: { health: {}, launched: true },
+      };
+      const refreshCaptionHealth = vi.fn(
+        async (_context: unknown, _session: Session, _timeoutMs: number) => {
+          session.chrome!.health = { transcriptLines: 1 };
+        },
+      );
+      const probes = createMeetingRuntimeProbes<Config, Mode, Transport, Health, Session, Request>({
+        defaultSpeechMessage: "Say exactly: public probe compatibility.",
+        invalidRequest: (message) => new Error(message),
+        refreshCaptionHealth,
+        resolveTimeoutMs: () => 300,
+        shouldWaitForListening: () => true,
+        talkBackMode: MeetingPlatformAdapter.isTalkBackMode,
+      });
+      const context = {
+        config: { defaultMode: "agent" as const, chrome: { joinTimeoutMs: 300 }, chromeNode: {} },
+        resolveAgentId: () => "main",
+        list: () => [],
+        join: vi.fn(async () => ({ session })),
+        isReusable: () => false,
+        hasHealthHandle: () => false,
+        refreshHealth: vi.fn(),
+        refreshCaptionHealth: vi.fn(async () => {}),
+      };
+
+      await expect(
+        probes.testListening(context, {
+          url: "https://example.test/meeting",
+          mode: "transcribe",
+          timeoutMs: 300,
+        }),
+      ).resolves.toMatchObject({ listenVerified: true });
+      expect(refreshCaptionHealth).toHaveBeenCalledWith(context, session, 300);
     } finally {
       vi.useRealTimers();
     }

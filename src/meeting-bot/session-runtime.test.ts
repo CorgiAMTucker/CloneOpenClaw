@@ -227,6 +227,13 @@ describe("MeetingSessionRuntime caption health compatibility", () => {
     expectTypeOf<ReturnType<TestRuntimeOptions["refreshBrowserHealth"]>>().toEqualTypeOf<
       Promise<void>
     >();
+    expectTypeOf<Parameters<TestRuntimeOptions["refreshBrowserHealth"]>[1]>().toEqualTypeOf<
+      { force?: boolean; readOnly?: boolean } | undefined
+    >();
+    type TestRuntime = ReturnType<typeof createTestRuntime>["runtime"];
+    expectTypeOf<Parameters<TestRuntime["refreshBrowserHealth"]>[1]>().toEqualTypeOf<
+      { force?: boolean; readOnly?: boolean } | undefined
+    >();
   });
 
   it("keeps the legacy void method while exposing the probe refresh outcome", async () => {

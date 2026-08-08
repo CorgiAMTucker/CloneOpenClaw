@@ -19,6 +19,7 @@ import {
   registerMeetingSessionRuntimeProbeAccess,
   type MeetingBrowserHealthRefreshOutcome,
   type MeetingSessionProbeJoinResult,
+  type MeetingSessionRuntimeHealthRefreshOptions,
 } from "./session-runtime-probes.js";
 import type {
   MeetingSessionLeaveResult,
@@ -30,7 +31,6 @@ import { MeetingSessionTranscriptStore } from "./session-transcript-store.js";
 import type {
   MeetingBrowserHealth,
   MeetingBrowserTab,
-  MeetingPluginJoinResult,
   MeetingResolvedJoin,
   MeetingSessionRecord,
 } from "./session-types.js";
@@ -166,7 +166,7 @@ export class MeetingSessionRuntime<
     );
   }
 
-  async join(request: TRequest): Promise<MeetingPluginJoinResult<TSession>> {
+  async join(request: TRequest): Promise<{ session: TSession; spoken?: boolean }> {
     const {
       browserHealthChecked: _browserHealthChecked,
       manualActionIsAuthoritative: _manualActionIsAuthoritative,
@@ -302,14 +302,14 @@ export class MeetingSessionRuntime<
 
   async refreshBrowserHealth(
     session: TSession,
-    options: { force?: boolean; readOnly?: boolean; timeoutMs?: number; deadline?: number } = {},
+    options: { force?: boolean; readOnly?: boolean } = {},
   ): Promise<void> {
     await this.#refreshBrowserHealth(session, options);
   }
 
   async #refreshBrowserHealth(
     session: TSession,
-    options: { force?: boolean; readOnly?: boolean; timeoutMs?: number; deadline?: number } = {},
+    options: MeetingSessionRuntimeHealthRefreshOptions = {},
   ): Promise<MeetingBrowserHealthRefreshOutcome> {
     return await this.#browserHealthRefreshLock.run(
       session.id,
@@ -319,7 +319,7 @@ export class MeetingSessionRuntime<
 
   async #refreshBrowserHealthUnlocked(
     session: TSession,
-    options: { force?: boolean; readOnly?: boolean; timeoutMs?: number; deadline?: number },
+    options: MeetingSessionRuntimeHealthRefreshOptions,
   ): Promise<MeetingBrowserHealthRefreshOutcome> {
     if (
       this.#sessions.get(session.id) !== session ||
@@ -348,7 +348,10 @@ export class MeetingSessionRuntime<
     ) ??
       (async () =>
         normalizeMeetingBrowserHealthRefreshOutcome(
-          await this.options.refreshBrowserHealth(session, options),
+          await this.options.refreshBrowserHealth(session, {
+            ...(options.force === undefined ? {} : { force: options.force }),
+            ...(options.readOnly === undefined ? {} : { readOnly: options.readOnly }),
+          }),
         ))());
     if (
       this.#sessions.get(session.id) !== session ||

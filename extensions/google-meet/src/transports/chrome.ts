@@ -14,6 +14,10 @@ import {
   startMeetingRealtimeEngine,
   type MeetingRealtimeAudioEngineHandle,
 } from "openclaw/plugin-sdk/meeting-runtime";
+import {
+  remainingMeetingBrowserDeadlineMs,
+  waitForMeetingBrowserDeadline,
+} from "openclaw/plugin-sdk/meeting-runtime-probes";
 import { addTimerTimeoutGraceMs } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import type { RuntimeLogger } from "openclaw/plugin-sdk/plugin-runtime";
@@ -413,17 +417,17 @@ export async function recoverCurrentMeetTab(params: {
     transport: "chrome",
     ...(await recoverMeetingBrowserTab({
       adapter: GOOGLE_MEET_PLATFORM_ADAPTER,
-      callBrowser: await resolveLocalMeetingBrowserRequest(params.runtime, {
+      callBrowser: await waitForMeetingBrowserDeadline(
+        async () => await resolveLocalMeetingBrowserRequest(params.runtime),
         deadline,
-      }),
+      ),
       captureCaptions: shouldCaptureCaptions(params.mode ?? "bidi", params.fullConfig),
       config: params.config.chrome,
       locationLabel: "in local Chrome",
       mode: params.mode ?? "bidi",
       readOnly: params.readOnly,
-      deadline,
       requestedMeetingUrl: params.url,
-      timeoutMs: params.timeoutMs,
+      timeoutMs: remainingMeetingBrowserDeadlineMs(deadline) ?? params.timeoutMs,
       trackedMeetingUrl: params.trackedMeetingUrl,
       trackedTargetId: params.trackedTargetId,
     })),
@@ -477,9 +481,8 @@ export async function recoverCurrentMeetTabOnNode(params: {
       locationLabel: "on the selected Chrome node",
       mode: params.mode ?? "bidi",
       readOnly: params.readOnly,
-      deadline,
       requestedMeetingUrl: params.url,
-      timeoutMs: params.timeoutMs,
+      timeoutMs: remainingMeetingBrowserDeadlineMs(deadline) ?? params.timeoutMs,
       trackedMeetingUrl: params.trackedMeetingUrl,
       trackedTargetId: params.trackedTargetId,
     })),

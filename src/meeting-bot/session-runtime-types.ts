@@ -101,7 +101,7 @@ export type MeetingSessionRuntimeOptions<
   releaseBrowserTab(session: TSession): Promise<boolean | undefined>;
   refreshBrowserHealth(
     session: TSession,
-    options?: { force?: boolean; readOnly?: boolean; timeoutMs?: number; deadline?: number },
+    options?: { force?: boolean; readOnly?: boolean },
   ): Promise<void>;
   refreshStatus(session: TSession): Promise<void>;
   refreshReusableSession(

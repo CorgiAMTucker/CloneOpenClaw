@@ -1,5 +1,8 @@
 import { MeetingPlatformAdapter } from "openclaw/plugin-sdk/meeting-runtime";
-import type { MeetingBrowserHealthRefreshOutcome } from "openclaw/plugin-sdk/meeting-runtime-probes";
+import {
+  createMeetingRuntimeProbesForProbe,
+  type MeetingBrowserHealthRefreshOutcome,
+} from "openclaw/plugin-sdk/meeting-runtime-probes";
 import type { GoogleMeetConfig, GoogleMeetMode, GoogleMeetTransport } from "./config.js";
 import { normalizeMeetUrl } from "./meet-url.js";
 import type {
@@ -41,7 +44,7 @@ function resolveProbeTimeoutMs(input: number | undefined, fallback: number): num
   return Math.min(Math.trunc(input), 120_000);
 }
 
-const probes = MeetingPlatformAdapter.createRuntimeProbes<
+const probes = createMeetingRuntimeProbesForProbe<
   GoogleMeetConfig,
   GoogleMeetMode,
   GoogleMeetTransport,
