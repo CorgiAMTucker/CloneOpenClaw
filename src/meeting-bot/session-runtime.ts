@@ -1,4 +1,3 @@
-import type { RuntimeLogger } from "../plugins/runtime/types.js";
 import type {
   TranscriptStartRequest,
   TranscriptsStartResult,
@@ -22,9 +21,9 @@ import {
   type MeetingSessionProbeJoinResult,
 } from "./session-runtime-probes.js";
 import type {
-  MeetingBrowserSessionView,
+  MeetingSessionLeaveResult,
   MeetingSessionRuntimeHandles,
-  MeetingSessionRuntimeJoinContext,
+  MeetingSessionRuntimeOptions,
 } from "./session-runtime-types.js";
 import { evaluateMeetingSpeechReadiness } from "./session-speech-readiness.js";
 import { MeetingSessionTranscriptStore } from "./session-transcript-store.js";
@@ -34,102 +33,15 @@ import type {
   MeetingPluginJoinResult,
   MeetingResolvedJoin,
   MeetingSessionRecord,
-  MeetingTranscriptSnapshot,
 } from "./session-types.js";
-import type { MeetingDurableTranscriptsOptions } from "./transcripts-bridge.js";
 export type {
   MeetingBrowserSessionView,
+  MeetingSessionLeaveResult,
   MeetingSessionRuntimeHandles,
   MeetingSessionRuntimeJoinContext,
+  MeetingSessionRuntimeMessages,
+  MeetingSessionRuntimeOptions,
 } from "./session-runtime-types.js";
-
-export type MeetingSessionRuntimeMessages<TSpeechBlockedReason extends string> = {
-  previousBrowserLeaveFailed: string;
-  reassignedSessionNote: string;
-  reusedSessionNote: string;
-  replacementBrowserLeaveFailed: string;
-  speechBlockedFallback: string;
-  speech: {
-    audioBridgeUnavailable: string;
-    browserUnverified: string;
-    microphoneMuted: string;
-    microphoneMutedReason: TSpeechBlockedReason;
-    notInCall: string;
-    notInCallReason: TSpeechBlockedReason;
-    browserUnverifiedReason: TSpeechBlockedReason;
-    audioBridgeUnavailableReason: TSpeechBlockedReason;
-  };
-};
-
-export type MeetingSessionRuntimeOptions<
-  TSession extends MeetingSessionRecord<TTransport, TMode>,
-  TRequest,
-  TTransport extends string,
-  TMode extends string,
-  THealth extends MeetingBrowserHealth<TManualReason, TSpeechBlockedReason>,
-  TTab extends MeetingBrowserTab,
-  TManualReason extends string,
-  TSpeechBlockedReason extends string,
-> = {
-  logger: RuntimeLogger;
-  logScope: string;
-  formatError(error: unknown): string;
-  messages: MeetingSessionRuntimeMessages<TSpeechBlockedReason>;
-  reuseExistingBrowserTab: boolean;
-  waitForInCallMs: number;
-  joinTimeoutMs: number;
-  transientSpeechBlockedReasons: ReadonlySet<TSpeechBlockedReason>;
-  resolveJoin(request: TRequest): MeetingResolvedJoin<TTransport, TMode>;
-  createSession(params: {
-    request: TRequest;
-    resolved: MeetingResolvedJoin<TTransport, TMode>;
-    createdAt: string;
-  }): TSession;
-  resolveSpeechInstructions(request: TRequest): string | undefined;
-  isBrowserTransport(transport: TTransport): boolean;
-  isTalkBackMode(mode: TMode): boolean;
-  isTranscribeMode(mode: TMode): boolean;
-  sameMeetingUrl(left: string | undefined, right: string | undefined): boolean;
-  normalizeMeetingUrlForReuse(url: string): string | undefined;
-  getBrowser(session: TSession): MeetingBrowserSessionView<THealth, TTab> | undefined;
-  setBrowserTab(session: TSession, tab: TTab | undefined): void;
-  setBrowserHealth(session: TSession, health: THealth | undefined): void;
-  joinTransport(params: {
-    request: TRequest;
-    session: TSession;
-    context: MeetingSessionRuntimeJoinContext<TSession, TTransport, TMode, THealth, TTab>;
-  }): Promise<{ delegatedSpoken?: boolean }>;
-  releaseBrowserTab(session: TSession): Promise<boolean | undefined>;
-  refreshBrowserHealth(
-    session: TSession,
-    options?: { force?: boolean; readOnly?: boolean; timeoutMs?: number; deadline?: number },
-  ): Promise<void>;
-  refreshStatus(session: TSession): Promise<void>;
-  refreshReusableSession(
-    session: TSession,
-    request: TRequest,
-    resolved: MeetingResolvedJoin<TTransport, TMode>,
-  ): Promise<{ keepBrowserTab: boolean } | void>;
-  ensureRealtimeBridge(
-    session: TSession,
-  ): Promise<MeetingSessionRuntimeHandles<THealth> | undefined>;
-  captureTranscript(
-    session: TSession,
-    options?: { finalize?: boolean },
-  ): Promise<MeetingTranscriptSnapshot | undefined>;
-  speakViaTransport(
-    session: TSession,
-    instructions?: string,
-  ): Promise<{ handled: boolean; spoken: boolean } | undefined>;
-  defaultSpeechInstructions?: string;
-  durableTranscripts?: MeetingDurableTranscriptsOptions;
-};
-
-export type MeetingSessionLeaveResult<TSession> = {
-  found: boolean;
-  session?: TSession;
-  browserLeft?: boolean;
-};
 
 const nowIso = () => new Date().toISOString();
 

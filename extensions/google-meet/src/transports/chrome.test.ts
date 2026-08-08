@@ -356,7 +356,9 @@ describe("google meet chrome transport", () => {
       (error: unknown) => error,
     );
 
-    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 20);
+    });
     resolveAvailability(true);
 
     await expect(recovery).resolves.toEqual(expect.any(Error));
@@ -400,7 +402,9 @@ describe("google meet chrome transport", () => {
       (error: unknown) => error,
     );
 
-    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 20);
+    });
     resolveNodes({
       nodes: [
         {

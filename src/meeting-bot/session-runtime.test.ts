@@ -1,254 +1,15 @@
-import fs from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
-import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
-import { TranscriptsStore } from "../transcripts/store.js";
-import { createMeetingSession } from "./session-factory.js";
+import { describe, expect, expectTypeOf, it, vi } from "vitest";
+import { getMeetingSessionRuntimeProbeAccess } from "./session-runtime-probes.js";
+import type { MeetingSessionRuntimeOptions } from "./session-runtime.js";
 import {
-  getMeetingSessionRuntimeProbeAccess,
-  registerMeetingSessionRuntimeHealthRefresh,
-  type MeetingBrowserHealthRefreshOutcome,
-} from "./session-runtime-probes.js";
-import {
-  MeetingSessionRuntime,
-  type MeetingSessionRuntimeJoinContext,
-  type MeetingSessionRuntimeOptions,
-} from "./session-runtime.js";
-import type {
-  MeetingBrowserHealth,
-  MeetingBrowserTab,
-  MeetingSessionRecord,
-} from "./session-types.js";
-
-type TestTransport = "chrome";
-type TestMode = "agent";
-type TestRequest = { url: string; agentId: string };
-type TestSession = MeetingSessionRecord<TestTransport, TestMode> & {
-  browser?: {
-    launched: boolean;
-    tab?: MeetingBrowserTab;
-    health?: MeetingBrowserHealth;
-    hasAudioBridge?: boolean;
-  };
-};
-type TestJoinContext = MeetingSessionRuntimeJoinContext<
-  TestSession,
-  TestTransport,
-  TestMode,
-  MeetingBrowserHealth,
-  MeetingBrowserTab
->;
-
-describe("createMeetingSession", () => {
-  it.each([
-    {
-      mode: "agent" as const,
-      provider: undefined,
-      transcriptionProvider: "deepgram",
-    },
-    {
-      mode: "bidi" as const,
-      provider: "openai-realtime",
-      transcriptionProvider: undefined,
-    },
-  ])("preserves $mode realtime session fields", ({ mode, provider, transcriptionProvider }) => {
-    const session = createMeetingSession({
-      platform: {
-        id: "test-meeting",
-        displayName: "Test Meeting",
-        logScope: "[test-meeting]",
-        agentConsult: {
-          surface: "a test meeting",
-          userLabel: "Participant",
-          assistantLabel: "Agent",
-          questionSourceLabel: "participant",
-          workingResponseLabel: "participant",
-          extraSystemPrompt: "Answer briefly.",
-        },
-        session: {
-          idPrefix: "test_meeting",
-          participantIdentity: (transport) => `Test participant via ${transport}`,
-        },
-      },
-      config: {
-        realtime: {
-          provider: "deepgram",
-          voiceProvider: "openai-realtime",
-          transcriptionProvider: "deepgram",
-          model: "realtime-model",
-          toolPolicy: "safe-read-only",
-        },
-      },
-      resolved: {
-        url: "https://meeting.example/room",
-        transport: "chrome",
-        mode,
-        agentId: "operator",
-      },
-      createdAt: "2026-07-22T00:00:00.000Z",
-    });
-
-    expect(session).toMatchObject({
-      id: expect.stringMatching(/^test_meeting_/),
-      state: "active",
-      participantIdentity: "Test participant via chrome",
-      realtime: {
-        enabled: true,
-        strategy: mode,
-        provider,
-        model: mode === "bidi" ? "realtime-model" : undefined,
-        transcriptionProvider,
-        toolPolicy: "safe-read-only",
-      },
-      notes: [],
-    });
-  });
-});
-
-function createTestRuntime(params: {
-  captureTranscript?: (options?: { finalize?: boolean }) => Promise<
-    | {
-        droppedLines: number;
-        epoch?: string;
-        lines: Array<{ at?: string; speaker?: string; text: string }>;
-      }
-    | undefined
-  >;
-  durableTranscripts?: { stateDir: string };
-  talkBack?: boolean;
-  transcribe?: boolean;
-  refreshReusableSession?(
-    session: TestSession,
-    request: TestRequest,
-    resolved: { agentId: string; mode: TestMode; transport: TestTransport; url: string },
-  ): Promise<{ keepBrowserTab: boolean } | void>;
-  refreshBrowserHealth?(
-    session: TestSession,
-    options?: { force?: boolean; readOnly?: boolean; timeoutMs?: number; deadline?: number },
-  ): Promise<MeetingBrowserHealthRefreshOutcome | boolean | void>;
-  refreshStatus?(session: TestSession): Promise<void>;
-  joinTransport(input: {
-    request: TestRequest;
-    session: TestSession;
-    context: TestJoinContext;
-  }): Promise<{ delegatedSpoken?: boolean }>;
-  releaseBrowserTab(session: TestSession): Promise<boolean | undefined>;
-}) {
-  let nextSessionId = 0;
-  const createdSessions: TestSession[] = [];
-  const runtime = new MeetingSessionRuntime<
-    TestSession,
-    TestRequest,
-    TestTransport,
-    TestMode,
-    MeetingBrowserHealth,
-    MeetingBrowserTab,
-    string,
-    string
-  >({
-    logger: { debug: vi.fn(), error: vi.fn(), info: vi.fn(), warn: vi.fn() },
-    logScope: "[meeting-test]",
-    formatError: (error) => (error instanceof Error ? error.message : String(error)),
-    messages: {
-      previousBrowserLeaveFailed: "previous leave failed",
-      reassignedSessionNote: "reassigned",
-      reusedSessionNote: "reused",
-      replacementBrowserLeaveFailed: "replacement leave failed",
-      speechBlockedFallback: "speech blocked",
-      speech: {
-        audioBridgeUnavailable: "bridge unavailable",
-        browserUnverified: "browser unverified",
-        microphoneMuted: "microphone muted",
-        microphoneMutedReason: "microphone-muted",
-        notInCall: "not in call",
-        notInCallReason: "not-in-call",
-        browserUnverifiedReason: "browser-unverified",
-        audioBridgeUnavailableReason: "bridge-unavailable",
-      },
-    },
-    reuseExistingBrowserTab: true,
-    waitForInCallMs: 1,
-    joinTimeoutMs: 1,
-    transientSpeechBlockedReasons: new Set<string>(),
-    resolveJoin: (request) => ({
-      url: request.url,
-      transport: "chrome",
-      mode: "agent",
-      agentId: request.agentId,
-    }),
-    createSession: ({ resolved, createdAt }) => {
-      const session: TestSession = {
-        id: `session-${++nextSessionId}`,
-        ...resolved,
-        state: "active",
-        createdAt,
-        updatedAt: createdAt,
-        participantIdentity: "OpenClaw",
-        realtime: { enabled: false, toolPolicy: "none" },
-        notes: [],
-      };
-      createdSessions.push(session);
-      return session;
-    },
-    resolveSpeechInstructions: () => undefined,
-    isBrowserTransport: () => true,
-    isTalkBackMode: () => params.talkBack === true,
-    isTranscribeMode: () => params.transcribe === true,
-    sameMeetingUrl: (left, right) => left === right,
-    normalizeMeetingUrlForReuse: (url) => url,
-    getBrowser: (session) =>
-      session.browser
-        ? {
-            launched: session.browser.launched,
-            tab: session.browser.tab,
-            health: session.browser.health,
-            hasAudioBridge: session.browser.hasAudioBridge === true,
-          }
-        : undefined,
-    setBrowserTab: (session, tab) => {
-      if (session.browser) {
-        session.browser.tab = tab;
-      }
-    },
-    setBrowserHealth: (session, health) => {
-      if (session.browser) {
-        session.browser.health = health;
-      }
-    },
-    joinTransport: (input) => params.joinTransport(input),
-    releaseBrowserTab: (session) => params.releaseBrowserTab(session),
-    refreshBrowserHealth: async (session, options) => {
-      await params.refreshBrowserHealth?.(session, options);
-    },
-    refreshStatus: async (session) => await params.refreshStatus?.(session),
-    refreshReusableSession: async (session, request, resolved) =>
-      await params.refreshReusableSession?.(session, request, resolved),
-    ensureRealtimeBridge: async () => undefined,
-    captureTranscript: async (_session, options) => await params.captureTranscript?.(options),
-    speakViaTransport: async () => undefined,
-    ...(params.durableTranscripts
-      ? {
-          durableTranscripts: {
-            providerId: "test-meeting",
-            providerName: "Test Meeting",
-            stateDir: params.durableTranscripts.stateDir,
-          },
-        }
-      : {}),
-  });
-  registerMeetingSessionRuntimeHealthRefresh(runtime, async (session: TestSession, options) => {
-    const result = await params.refreshBrowserHealth?.(session, options);
-    if (result !== null && typeof result === "object") {
-      return result;
-    }
-    const browserHealthChecked = result === true;
-    return {
-      browserHealthChecked,
-      manualActionIsAuthoritative: browserHealthChecked,
-    };
-  });
-  return { createdSessions, runtime };
-}
+  createTestRuntime,
+  type TestJoinContext,
+  type TestMode,
+  type TestRequest,
+  type TestSession,
+  type TestTransport,
+} from "./session-runtime.test-support.js";
+import type { MeetingBrowserHealth, MeetingBrowserTab } from "./session-types.js";
 
 describe("MeetingSessionRuntime probe join health", () => {
   it.each([
@@ -414,17 +175,7 @@ describe("MeetingSessionRuntime probe join health", () => {
       };
       return {};
     });
-    let runtime!: MeetingSessionRuntime<
-      TestSession,
-      TestRequest,
-      TestTransport,
-      TestMode,
-      MeetingBrowserHealth,
-      MeetingBrowserTab,
-      string,
-      string
-    >;
-    ({ runtime } = createTestRuntime({
+    const { runtime } = createTestRuntime({
       joinTransport,
       releaseBrowserTab: async () => true,
       refreshBrowserHealth: async (session, options) => {
@@ -438,7 +189,7 @@ describe("MeetingSessionRuntime probe join health", () => {
       refreshStatus: async (session) => {
         await runtime.refreshBrowserHealth(session, { force: true });
       },
-    }));
+    });
     const first = await runtime.join({
       url: "https://meeting.example/concurrent-missing-browser",
       agentId: "main",
@@ -630,6 +381,7 @@ describe("MeetingSessionRuntime caption health compatibility", () => {
         session.browser = {
           launched: false,
           tab: context.inheritedBrowserTab({
+            session,
             meetingUrl: session.url,
             tab: { targetId: "reassigned-caption-tab", openedByPlugin: false },
             transport: session.transport,
@@ -716,8 +468,7 @@ describe("MeetingSessionRuntime status cleanup ordering", () => {
     const refreshFinished = new Promise<void>((resolve) => {
       finishRefresh = resolve;
     });
-    let runtime!: ReturnType<typeof createTestRuntime>["runtime"];
-    ({ runtime } = createTestRuntime({
+    const { runtime } = createTestRuntime({
       refreshBrowserHealth: async () => {
         markRefreshStarted();
         await refreshFinished;
@@ -740,7 +491,7 @@ describe("MeetingSessionRuntime status cleanup ordering", () => {
         };
         return {};
       },
-    }));
+    });
     const { session } = await runtime.join({
       url: "https://meeting.example/late-status-refresh",
       agentId: "main",
@@ -883,213 +634,6 @@ describe("MeetingSessionRuntime status cleanup ordering", () => {
 
     expect(releasedTargetIds).toEqual(["replacement-tab"]);
     expect(session.browser?.tab).toBeUndefined();
-  });
-});
-
-const tempDirs: string[] = [];
-
-afterEach(async () => {
-  vi.useRealTimers();
-  await Promise.all(tempDirs.splice(0).map((dir) => fs.rm(dir, { force: true, recursive: true })));
-});
-
-describe("MeetingSessionRuntime durable transcripts", () => {
-  it("persists joined agent-mode captions and writes summary rows on leave", async () => {
-    const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-meeting-notes-"));
-    tempDirs.push(stateDir);
-    const snapshots = [
-      {
-        droppedLines: 0,
-        epoch: "page-1",
-        lines: [
-          {
-            at: "2026-07-23T12:00:00.000Z",
-            speaker: "Avery",
-            text: "We decided to ship the durable notes bridge.",
-          },
-        ],
-      },
-      {
-        droppedLines: 0,
-        epoch: "page-1",
-        lines: [
-          {
-            at: "2026-07-23T12:00:00.000Z",
-            speaker: "Avery",
-            text: "We decided to ship the durable notes bridge.",
-          },
-          {
-            at: "2026-07-23T12:00:05.000Z",
-            speaker: "Blake",
-            text: "Action: follow up with the docs.",
-          },
-        ],
-      },
-    ];
-    const { runtime } = createTestRuntime({
-      captureTranscript: async () => snapshots.shift(),
-      durableTranscripts: { stateDir },
-      releaseBrowserTab: async () => true,
-      joinTransport: async ({ session }) => {
-        session.browser = {
-          launched: true,
-          tab: { targetId: "notes-tab", openedByPlugin: true },
-        };
-        return {};
-      },
-    });
-
-    const { session } = await runtime.join({
-      url: "https://meeting.example/notes?context=opaque-value",
-      agentId: "notes-agent",
-    });
-    await expect(
-      runtime.startTranscriptSource({
-        session: {
-          sessionId: "external-mismatch",
-          source: {
-            providerId: "test-meeting",
-            agentId: "notes-agent",
-            channelId: "another-session",
-            meetingUrl: session.url,
-          },
-          startedAt: session.createdAt,
-        },
-        onUtterance: vi.fn(),
-      }),
-    ).resolves.toMatchObject({ ok: false });
-    await expect(
-      runtime.startTranscriptSource({
-        session: {
-          sessionId: "external-agent-mismatch",
-          source: {
-            providerId: "test-meeting",
-            agentId: "another-agent",
-            meetingUrl: session.url,
-          },
-          startedAt: session.createdAt,
-        },
-        onUtterance: vi.fn(),
-      }),
-    ).resolves.toMatchObject({
-      ok: false,
-      error: "No active meeting session matches the transcript source.",
-    });
-    await runtime.leave(session.id);
-
-    const store = new TranscriptsStore(path.join(stateDir, "transcripts"), {
-      env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
-    });
-    const storedSession = await store.readSession(session.id);
-    expect(storedSession).toMatchObject({
-      sessionId: session.id,
-      source: { providerId: "test-meeting", meetingUrl: "https://meeting.example/notes" },
-      metadata: { agentId: "notes-agent", meetingSessionId: session.id, mode: "agent" },
-      stoppedAt: expect.any(String),
-    });
-    expect(await store.readUtterancesForSession(storedSession!)).toMatchObject([
-      { speaker: { label: "Avery" }, text: "We decided to ship the durable notes bridge." },
-      { speaker: { label: "Blake" }, text: "Action: follow up with the docs." },
-    ]);
-    expect(await store.readSummary(storedSession!)).toMatchObject({
-      summary: {
-        actionItems: [
-          "Avery: We decided to ship the durable notes bridge.",
-          "Blake: Action: follow up with the docs.",
-        ],
-        decisions: ["Avery: We decided to ship the durable notes bridge."],
-        utteranceCount: 2,
-      },
-    });
-  });
-
-  it("keeps transcribe finalization when durable session startup fails", async () => {
-    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-meeting-notes-"));
-    tempDirs.push(tempDir);
-    const blockedStateDir = path.join(tempDir, "not-a-directory");
-    await fs.writeFile(blockedStateDir, "blocked", "utf8");
-    const captureTranscript = vi.fn(async () => ({ droppedLines: 0, lines: [] }));
-    const { runtime } = createTestRuntime({
-      captureTranscript,
-      durableTranscripts: { stateDir: blockedStateDir },
-      transcribe: true,
-      releaseBrowserTab: async () => true,
-      joinTransport: async ({ session }) => {
-        session.browser = {
-          launched: true,
-          tab: { targetId: "notes-tab", openedByPlugin: true },
-        };
-        return {};
-      },
-    });
-
-    const { session } = await runtime.join({
-      url: "https://meeting.example/notes",
-      agentId: "notes-agent",
-    });
-    await runtime.leave(session.id);
-
-    expect(captureTranscript).toHaveBeenCalledTimes(2);
-    expect(captureTranscript).toHaveBeenCalledWith({ finalize: true });
-  });
-
-  it("does not let subscriber delivery failure block meeting leave", async () => {
-    const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-meeting-notes-"));
-    tempDirs.push(stateDir);
-    const empty = { droppedLines: 0, epoch: "page-1", lines: [] };
-    const final = {
-      droppedLines: 0,
-      epoch: "page-1",
-      lines: [{ speaker: "Avery", text: "Final decision" }],
-    };
-    const snapshots = [empty, final];
-    const releaseBrowserTab = vi.fn(async () => true);
-    const { runtime } = createTestRuntime({
-      captureTranscript: async () => snapshots.shift(),
-      durableTranscripts: { stateDir },
-      transcribe: true,
-      releaseBrowserTab,
-      joinTransport: async ({ session }) => {
-        session.browser = {
-          launched: true,
-          tab: { targetId: "notes-tab", openedByPlugin: true },
-        };
-        return {};
-      },
-    });
-    const { session } = await runtime.join({
-      url: "https://meeting.example/notes",
-      agentId: "notes-agent",
-    });
-    const onUtterance = vi.fn(async () => {
-      throw new Error("subscriber unavailable");
-    });
-    await runtime.startTranscriptSource({
-      session: {
-        sessionId: "external-final",
-        source: {
-          providerId: "test-meeting",
-          agentId: "notes-agent",
-          meetingUrl: session.url,
-        },
-        startedAt: session.createdAt,
-      },
-      onUtterance,
-    });
-
-    await expect(runtime.leave(session.id)).resolves.toMatchObject({ found: true });
-    expect(session.state).toBe("ended");
-    expect(releaseBrowserTab).toHaveBeenCalledOnce();
-
-    const store = new TranscriptsStore(path.join(stateDir, "transcripts"), {
-      env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
-    });
-    const stored = await store.readSession(session.id);
-    expect(await store.readUtterancesForSession(stored!)).toHaveLength(1);
-    expect(await store.readSummary(stored!)).toMatchObject({
-      summary: { utteranceCount: 1 },
-    });
-    expect(onUtterance).toHaveBeenCalledOnce();
   });
 });
 
