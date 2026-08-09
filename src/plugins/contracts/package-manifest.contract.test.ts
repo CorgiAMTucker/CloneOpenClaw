@@ -78,6 +78,7 @@ const packageManifestContractTests: PackageManifestContractParams[] = [
   { pluginId: "slack" },
   { pluginId: "synology-chat", minHostVersionBaseline: "2026.3.22" },
   { pluginId: "telegram" },
+  { pluginId: "teams-meetings", minHostVersionBaseline: "2026.8.2" },
   { pluginId: "tlon", minHostVersionBaseline: "2026.3.22" },
   { pluginId: "tokenjuice", pluginLocalRuntimeDeps: ["tokenjuice"] },
   { pluginId: "twitch", minHostVersionBaseline: "2026.3.22" },
@@ -89,6 +90,7 @@ const packageManifestContractTests: PackageManifestContractParams[] = [
   },
   { pluginId: "xiaomi", minHostVersionBaseline: "2026.7.2" },
   { pluginId: "zalo", minHostVersionBaseline: "2026.3.22" },
+  { pluginId: "zoom-meetings", minHostVersionBaseline: "2026.8.2" },
   { pluginId: "zalouser", minHostVersionBaseline: "2026.3.22" },
 ];
 

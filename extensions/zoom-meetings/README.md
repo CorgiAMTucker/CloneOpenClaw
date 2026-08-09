@@ -25,4 +25,4 @@ and guest join setup:
 - Plugin id: `zoom-meetings`
 - Tool: `zoom_meetings`
 - Package: `@openclaw/zoom-meetings`
-- Minimum OpenClaw host: `2026.7.2`
+- Minimum OpenClaw host: `2026.8.2`

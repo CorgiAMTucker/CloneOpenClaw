@@ -2293,7 +2293,7 @@ describe("official external plugin catalog", () => {
         clawhubSpec: `clawhub:${npmSpec}`,
         npmSpec,
         defaultChoice: "npm",
-        minHostVersion: ">=2026.7.2",
+        minHostVersion: ">=2026.8.2",
       });
       expect(contracts?.tools).toEqual([toolId]);
       expect(contracts?.transcriptSourceProviders).toEqual([transcriptSourceProviderId]);

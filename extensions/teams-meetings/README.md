@@ -25,4 +25,4 @@ routing, and guest join setup:
 - Plugin id: `teams-meetings`
 - Tool: `teams_meetings`
 - Package: `@openclaw/teams-meetings`
-- Minimum OpenClaw host: `2026.7.2`
+- Minimum OpenClaw host: `2026.8.2`
