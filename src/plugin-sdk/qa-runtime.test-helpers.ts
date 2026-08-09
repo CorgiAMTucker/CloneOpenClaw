@@ -5,7 +5,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expect, vi } from "vitest";
-import type { TestTempDirTracker } from "../../test/helpers/temp-dir.js";
+
+export interface TempDirTrackerLike {
+  make(prefix: string, root?: string): string;
+  cleanup?(): void;
+}
 
 type QaRuntimeModule = {
   loadQaRuntimeModule: () => unknown;
@@ -13,10 +17,10 @@ type QaRuntimeModule = {
 
 type SurfaceLoaderMock = ReturnType<typeof vi.fn>;
 
-export function cleanupTempDirs(tempDirs: string[] | TestTempDirTracker): void {
-  if ("cleanup" in tempDirs) {
+export function cleanupTempDirs(tempDirs: string[] | TempDirTrackerLike): void {
+  if ("cleanup" in tempDirs && typeof tempDirs.cleanup === "function") {
     tempDirs.cleanup();
-  } else {
+  } else if (Array.isArray(tempDirs)) {
     for (const dir of tempDirs.splice(0)) {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -34,15 +38,17 @@ export function restorePrivateQaCliEnv(originalPrivateQaCli: string | undefined)
 
 /** Creates a minimal source checkout shape that enables private QA runtime loading. */
 export function makePrivateQaSourceRoot(
-  tempDirs: string[] | TestTempDirTracker,
+  tempDirs: string[] | TempDirTrackerLike,
   prefix: string,
 ): string {
   let sourceRoot: string;
   if ("make" in tempDirs) {
     sourceRoot = tempDirs.make(prefix);
-  } else {
+  } else if (Array.isArray(tempDirs)) {
     sourceRoot = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
     tempDirs.push(sourceRoot);
+  } else {
+    throw new Error("Invalid tempDirs passed");
   }
   fs.mkdirSync(path.join(sourceRoot, "src"), { recursive: true });
   fs.mkdirSync(path.join(sourceRoot, "extensions"), { recursive: true });
