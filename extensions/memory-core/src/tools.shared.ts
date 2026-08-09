@@ -132,20 +132,27 @@ export function buildMemorySearchUnavailableResult(
   const isMissingNodeSqlite = /missing node:sqlite|no such built-?in module: node:sqlite/.test(
     normalizedReason,
   );
+  // Only this tool's own deadline error, never a provider error that happens to
+  // mention a timeout: those are still provider failures and must read as such.
+  const isSearchDeadline = normalizedReason.startsWith("memory_search timed out after");
   const warning =
     overrides?.warning ??
     (isQuotaError
       ? "Memory search is unavailable because the embedding provider quota is exhausted."
       : isMissingNodeSqlite
         ? "Memory search is unavailable because this OpenClaw Node runtime does not provide SQLite support."
-        : "Memory search is unavailable due to an embedding/provider error.");
+        : isSearchDeadline
+          ? "Memory search did not finish within its time limit."
+          : "Memory search is unavailable due to an embedding/provider error.");
   const action =
     overrides?.action ??
     (isQuotaError
       ? "Top up or switch embedding provider, then retry memory_search."
       : isMissingNodeSqlite
         ? "Run OpenClaw with a Node runtime that includes node:sqlite, then retry memory_search."
-        : "Check embedding provider configuration and retry memory_search.");
+        : isSearchDeadline
+          ? "Retry memory_search; if it keeps timing out, run: openclaw memory status --index"
+          : "Check embedding provider configuration and retry memory_search.");
   return {
     results: [],
     disabled: true,
