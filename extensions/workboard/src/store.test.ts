@@ -2167,6 +2167,29 @@ describe("WorkboardStore", () => {
     expect(blocked.metadata?.notifications?.[0]?.message.length).toBeLessThanOrEqual(240);
   });
 
+  it("truncates oversized notification messages instead of crashing dispatch", async () => {
+    const store = new WorkboardStore(createMemoryStore());
+    const card = await store.create({
+      title: "Oversized notification",
+      status: "running",
+      metadata: {
+        notifications: [
+          { id: "oversized", kind: "failed", createdAt: 1, message: "x".repeat(500) },
+        ],
+      },
+    });
+    // Dispatch-style round trip: spreading existing metadata into an update
+    // must not throw on an oversized persisted notification.
+    const latest = await store.get(card.id);
+    const updated = await store.update(card.id, {
+      metadata: { ...latest.metadata, claim: undefined },
+    });
+    const notification = updated.metadata?.notifications?.[0];
+    expect(notification?.message.length).toBeLessThanOrEqual(240);
+    expect(notification?.message.endsWith("…")).toBe(true);
+    expect(await store.dispatch({})).toBeDefined();
+  });
+
   it("dispatches ready cards and blocks expired or timed-out work", async () => {
     vi.useFakeTimers();
     try {
