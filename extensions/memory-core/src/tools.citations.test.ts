@@ -609,7 +609,8 @@ describe("memory tools", () => {
       expectUnavailableMemorySearchDetails(stalledAllResult.details, {
         error: "memory_search timed out after 15s",
         warning: "Memory search did not finish within its time limit.",
-        action: "Retry memory_search; if it keeps timing out, run: openclaw memory status --index",
+        action:
+          "Retry memory_search after a short wait: a memory-corpus timeout pauses retries for up to a minute. If memory-corpus timeouts persist, run: openclaw memory status --index",
       });
 
       const memoryResult = await tool.execute("call_memory_after_stalled_wiki", {
@@ -657,7 +658,8 @@ describe("memory tools", () => {
       expectUnavailableMemorySearchDetails(stalledAllResult.details, {
         error: "memory_search timed out after 15s",
         warning: "Memory search did not finish within its time limit.",
-        action: "Retry memory_search; if it keeps timing out, run: openclaw memory status --index",
+        action:
+          "Retry memory_search after a short wait: a memory-corpus timeout pauses retries for up to a minute. If memory-corpus timeouts persist, run: openclaw memory status --index",
       });
 
       const wikiOnlyResult = await tool.execute("call_all_after_stalled_memory", {

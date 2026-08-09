@@ -319,7 +319,8 @@ describe("memory_search unavailable payloads", () => {
     // whose text happens to contain "timeout" is still a provider failure.
     expect(buildMemorySearchUnavailableResult("memory_search timed out after 15s")).toMatchObject({
       warning: "Memory search did not finish within its time limit.",
-      action: "Retry memory_search; if it keeps timing out, run: openclaw memory status --index",
+      action:
+        "Retry memory_search after a short wait: a memory-corpus timeout pauses retries for up to a minute. If memory-corpus timeouts persist, run: openclaw memory status --index",
     });
     expect(buildMemorySearchUnavailableResult("embedding provider timeout")).toMatchObject({
       warning: "Memory search is unavailable due to an embedding/provider error.",
@@ -346,7 +347,8 @@ describe("memory_search unavailable payloads", () => {
       expectUnavailableMemorySearchDetails(result.details, {
         error: "memory_search timed out after 15s",
         warning: "Memory search did not finish within its time limit.",
-        action: "Retry memory_search; if it keeps timing out, run: openclaw memory status --index",
+        action:
+          "Retry memory_search after a short wait: a memory-corpus timeout pauses retries for up to a minute. If memory-corpus timeouts persist, run: openclaw memory status --index",
       });
       // The deadline must abort the orphaned search, not just race past it.
       expect(searchSignal?.aborted).toBe(true);
@@ -354,7 +356,8 @@ describe("memory_search unavailable payloads", () => {
       expectUnavailableMemorySearchDetails(cooldownResult.details, {
         error: "memory_search timed out after 15s",
         warning: "Memory search did not finish within its time limit.",
-        action: "Retry memory_search; if it keeps timing out, run: openclaw memory status --index",
+        action:
+          "Retry memory_search after a short wait: a memory-corpus timeout pauses retries for up to a minute. If memory-corpus timeouts persist, run: openclaw memory status --index",
       });
       expect(searchCalls).toBe(1);
     } finally {
@@ -384,7 +387,8 @@ describe("memory_search unavailable payloads", () => {
       expectUnavailableMemorySearchDetails(result.details, {
         error: "memory_search timed out after 15s",
         warning: "Memory search did not finish within its time limit.",
-        action: "Retry memory_search; if it keeps timing out, run: openclaw memory status --index",
+        action:
+          "Retry memory_search after a short wait: a memory-corpus timeout pauses retries for up to a minute. If memory-corpus timeouts persist, run: openclaw memory status --index",
       });
     } finally {
       vi.useRealTimers();

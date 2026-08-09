@@ -134,6 +134,9 @@ export function buildMemorySearchUnavailableResult(
   );
   // Only this tool's own deadline error, never a provider error that happens to
   // mention a timeout: those are still provider failures and must read as such.
+  // The guidance below stays scoped to the memory corpus because this same
+  // deadline reaches here from a supplement search too, where neither the
+  // cooldown nor a memory reindex applies.
   const isSearchDeadline = normalizedReason.startsWith("memory_search timed out after");
   const warning =
     overrides?.warning ??
@@ -151,7 +154,7 @@ export function buildMemorySearchUnavailableResult(
       : isMissingNodeSqlite
         ? "Run OpenClaw with a Node runtime that includes node:sqlite, then retry memory_search."
         : isSearchDeadline
-          ? "Retry memory_search; if it keeps timing out, run: openclaw memory status --index"
+          ? "Retry memory_search after a short wait: a memory-corpus timeout pauses retries for up to a minute. If memory-corpus timeouts persist, run: openclaw memory status --index"
           : "Check embedding provider configuration and retry memory_search.");
   return {
     results: [],
