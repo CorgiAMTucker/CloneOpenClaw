@@ -5782,6 +5782,32 @@ describe("google-meet plugin", () => {
     }
   });
 
+  it("reuses a same-agent externally managed audio bridge without a tracked tab", async () => {
+    const stop = vi.fn(async () => {});
+    const { launch: launchChromeMeet } = mockChromeMeetLifecycle({
+      launches: [{ launched: false, audioBridge: meetAudioBridge(stop) }, { launched: false }],
+    });
+    try {
+      const runtime = createChromeLifecycleRuntime({ chrome: { launch: false } });
+      const first = await runtime.join({
+        url: MEET_URL,
+        agentId: "main",
+      });
+
+      const second = await runtime.join({
+        url: MEET_URL,
+        agentId: "main",
+      });
+
+      expect(second.session.id).toBe(first.session.id);
+      expect(second.session.state).toBe("active");
+      expect(stop).not.toHaveBeenCalled();
+      expect(launchChromeMeet).toHaveBeenCalledOnce();
+    } finally {
+      launchChromeMeet.mockRestore();
+    }
+  });
+
   it("reassigns an ordinary shared tab to the only compatible active session", async () => {
     const { launch: launchChromeMeet, leave: leaveChromeMeet } = mockChromeMeetLifecycle({
       launches: [

@@ -155,10 +155,13 @@ export class MeetingSessionRuntime<
     const browser = this.options.isBrowserTransport(session.transport)
       ? this.options.getBrowser(session)
       : undefined;
-    const missingUnmanagedBrowserTarget = browser?.launched === false && browser.tab === undefined;
+    const missingRequiredManualBrowserTarget =
+      this.options.requiresManualBrowserTargetForReuse === true &&
+      browser?.launched === false &&
+      browser.tab === undefined;
     return (
       session.state === "active" &&
-      !missingUnmanagedBrowserTarget &&
+      !missingRequiredManualBrowserTarget &&
       this.options.sameMeetingUrl(session.url, resolved.url) &&
       session.transport === resolved.transport &&
       session.mode === resolved.mode &&

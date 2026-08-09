@@ -39,6 +39,7 @@ export function createTestRuntime(params: {
     | undefined
   >;
   durableTranscripts?: { stateDir: string };
+  requiresManualBrowserTargetForReuse?: boolean;
   talkBack?: boolean;
   transcribe?: boolean;
   refreshReusableSession?(
@@ -91,6 +92,11 @@ export function createTestRuntime(params: {
       },
     },
     reuseExistingBrowserTab: true,
+    ...(params.requiresManualBrowserTargetForReuse === undefined
+      ? {}
+      : {
+          requiresManualBrowserTargetForReuse: params.requiresManualBrowserTargetForReuse,
+        }),
     waitForInCallMs: 1,
     joinTimeoutMs: 1,
     transientSpeechBlockedReasons: new Set<string>(),

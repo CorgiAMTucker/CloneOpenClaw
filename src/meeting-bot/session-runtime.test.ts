@@ -125,14 +125,46 @@ describe("MeetingSessionRuntime probe join health", () => {
   );
 
   it.each([
-    { launched: false, tracked: false, browserLeft: undefined, reusable: false },
-    { launched: false, tracked: false, browserLeft: true, reusable: false },
-    { launched: false, tracked: true, browserLeft: undefined, reusable: true },
-    { launched: true, tracked: false, browserLeft: true, reusable: true },
+    {
+      requiresManualBrowserTargetForReuse: false,
+      launched: false,
+      tracked: false,
+      browserLeft: undefined,
+      reusable: true,
+    },
+    {
+      requiresManualBrowserTargetForReuse: true,
+      launched: false,
+      tracked: false,
+      browserLeft: undefined,
+      reusable: false,
+    },
+    {
+      requiresManualBrowserTargetForReuse: true,
+      launched: false,
+      tracked: false,
+      browserLeft: true,
+      reusable: false,
+    },
+    {
+      requiresManualBrowserTargetForReuse: true,
+      launched: false,
+      tracked: true,
+      browserLeft: undefined,
+      reusable: true,
+    },
+    {
+      requiresManualBrowserTargetForReuse: true,
+      launched: true,
+      tracked: false,
+      browserLeft: true,
+      reusable: true,
+    },
   ])(
-    "reports browser reuse when launched=$launched tracked=$tracked browserLeft=$browserLeft",
-    async ({ launched, tracked, browserLeft, reusable }) => {
+    "reports browser reuse when manualTargetRequired=$requiresManualBrowserTargetForReuse launched=$launched tracked=$tracked browserLeft=$browserLeft",
+    async ({ requiresManualBrowserTargetForReuse, launched, tracked, browserLeft, reusable }) => {
       const { runtime } = createTestRuntime({
+        requiresManualBrowserTargetForReuse,
         releaseBrowserTab: async () => true,
         joinTransport: async ({ session }) => {
           session.browser = {
@@ -176,6 +208,7 @@ describe("MeetingSessionRuntime probe join health", () => {
       return {};
     });
     const { runtime } = createTestRuntime({
+      requiresManualBrowserTargetForReuse: true,
       joinTransport,
       releaseBrowserTab: async () => true,
       refreshBrowserHealth: async (session, options) => {

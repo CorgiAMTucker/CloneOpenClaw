@@ -128,6 +128,7 @@ function createMeetingRuntimeFacadeWithProbeContract<
         logScope: options.platform.logScope,
         formatError: formatErrorMessage,
         reuseExistingBrowserTab: params.config.chrome.reuseExistingTab,
+        requiresManualBrowserTargetForReuse: true,
         waitForInCallMs: params.config.chrome.waitForInCallMs,
         joinTimeoutMs: params.config.chrome.joinTimeoutMs,
         defaultSpeechInstructions: params.config.realtime.introMessage,

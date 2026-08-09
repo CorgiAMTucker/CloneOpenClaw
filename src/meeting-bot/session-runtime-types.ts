@@ -75,6 +75,8 @@ export type MeetingSessionRuntimeOptions<
   formatError(error: unknown): string;
   messages: MeetingSessionRuntimeMessages<TSpeechBlockedReason>;
   reuseExistingBrowserTab: boolean;
+  /** Manual-tab discovery owners require a tracked target before reusing the session. */
+  requiresManualBrowserTargetForReuse?: boolean;
   waitForInCallMs: number;
   joinTimeoutMs: number;
   transientSpeechBlockedReasons: ReadonlySet<TSpeechBlockedReason>;
