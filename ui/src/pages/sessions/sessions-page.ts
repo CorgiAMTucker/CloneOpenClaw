@@ -13,6 +13,11 @@ import { selectApplicationSession } from "../../app/agent-selection.ts";
 import { applicationContext, type ApplicationContext } from "../../app/context.ts";
 import { hasOperatorWriteAccess } from "../../app/operator-access.ts";
 import { renderAgentScopeControl } from "../../components/agent-scope-control.ts";
+import {
+  requestCloudWorkerStop,
+  resolveCloudWorkerStopAction,
+} from "../../components/cloud-worker-stop.ts";
+import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { fetchSessionMenuWork } from "../../components/session-menu-work.ts";
 import type {
   SessionMenuAction,
@@ -20,11 +25,11 @@ import type {
   SessionMenuWork,
 } from "../../components/session-menu.ts";
 import "../../components/session-menu.ts";
-import { isStoppableCloudWorkerPlacement } from "../../components/session-row-badges.ts";
 import { renderSessionsHubHeader } from "../../components/sessions-hub-header.ts";
 import { renderDocsLink } from "../../components/settings-ui.ts";
 import { renderSettingsWorkspace } from "../../components/settings-workspace.ts";
 import { t } from "../../i18n/index.ts";
+import { watchAgentScope } from "../../lib/agents/index.ts";
 import { openEditor } from "../../lib/editor-links.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { openExternalUrlSafe } from "../../lib/open-external-url.ts";
@@ -52,6 +57,7 @@ import {
   areUiSessionKeysEquivalent,
   buildAgentMainSessionKey,
   canArchiveSessionRow,
+  canDeleteSessionRows,
   parseAgentSessionKey,
   resolveUiConfiguredMainKey,
 } from "../../lib/sessions/session-key.ts";
@@ -151,7 +157,15 @@ class SessionsPage extends OpenClawLightDomElement {
   private hasBoundGatewaySource = false;
   private sessionsSource?: ApplicationContext["sessions"];
   private hasBoundSessionsSource = false;
-  private observedAgentScopeId: string | null | undefined;
+  private readonly observeAgentScope = watchAgentScope(() => {
+    this.resetTranscriptSearchState(this.transcriptSearchQuery);
+    if (this.routeDataInitialized && !this.deepLinkSessionKey) {
+      this.page = 0;
+      this.selectedKeys = new Set();
+      void this.loadSessions();
+    }
+    this.requestUpdate();
+  });
   private readonly subscriptions = new SubscriptionsController(this)
     .effect(
       () => this.context?.sessions,
@@ -197,24 +211,7 @@ class SessionsPage extends OpenClawLightDomElement {
     )
     .effect(
       () => this.context?.agentSelection,
-      (agentSelection) => {
-        const sync = () => {
-          const nextScopeId = agentSelection.state.scopeId;
-          if (this.observedAgentScopeId === nextScopeId) {
-            return;
-          }
-          this.observedAgentScopeId = nextScopeId;
-          this.resetTranscriptSearchState(this.transcriptSearchQuery);
-          if (this.routeDataInitialized && !this.deepLinkSessionKey) {
-            this.page = 0;
-            this.selectedKeys = new Set();
-            void this.loadSessions();
-          }
-          this.requestUpdate();
-        };
-        sync();
-        return agentSelection.subscribe(sync);
-      },
+      (agentSelection) => this.observeAgentScope(agentSelection),
     )
     .effect(
       () => this.context?.gateway,
@@ -468,10 +465,10 @@ class SessionsPage extends OpenClawLightDomElement {
       method: "sessions.create",
       params: { parentSessionKey: row.key, fork: true },
     });
-    const reclaimReason = this.mutationDisabledReason({
-      method: "sessions.reclaim",
-      requiredScope: "operator.admin",
-    });
+    const cloudWorkerStopAction = resolveCloudWorkerStopAction(row.placement);
+    const cloudWorkerStopReason = cloudWorkerStopAction
+      ? this.mutationDisabledReason(cloudWorkerStopAction)
+      : undefined;
     const deleteReason = this.mutationDisabledReason({
       method: "sessions.delete",
       params: { key: row.key, ...(row.archived === true ? { archivedOnly: true } : {}) },
@@ -489,7 +486,7 @@ class SessionsPage extends OpenClawLightDomElement {
         : {}),
       ...(groupReason || patchReason ? { "new-group": groupReason ?? patchReason } : {}),
       ...(forkReason ? { fork: forkReason } : {}),
-      ...(reclaimReason ? { "stop-cloud-worker": reclaimReason } : {}),
+      ...(cloudWorkerStopReason ? { "stop-cloud-worker": cloudWorkerStopReason } : {}),
       ...(deleteReason ? { delete: deleteReason } : {}),
     };
   }
@@ -777,10 +774,23 @@ class SessionsPage extends OpenClawLightDomElement {
     if (keys.length === 0 || this.loading || this.sessionMutationPending) {
       return;
     }
+    const scope = this.captureRequestScope();
+    if (!scope) {
+      return;
+    }
+    const message = t(
+      keys.length === 1
+        ? "sessionsView.deleteSelectedConfirmOne"
+        : "sessionsView.deleteSelectedConfirm",
+      { count: String(keys.length) },
+    );
     if (
-      !window.confirm(
-        `Delete ${keys.length} ${keys.length === 1 ? "thread" : "threads"}?\n\nThis will delete the thread entries and archive their transcripts.`,
-      )
+      !(await showConfirmDialog({
+        message,
+        confirmLabel: t("common.delete"),
+        danger: true,
+      })) ||
+      !this.isRequestScopeCurrent(scope)
     ) {
       return;
     }
@@ -924,11 +934,18 @@ class SessionsPage extends OpenClawLightDomElement {
       return;
     }
     const archivedRows = rows.filter((row) => row.archived === true);
+    if (archivedRows.length === 0) {
+      return;
+    }
     if (
-      archivedRows.length === 0 ||
-      !window.confirm(
-        t("sessionsView.deleteAllArchivedConfirm", { count: String(archivedRows.length) }),
-      )
+      !(await showConfirmDialog({
+        message: t("sessionsView.deleteAllArchivedConfirm", {
+          count: String(archivedRows.length),
+        }),
+        confirmLabel: t("common.delete"),
+        danger: true,
+      })) ||
+      !this.isRequestScopeCurrent(scope)
     ) {
       return;
     }
@@ -937,7 +954,16 @@ class SessionsPage extends OpenClawLightDomElement {
 
   private async deleteSessionFromMenu(row: GatewaySessionRow) {
     const label = normalizeOptionalString(row.label) ?? row.key;
-    if (!window.confirm(t("sessionsView.deleteSessionConfirm", { session: label }))) {
+    const scope = this.captureRequestScope();
+    if (
+      !scope ||
+      !(await showConfirmDialog({
+        message: t("sessionsView.deleteSessionConfirm", { session: label }),
+        confirmLabel: t("common.delete"),
+        danger: true,
+      })) ||
+      !this.isRequestScopeCurrent(scope)
+    ) {
       return;
     }
     await this.deleteSessions([row]);
@@ -945,34 +971,38 @@ class SessionsPage extends OpenClawLightDomElement {
 
   private async stopCloudWorker(row: GatewaySessionRow) {
     const label = normalizeOptionalString(row.label) ?? row.key;
-    if (
-      !isStoppableCloudWorkerPlacement(row.placement) ||
-      row.hasActiveRun === true ||
-      !window.confirm(t("sessionsView.stopCloudWorkerConfirm", { session: label }))
-    ) {
+    const stopAction = resolveCloudWorkerStopAction(row.placement);
+    if (!stopAction || (stopAction.method === "sessions.reclaim" && row.hasActiveRun === true)) {
       return;
     }
     const scope = this.captureRequestScope();
     if (
       !scope ||
-      !this.requireMutationAccess(scope, {
-        method: "sessions.reclaim",
-        requiredScope: "operator.admin",
-      })
+      !(await showConfirmDialog({
+        message: t("sessionsView.stopCloudWorkerConfirm", { session: label }),
+        confirmLabel: t("sessionsView.stopCloudWorkerConfirmAction"),
+        danger: true,
+      })) ||
+      !this.isRequestScopeCurrent(scope) ||
+      !this.requireMutationAccess(scope, stopAction)
     ) {
       return;
     }
-    const agentId = parseAgentSessionKey(row.key)?.agentId;
     this.sessionMutationPending = true;
     try {
-      await scope.client.request(
-        "sessions.reclaim",
-        {
-          key: row.key,
-          ...(agentId ? { agentId } : {}),
-        },
-        { timeoutMs: 10 * 60_000 },
-      );
+      const agentId = parseAgentSessionKey(row.key)?.agentId;
+      const result = await requestCloudWorkerStop(scope.client, stopAction, {
+        key: row.key,
+        ...(agentId ? { agentId } : {}),
+      });
+      if (result && this.isRequestScopeCurrent(scope)) {
+        showToast({
+          message: t("sessionsView.cloudWorkerStopResult", {
+            session: label,
+            state: result.worker?.state ?? result.status,
+          }),
+        });
+      }
       if (this.isRequestScopeCurrent(scope)) {
         await this.loadSessions();
       }
@@ -1213,12 +1243,18 @@ class SessionsPage extends OpenClawLightDomElement {
   }
 
   private async branchCheckpoint(sessionKey: string, checkpointId: string) {
-    if (!window.confirm("Create a new child thread from this compacted checkpoint?")) {
-      return;
-    }
     const scope = this.captureRequestScope();
     if (
       !scope ||
+      !(await showConfirmDialog({
+        message: t("sessionsView.branchCheckpointConfirm"),
+        confirmLabel: t("common.create"),
+      })) ||
+      !this.isRequestScopeCurrent(scope)
+    ) {
+      return;
+    }
+    if (
       !this.requireMutationAccess(scope, {
         method: "sessions.compaction.branch",
         requiredScope: "operator.write",
@@ -1254,16 +1290,19 @@ class SessionsPage extends OpenClawLightDomElement {
   }
 
   private async restoreCheckpoint(sessionKey: string, checkpointId: string) {
-    if (
-      !window.confirm(
-        "Restore this thread to the selected compacted checkpoint?\n\nThis replaces the current active transcript for the session key.",
-      )
-    ) {
-      return;
-    }
     const scope = this.captureRequestScope();
     if (
       !scope ||
+      !(await showConfirmDialog({
+        message: t("sessionsView.restoreCheckpointConfirm"),
+        confirmLabel: t("common.restore"),
+        danger: true,
+      })) ||
+      !this.isRequestScopeCurrent(scope)
+    ) {
+      return;
+    }
+    if (
       !this.requireMutationAccess(scope, {
         method: "sessions.compaction.restore",
         requiredScope: "operator.admin",
@@ -1364,12 +1403,17 @@ class SessionsPage extends OpenClawLightDomElement {
         .flatMap((card) => [card.sessionKey, card.execution?.sessionKey])
         .filter((key): key is string => typeof key === "string" && key.length > 0),
     );
-    const archiveAllowed = canArchiveSessionRow(
-      row,
-      resolveUiConfiguredMainKey({
-        agentsList: context.agents.state.agentsList,
-        hello: gateway.hello,
-      }),
+    const configuredMainKey = resolveUiConfiguredMainKey({
+      agentsList: context.agents.state.agentsList,
+      hello: gateway.hello,
+    });
+    const archiveAllowed = canArchiveSessionRow(row, configuredMainKey);
+    const deleteAllowed = canDeleteSessionRows([row], configuredMainKey);
+    const cloudWorkerStopAction = resolveCloudWorkerStopAction(row.placement);
+    const cloudWorkerStopAllowed = Boolean(
+      cloudWorkerStopAction &&
+      (cloudWorkerStopAction.method !== "sessions.reclaim" || row.hasActiveRun !== true) &&
+      isGatewayMethodAdvertised(gateway, cloudWorkerStopAction.method) === true,
     );
     return html`
       <openclaw-session-menu
@@ -1387,9 +1431,8 @@ class SessionsPage extends OpenClawLightDomElement {
         .actionDisabledReasons=${this.sessionMenuActionDisabledReasons(row)}
         .forkDisabled=${row.modelSelectionLocked === true}
         .archiveAllowed=${archiveAllowed}
-        .cloudWorkerStopAllowed=${isStoppableCloudWorkerPlacement(row.placement) &&
-        row.hasActiveRun !== true &&
-        isGatewayMethodAdvertised(gateway, "sessions.reclaim") === true}
+        .deleteAllowed=${deleteAllowed}
+        .cloudWorkerStopAllowed=${cloudWorkerStopAllowed}
         .groups=${this.knownCategories()}
         .canOpenChat=${row.kind !== "global"}
         .work=${this.sessionMenuWork}
