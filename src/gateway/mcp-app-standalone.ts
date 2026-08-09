@@ -687,7 +687,13 @@ export async function handleMcpAppStandaloneHttpRequest(
       return true;
     });
   } catch (error) {
-    sendJson(res, 429, { ok: false, error: formatErrorMessage(error) });
+    respondString(
+      req.method,
+      res,
+      429,
+      "application/json; charset=utf-8",
+      JSON.stringify({ ok: false, error: formatErrorMessage(error) }),
+    );
     return true;
   }
 }

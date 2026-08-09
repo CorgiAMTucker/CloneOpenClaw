@@ -252,6 +252,29 @@ describe("MCP App standalone host", () => {
     expect(head.end).toHaveBeenCalledWith(undefined);
   });
 
+  it("answers HEAD view requests capped at the active-view limit with Content-Length", async () => {
+    const issued = issueTicket({ sessionKey: "agent:main:main", view, nowMs, secret });
+    view.activeRequests = 4;
+    try {
+      const route = "/__openclaw__/mcp-app/view";
+      const get = await request({ url: route, authorization: `MCP-App ${issued.ticket}` });
+      const head = await request({
+        url: route,
+        method: "HEAD",
+        authorization: `MCP-App ${issued.ticket}`,
+      });
+
+      const expectedLength = String(Buffer.byteLength(String(get.end.mock.calls.at(-1)?.[0])));
+      expect(get.res.statusCode).toBe(429);
+      expect(get.setHeader).toHaveBeenCalledWith("Content-Length", expectedLength);
+      expect(head.res.statusCode).toBe(429);
+      expect(head.setHeader).toHaveBeenCalledWith("Content-Length", expectedLength);
+      expect(head.end).toHaveBeenCalledWith(undefined);
+    } finally {
+      view.activeRequests = 0;
+    }
+  });
+
   it("returns capabilities only for handlers installed on the live view", async () => {
     const issued = issueTicket({ sessionKey: "agent:main:main", view, nowMs, secret });
     const route = "/__openclaw__/mcp-app/view";
