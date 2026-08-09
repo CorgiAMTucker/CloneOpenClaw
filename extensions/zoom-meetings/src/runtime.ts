@@ -1,4 +1,3 @@
-import { MeetingPlatformAdapter } from "openclaw/plugin-sdk/meeting-runtime";
 import { createMeetingRuntimeFacadeForProbe } from "openclaw/plugin-sdk/meeting-runtime-probes";
 import type { ZoomMeetingsConfig, ZoomMeetingsMode, ZoomMeetingsTransport } from "./config.js";
 import { testZoomMeetingListening, testZoomMeetingSpeech } from "./runtime-probes.js";
