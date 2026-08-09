@@ -391,9 +391,9 @@ export type AgentsUpdateParams = {
   name?: string;
   workspace?: string;
   model?: string | null;
-  /** Prefer `null` to clear; empty string also clears for legacy clients. */
+  /** Prefer `null` to clear; empty / whitespace strings preserve stored identity. */
   emoji?: string | null;
-  /** Prefer `null` to clear; empty string also clears for legacy clients. */
+  /** Prefer `null` to clear; empty / whitespace strings preserve stored identity. */
   avatar?: string | null;
 };
 
