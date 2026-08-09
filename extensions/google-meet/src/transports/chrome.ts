@@ -14,6 +14,10 @@ import {
   startMeetingRealtimeEngine,
   type MeetingRealtimeAudioEngineHandle,
 } from "openclaw/plugin-sdk/meeting-runtime";
+import {
+  remainingMeetingBrowserDeadlineMs,
+  waitForMeetingBrowserDeadline,
+} from "openclaw/plugin-sdk/meeting-runtime-probes";
 import { addTimerTimeoutGraceMs } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import type { RuntimeLogger } from "openclaw/plugin-sdk/plugin-runtime";
@@ -392,6 +396,8 @@ export async function recoverCurrentMeetTab(params: {
   fullConfig?: OpenClawConfig;
   mode?: GoogleMeetMode;
   readOnly?: boolean;
+  deadline?: number;
+  timeoutMs?: number;
   trackedMeetingUrl?: string;
   trackedTargetId?: string;
   url?: string;
@@ -404,17 +410,24 @@ export async function recoverCurrentMeetTab(params: {
   browser?: GoogleMeetChromeHealth;
   message: string;
 }> {
+  const deadline =
+    params.deadline ??
+    (params.timeoutMs === undefined ? undefined : Date.now() + Math.max(1, params.timeoutMs));
   return {
     transport: "chrome",
     ...(await recoverMeetingBrowserTab({
       adapter: GOOGLE_MEET_PLATFORM_ADAPTER,
-      callBrowser: await resolveLocalMeetingBrowserRequest(params.runtime),
+      callBrowser: await waitForMeetingBrowserDeadline(
+        async () => await resolveLocalMeetingBrowserRequest(params.runtime),
+        deadline,
+      ),
       captureCaptions: shouldCaptureCaptions(params.mode ?? "bidi", params.fullConfig),
       config: params.config.chrome,
       locationLabel: "in local Chrome",
       mode: params.mode ?? "bidi",
       readOnly: params.readOnly,
       requestedMeetingUrl: params.url,
+      timeoutMs: remainingMeetingBrowserDeadlineMs(deadline) ?? params.timeoutMs,
       trackedMeetingUrl: params.trackedMeetingUrl,
       trackedTargetId: params.trackedTargetId,
     })),
@@ -427,6 +440,8 @@ export async function recoverCurrentMeetTabOnNode(params: {
   fullConfig?: OpenClawConfig;
   mode?: GoogleMeetMode;
   readOnly?: boolean;
+  deadline?: number;
+  timeoutMs?: number;
   trackedMeetingUrl?: string;
   trackedTargetId?: string;
   url?: string;
@@ -439,9 +454,13 @@ export async function recoverCurrentMeetTabOnNode(params: {
   browser?: GoogleMeetChromeHealth;
   message: string;
 }> {
+  const deadline =
+    params.deadline ??
+    (params.timeoutMs === undefined ? undefined : Date.now() + Math.max(1, params.timeoutMs));
   const nodeId = await resolveChromeNode({
     runtime: params.runtime,
     requestedNode: params.config.chromeNode.node,
+    deadline,
   });
   return {
     transport: "chrome-node",
@@ -463,6 +482,7 @@ export async function recoverCurrentMeetTabOnNode(params: {
       mode: params.mode ?? "bidi",
       readOnly: params.readOnly,
       requestedMeetingUrl: params.url,
+      timeoutMs: remainingMeetingBrowserDeadlineMs(deadline) ?? params.timeoutMs,
       trackedMeetingUrl: params.trackedMeetingUrl,
       trackedTargetId: params.trackedTargetId,
     })),

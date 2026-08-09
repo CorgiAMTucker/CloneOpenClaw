@@ -23,4 +23,4 @@ Enable the plugin and follow the Google Meet docs for browser profile, transport
 - Plugin id: `google-meet`
 - Tool: `google_meet`
 - Package: `@openclaw/google-meet`
-- Minimum OpenClaw host: `2026.4.20`
+- Minimum OpenClaw host: `2026.8.1`

@@ -1,4 +1,5 @@
 import { MeetingPlatformAdapter } from "openclaw/plugin-sdk/meeting-runtime";
+import { createMeetingRuntimeProbesForProbe } from "openclaw/plugin-sdk/meeting-runtime-probes";
 import type { ZoomMeetingsConfig, ZoomMeetingsMode, ZoomMeetingsTransport } from "./config.js";
 import { zoomMeetingsInvalidRequest } from "./errors.js";
 import type {
@@ -7,7 +8,7 @@ import type {
   ZoomMeetingsSession,
 } from "./transports/types.js";
 
-const probes = MeetingPlatformAdapter.createRuntimeProbes<
+const probes = createMeetingRuntimeProbesForProbe<
   ZoomMeetingsConfig,
   ZoomMeetingsMode,
   ZoomMeetingsTransport,

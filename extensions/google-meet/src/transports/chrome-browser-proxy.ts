@@ -7,6 +7,7 @@ import {
   resolveMeetingBrowserNodeInfo,
   type MeetingBrowserCandidateTab,
 } from "openclaw/plugin-sdk/meeting-runtime";
+import { waitForMeetingBrowserDeadline } from "openclaw/plugin-sdk/meeting-runtime-probes";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import { GOOGLE_MEET_BROWSER_NODE_ADAPTER } from "./google-meet-platform-constants.js";
 
@@ -15,21 +16,33 @@ export type BrowserTab = MeetingBrowserCandidateTab;
 export async function resolveChromeNodeInfo(params: {
   runtime: PluginRuntime;
   requestedNode?: string;
+  deadline?: number;
 }) {
-  return await resolveMeetingBrowserNodeInfo({
-    ...params,
-    adapter: GOOGLE_MEET_BROWSER_NODE_ADAPTER,
-  });
+  return await waitForMeetingBrowserDeadline(
+    async () =>
+      await resolveMeetingBrowserNodeInfo({
+        runtime: params.runtime,
+        ...(params.requestedNode === undefined ? {} : { requestedNode: params.requestedNode }),
+        adapter: GOOGLE_MEET_BROWSER_NODE_ADAPTER,
+      }),
+    params.deadline,
+  );
 }
 
 export async function resolveChromeNode(params: {
   runtime: PluginRuntime;
   requestedNode?: string;
+  deadline?: number;
 }): Promise<string> {
-  return await resolveMeetingBrowserNode({
-    ...params,
-    adapter: GOOGLE_MEET_BROWSER_NODE_ADAPTER,
-  });
+  return await waitForMeetingBrowserDeadline(
+    async () =>
+      await resolveMeetingBrowserNode({
+        runtime: params.runtime,
+        ...(params.requestedNode === undefined ? {} : { requestedNode: params.requestedNode }),
+        adapter: GOOGLE_MEET_BROWSER_NODE_ADAPTER,
+      }),
+    params.deadline,
+  );
 }
 
 export async function callBrowserProxyOnNode(params: {

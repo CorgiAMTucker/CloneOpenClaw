@@ -1,4 +1,4 @@
-import { MeetingPlatformAdapter } from "openclaw/plugin-sdk/meeting-runtime";
+import { createMeetingRuntimeFacadeForProbe } from "openclaw/plugin-sdk/meeting-runtime-probes";
 import type { ZoomMeetingsConfig, ZoomMeetingsMode, ZoomMeetingsTransport } from "./config.js";
 import { testZoomMeetingListening, testZoomMeetingSpeech } from "./runtime-probes.js";
 import { getZoomMeetingsSetupStatus } from "./runtime-setup.js";
@@ -13,7 +13,7 @@ import type { ZoomMeetingsChromeHealth } from "./transports/types.js";
 import { ZOOM_MEETINGS_PLATFORM_ADAPTER } from "./transports/zoom-meetings-platform-adapter.js";
 import { hasSameZoomMeetingJoinCredential } from "./transports/zoom-meetings-urls.js";
 
-export const ZoomMeetingsRuntime = MeetingPlatformAdapter.createRuntimeFacade<
+export const ZoomMeetingsRuntime = createMeetingRuntimeFacadeForProbe<
   ZoomMeetingsConfig,
   ZoomMeetingsTransport,
   ZoomMeetingsMode,
@@ -106,7 +106,7 @@ export const ZoomMeetingsRuntime = MeetingPlatformAdapter.createRuntimeFacade<
     // recording it prevents a dead tab from being reported or reused as active.
     recordBrowserRecoveryFailure: (session, failure) => {
       if (!session.chrome) {
-        return;
+        return undefined;
       }
       if (failure.kind === "missing") {
         session.chrome.browserTab = undefined;
@@ -127,6 +127,7 @@ export const ZoomMeetingsRuntime = MeetingPlatformAdapter.createRuntimeFacade<
         ],
       };
       session.updatedAt = new Date().toISOString();
+      return "authoritative";
     },
   },
   messages: {

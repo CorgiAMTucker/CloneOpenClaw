@@ -1,4 +1,5 @@
 import { sleep } from "../utils/sleep.js";
+import type { MeetingBrowserHealthRefreshOutcome } from "./session-runtime-probes.js";
 import type { MeetingPluginJoinRequest, MeetingPluginProbeHealth } from "./session-types.js";
 
 export function resolveMeetingProbeTimeoutMs(
@@ -32,6 +33,36 @@ type MeetingProbeConfig<Mode extends string> = {
   chromeNode: { node?: string };
 };
 
+type MeetingProbeRefreshOutcome = MeetingBrowserHealthRefreshOutcome;
+
+type MeetingProbeRefreshResult = MeetingProbeRefreshOutcome | boolean | void;
+
+type MeetingProbeBaseContext<
+  Config extends MeetingProbeConfig<Mode>,
+  Mode extends string,
+  Transport extends string,
+  Health extends MeetingPluginProbeHealth,
+  Session extends MeetingProbeSession<Health>,
+  Request extends MeetingProbeRequest<Transport>,
+> = {
+  config: Config;
+  resolveAgentId(request: Request): string;
+  list(): Session[];
+  isReusable(
+    session: Session,
+    resolved: { url: string; transport: Transport; mode: Mode; agentId: string },
+  ): boolean;
+  hasHealthHandle(sessionId: string): boolean;
+  refreshHealth(sessionId: string): void;
+};
+
+type MeetingProbeJoinResult<Session> = {
+  browserHealthChecked?: boolean;
+  manualActionIsAuthoritative?: boolean;
+  session: Session;
+  spoken?: boolean;
+};
+
 export type MeetingProbeContext<
   Config extends MeetingProbeConfig<Mode>,
   Mode extends string,
@@ -53,6 +84,18 @@ export type MeetingProbeContext<
   refreshCaptionHealth(session: Session, timeoutMs?: number): Promise<void>;
 };
 
+export type MeetingProbeContextForProbe<
+  Config extends MeetingProbeConfig<Mode>,
+  Mode extends string,
+  Transport extends string,
+  Health extends MeetingPluginProbeHealth,
+  Session extends MeetingProbeSession<Health>,
+  Request extends MeetingProbeRequest<Transport>,
+> = MeetingProbeBaseContext<Config, Mode, Transport, Health, Session, Request> & {
+  join(request: Request): Promise<MeetingProbeJoinResult<Session>>;
+  refreshCaptionHealth(session: Session, deadline?: number): Promise<MeetingProbeRefreshResult>;
+};
+
 type MeetingRuntimeProbeOptions<
   Mode extends string,
   Health extends MeetingPluginProbeHealth,
@@ -65,31 +108,42 @@ type MeetingRuntimeProbeOptions<
   talkBackMode(mode: Mode): boolean;
 };
 
-export function createMeetingRuntimeProbes<
+type MeetingRuntimeProbeSharedOptions<
   Config extends MeetingProbeConfig<Mode>,
   Mode extends string,
   Transport extends string,
   Health extends MeetingPluginProbeHealth,
   Session extends MeetingProbeSession<Health>,
   Request extends MeetingProbeRequest<Transport>,
+> = MeetingRuntimeProbeOptions<Mode, Health, Session> & {
+  normalizeUrl?(url: string): string;
+  resolveRequestMode?(mode: Request["mode"], config: Config): Mode | undefined;
+  defaultTransport?(config: Config): Transport;
+  validateListeningTransport?(transport: Transport): void;
+  resolveSpeechTimeoutMs?(request: Request, config: Config): number;
+  speechModeError?: string;
+  listeningModeError?: string;
+};
+
+function createMeetingRuntimeProbesWithContract<
+  Config extends MeetingProbeConfig<Mode>,
+  Mode extends string,
+  Transport extends string,
+  Health extends MeetingPluginProbeHealth,
+  Session extends MeetingProbeSession<Health>,
+  Request extends MeetingProbeRequest<Transport>,
+  Context extends MeetingProbeBaseContext<Config, Mode, Transport, Health, Session, Request>,
 >(
-  options: MeetingRuntimeProbeOptions<Mode, Health, Session> & {
-    normalizeUrl?(url: string): string;
-    resolveRequestMode?(mode: Request["mode"], config: Config): Mode | undefined;
-    defaultTransport?(config: Config): Transport;
-    validateListeningTransport?(transport: Transport): void;
-    resolveSpeechTimeoutMs?(request: Request, config: Config): number;
-    refreshCaptionHealth?(
-      context: MeetingProbeContext<Config, Mode, Transport, Health, Session, Request>,
+  options: MeetingRuntimeProbeSharedOptions<Config, Mode, Transport, Health, Session, Request>,
+  contract: {
+    join(context: Context, request: Request): Promise<MeetingProbeJoinResult<Session>>;
+    refreshCaptionHealth(
+      context: Context,
       session: Session,
-      timeoutMs: number,
-    ): Promise<void>;
-    speechModeError?: string;
-    listeningModeError?: string;
+      timing: { deadline: number; remainingMs: number },
+    ): Promise<MeetingProbeRefreshResult>;
   },
 ) {
-  type Context = MeetingProbeContext<Config, Mode, Transport, Health, Session, Request>;
-
   const testSpeech = async (context: Context, request: Request) => {
     const requestMode =
       options.resolveRequestMode?.(request.mode, context.config) ??
@@ -117,7 +171,7 @@ export function createMeetingRuntimeProbes<
       outputBytes: existing?.chrome?.health?.lastOutputBytes ?? 0,
       outputGeneration: existing?.chrome?.health?.outputGeneration ?? 0,
     };
-    const result = await context.join({
+    const result = await contract.join(context, {
       ...request,
       ...resolved,
       message: request.message ?? options.defaultSpeechMessage,
@@ -197,14 +251,29 @@ export function createMeetingRuntimeProbes<
       at: existing?.chrome?.health?.lastCaptionAt,
       text: existing?.chrome?.health?.lastCaptionText,
     };
-    const result = await context.join({ ...request, ...resolved, message: undefined });
+    const result = await contract.join(context, { ...request, ...resolved, message: undefined });
     let health = result.session.chrome?.health;
     const advanced = () =>
       (health?.transcriptLines ?? 0) > (existing?.id === result.session.id ? start.lines : 0) ||
       Boolean(health?.lastCaptionAt && health.lastCaptionAt !== start.at) ||
       Boolean(health?.lastCaptionText && health.lastCaptionText !== start.text);
+    const canWaitForListening = () => options.shouldWaitForListening(result.session);
+    const reusedSession = existing?.id === result.session.id;
+    const hasAuthoritativeManualAction =
+      result.manualActionIsAuthoritative === true && health?.manualAction !== undefined;
+    const manualActionRequiresRecovery =
+      result.manualActionIsAuthoritative === false ||
+      (result.manualActionIsAuthoritative === undefined &&
+        reusedSession &&
+        result.browserHealthChecked === false);
     const shouldWait =
-      health?.manualAction === undefined && options.shouldWaitForListening(result.session);
+      canWaitForListening() &&
+      !hasAuthoritativeManualAction &&
+      (health?.manualAction === undefined || manualActionRequiresRecovery);
+    let manualActionIsAuthoritative =
+      result.manualActionIsAuthoritative ??
+      // Omitted metadata preserves the legacy join contract. Explicit false is never promoted.
+      (!shouldWait || result.browserHealthChecked !== false);
     let listenVerified = advanced();
     if (shouldWait && !listenVerified) {
       const deadline =
@@ -216,31 +285,54 @@ export function createMeetingRuntimeProbes<
           break;
         }
         let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
-        const deadlineReached = new Promise<boolean>((resolve) => {
-          deadlineTimer = setTimeout(() => resolve(false), remainingMs);
+        const deadlineReached = new Promise<{
+          browserHealthChecked: false;
+          completed: false;
+        }>((resolve) => {
+          deadlineTimer = setTimeout(
+            () => resolve({ browserHealthChecked: false, completed: false }),
+            remainingMs,
+          );
         });
-        const refreshed = await Promise.race([
-          (
-            options.refreshCaptionHealth?.(context, result.session, remainingMs) ??
-            context.refreshCaptionHealth(result.session, remainingMs)
-          ).then(() => true),
+        const refreshOutcome = await Promise.race([
+          contract
+            .refreshCaptionHealth(context, result.session, { deadline, remainingMs })
+            .then((refreshResult) => {
+              const outcome =
+                typeof refreshResult === "object"
+                  ? refreshResult
+                  : {
+                      // Legacy contexts returned void after a successful refresh. Preserve that
+                      // contract, while allowing canonical owners to report a closed outcome.
+                      browserHealthChecked: refreshResult !== false,
+                      manualActionIsAuthoritative: refreshResult !== false,
+                    };
+              return { ...outcome, completed: true as const };
+            }),
           deadlineReached,
         ]).finally(() => {
           if (deadlineTimer !== undefined) {
             clearTimeout(deadlineTimer);
           }
         });
-        if (!refreshed) {
+        if (!refreshOutcome.completed) {
           break;
         }
         health = result.session.chrome?.health;
-        if (Date.now() >= deadline) {
-          break;
-        }
         if (advanced()) {
           listenVerified = true;
         }
-        if (listenVerified || health?.manualAction) {
+        manualActionIsAuthoritative =
+          refreshOutcome.manualActionIsAuthoritative ??
+          // Compatibility inference applies only when older refresh implementations omit it.
+          (refreshOutcome.browserHealthChecked ? true : manualActionIsAuthoritative);
+        if (listenVerified || (manualActionIsAuthoritative && health?.manualAction)) {
+          break;
+        }
+        if (!canWaitForListening()) {
+          break;
+        }
+        if (Date.now() >= deadline) {
           break;
         }
         const retryDelayMs = deadline - Date.now();
@@ -250,12 +342,14 @@ export function createMeetingRuntimeProbes<
         await sleep(Math.min(250, retryDelayMs));
       }
     }
+    const manualAction = manualActionIsAuthoritative ? health?.manualAction : undefined;
     return {
       createdSession: !before.has(result.session.id),
       inCall: health?.inCall,
-      manualAction: health?.manualAction,
+      manualAction,
       listenVerified,
-      listenTimedOut: shouldWait && !listenVerified && health?.manualAction === undefined,
+      listenTimedOut:
+        shouldWait && canWaitForListening() && !listenVerified && manualAction === undefined,
       captioning: health?.captioning,
       captionsEnabledAttempted: health?.captionsEnabledAttempted,
       transcriptLines: health?.transcriptLines,
@@ -268,4 +362,78 @@ export function createMeetingRuntimeProbes<
   };
 
   return { testListening, testSpeech };
+}
+
+export function createMeetingRuntimeProbes<
+  Config extends MeetingProbeConfig<Mode>,
+  Mode extends string,
+  Transport extends string,
+  Health extends MeetingPluginProbeHealth,
+  Session extends MeetingProbeSession<Health>,
+  Request extends MeetingProbeRequest<Transport>,
+>(
+  options: MeetingRuntimeProbeOptions<Mode, Health, Session> & {
+    normalizeUrl?(url: string): string;
+    resolveRequestMode?(mode: Request["mode"], config: Config): Mode | undefined;
+    defaultTransport?(config: Config): Transport;
+    validateListeningTransport?(transport: Transport): void;
+    resolveSpeechTimeoutMs?(request: Request, config: Config): number;
+    refreshCaptionHealth?(
+      context: MeetingProbeContext<Config, Mode, Transport, Health, Session, Request>,
+      session: Session,
+      timeoutMs: number,
+    ): Promise<void>;
+    speechModeError?: string;
+    listeningModeError?: string;
+  },
+) {
+  type Context = MeetingProbeContext<Config, Mode, Transport, Health, Session, Request>;
+  return createMeetingRuntimeProbesWithContract<
+    Config,
+    Mode,
+    Transport,
+    Health,
+    Session,
+    Request,
+    Context
+  >(options, {
+    join: async (context, request) => await context.join(request),
+    refreshCaptionHealth: async (context, session, timing) => {
+      await (options.refreshCaptionHealth?.(context, session, timing.remainingMs) ??
+        context.refreshCaptionHealth(session, timing.remainingMs));
+    },
+  });
+}
+
+export function createMeetingRuntimeProbesForProbe<
+  Config extends MeetingProbeConfig<Mode>,
+  Mode extends string,
+  Transport extends string,
+  Health extends MeetingPluginProbeHealth,
+  Session extends MeetingProbeSession<Health>,
+  Request extends MeetingProbeRequest<Transport>,
+>(
+  options: MeetingRuntimeProbeSharedOptions<Config, Mode, Transport, Health, Session, Request> & {
+    refreshCaptionHealth?(
+      context: MeetingProbeContextForProbe<Config, Mode, Transport, Health, Session, Request>,
+      session: Session,
+      deadline: number,
+    ): Promise<MeetingProbeRefreshResult>;
+  },
+) {
+  type Context = MeetingProbeContextForProbe<Config, Mode, Transport, Health, Session, Request>;
+  return createMeetingRuntimeProbesWithContract<
+    Config,
+    Mode,
+    Transport,
+    Health,
+    Session,
+    Request,
+    Context
+  >(options, {
+    join: async (context, request) => await context.join(request),
+    refreshCaptionHealth: async (context, session, timing) =>
+      await (options.refreshCaptionHealth?.(context, session, timing.deadline) ??
+        context.refreshCaptionHealth(session, timing.deadline)),
+  });
 }

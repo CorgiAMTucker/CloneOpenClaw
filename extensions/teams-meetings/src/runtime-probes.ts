@@ -1,4 +1,5 @@
 import { MeetingPlatformAdapter } from "openclaw/plugin-sdk/meeting-runtime";
+import { createMeetingRuntimeProbesForProbe } from "openclaw/plugin-sdk/meeting-runtime-probes";
 import type { TeamsMeetingsConfig, TeamsMeetingsMode, TeamsMeetingsTransport } from "./config.js";
 import type {
   TeamsMeetingsChromeHealth,
@@ -6,7 +7,7 @@ import type {
   TeamsMeetingsSession,
 } from "./transports/types.js";
 
-const probes = MeetingPlatformAdapter.createRuntimeProbes<
+const probes = createMeetingRuntimeProbesForProbe<
   TeamsMeetingsConfig,
   TeamsMeetingsMode,
   TeamsMeetingsTransport,
@@ -17,7 +18,8 @@ const probes = MeetingPlatformAdapter.createRuntimeProbes<
   defaultSpeechMessage: "Say exactly: Microsoft Teams speech test complete.",
   invalidRequest: (message) => new Error(message),
   resolveTimeoutMs: MeetingPlatformAdapter.resolveProbeTimeoutMs,
-  shouldWaitForListening: (session) => Boolean(session.chrome?.launched),
+  shouldWaitForListening: (session) =>
+    Boolean(session.chrome?.launched || session.chrome?.browserTab?.targetId),
   talkBackMode: MeetingPlatformAdapter.isTalkBackMode,
 });
 
