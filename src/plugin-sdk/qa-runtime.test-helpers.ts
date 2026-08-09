@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expect, vi } from "vitest";
+import type { TestTempDirTracker } from "../../test/helpers/temp-dir.js";
 
 type QaRuntimeModule = {
   loadQaRuntimeModule: () => unknown;
@@ -12,10 +13,13 @@ type QaRuntimeModule = {
 
 type SurfaceLoaderMock = ReturnType<typeof vi.fn>;
 
-/** Removes temporary source roots created by QA runtime tests. */
-export function cleanupTempDirs(tempDirs: string[]): void {
-  for (const dir of tempDirs.splice(0)) {
-    fs.rmSync(dir, { recursive: true, force: true });
+export function cleanupTempDirs(tempDirs: string[] | TestTempDirTracker): void {
+  if ("cleanup" in tempDirs) {
+    tempDirs.cleanup();
+  } else {
+    for (const dir of tempDirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   }
 }
 
@@ -29,9 +33,17 @@ export function restorePrivateQaCliEnv(originalPrivateQaCli: string | undefined)
 }
 
 /** Creates a minimal source checkout shape that enables private QA runtime loading. */
-export function makePrivateQaSourceRoot(tempDirs: string[], prefix: string): string {
-  const sourceRoot = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  tempDirs.push(sourceRoot);
+export function makePrivateQaSourceRoot(
+  tempDirs: string[] | TestTempDirTracker,
+  prefix: string,
+): string {
+  let sourceRoot: string;
+  if ("make" in tempDirs) {
+    sourceRoot = tempDirs.make(prefix);
+  } else {
+    sourceRoot = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    tempDirs.push(sourceRoot);
+  }
   fs.mkdirSync(path.join(sourceRoot, "src"), { recursive: true });
   fs.mkdirSync(path.join(sourceRoot, "extensions"), { recursive: true });
   fs.writeFileSync(path.join(sourceRoot, ".git"), "gitdir: /tmp/mock\n", "utf8");
