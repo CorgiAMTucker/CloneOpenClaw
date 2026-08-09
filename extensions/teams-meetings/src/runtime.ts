@@ -1,4 +1,3 @@
-import { MeetingPlatformAdapter } from "openclaw/plugin-sdk/meeting-runtime";
 import { createMeetingRuntimeFacadeForProbe } from "openclaw/plugin-sdk/meeting-runtime-probes";
 import type { TeamsMeetingsConfig, TeamsMeetingsMode, TeamsMeetingsTransport } from "./config.js";
 import { testTeamsMeetingListening, testTeamsMeetingSpeech } from "./runtime-probes.js";
