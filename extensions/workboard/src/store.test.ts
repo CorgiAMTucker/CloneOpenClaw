@@ -2179,7 +2179,7 @@ describe("WorkboardStore", () => {
       card: {
         ...card,
         metadata: {
-          ...(card.metadata ?? {}),
+          ...card.metadata,
           notifications: [
             { id: "oversized", kind: "failed", createdAt: 1, message: "x".repeat(500) },
           ],
