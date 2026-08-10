@@ -20,7 +20,7 @@ import { setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
 import { updateChatRunProvider } from "../chat-abort.js";
 import type { ChatRunTiming } from "../server-chat-state.js";
 import { broadcastChatError, broadcastChatFinal } from "./chat-broadcast.js";
-import { hasGatewayAdminScope } from "./chat-origin-routing.js";
+import { createGatewayClientAdmission } from "./chat-origin-routing.js";
 import { terminalizeRestartSafeChatAdmission } from "./chat-restart-recovery.js";
 import { prepareChatSendAttachments } from "./chat-send-attachments.js";
 import {
@@ -174,7 +174,7 @@ export async function handleChatSend(
       rawMessage,
       ...(restartSafeAdmission ? { restartAdmission: restartSafeAdmission } : {}),
       ...gatewayClientSenderFields(client),
-      senderIsOwner: hasGatewayAdminScope(client),
+      executionIdentityAdmission: createGatewayClientAdmission(clientRunId, client),
       sessionKey,
       ...(sessionLoadOptions ? { sessionLoadOptions } : {}),
       startedAt: admissionStartedAt,
