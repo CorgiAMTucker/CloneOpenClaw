@@ -208,10 +208,28 @@ function supportsStandaloneToolOperations(
   return view.allowedAppToolNames !== undefined && view.readOnly !== true;
 }
 
-function sendText(res: ServerResponse, statusCode: number, body: string): void {
+// RFC 9110 §8.6: a HEAD response must carry the same Content-Length as the GET
+// response; Node omits the body for HEAD but never derives the length header.
+function respondString(
+  method: string | undefined,
+  res: ServerResponse,
+  statusCode: number,
+  contentType: string,
+  body: string,
+): void {
   res.statusCode = statusCode;
-  res.setHeader("Content-Type", "text/plain; charset=utf-8");
-  res.end(body);
+  res.setHeader("Content-Type", contentType);
+  res.setHeader("Content-Length", String(Buffer.byteLength(body)));
+  res.end(method === "HEAD" ? undefined : body);
+}
+
+function sendText(
+  req: IncomingMessage,
+  res: ServerResponse,
+  statusCode: number,
+  body: string,
+): void {
+  respondString(req.method, res, statusCode, "text/plain; charset=utf-8", body);
 }
 
 function runStandaloneMcpAppHost(config: { protocolVersion: string; viewPath: string }): void {
@@ -571,20 +589,20 @@ export async function handleMcpAppStandaloneHttpRequest(
     req.method !== "HEAD" &&
     !(url.pathname === MCP_APP_STANDALONE_VIEW_PATH && req.method === "POST")
   ) {
-    sendText(res, 404, "Not Found");
+    sendText(req, res, 404, "Not Found");
     return true;
   }
 
   const gatewayPort = options.gatewayPort ?? req.socket.localPort;
   if (!gatewayPort) {
-    sendText(res, 503, "MCP App host unavailable");
+    sendText(req, res, 503, "MCP App host unavailable");
     return true;
   }
   let sandboxPort: number;
   try {
     sandboxPort = resolveMcpAppSandboxPort(gatewayPort, options.sandboxPort);
   } catch {
-    sendText(res, 503, "MCP App host unavailable");
+    sendText(req, res, 503, "MCP App host unavailable");
     return true;
   }
 
@@ -598,14 +616,12 @@ export async function handleMcpAppStandaloneHttpRequest(
       sandboxPort,
     });
     const shell = standaloneHostHtml();
-    res.statusCode = 200;
-    res.setHeader("Content-Type", "text/html; charset=utf-8");
     res.setHeader(
       "Content-Security-Policy",
       `default-src 'none'; script-src 'sha256-${shell.scriptHash}'; style-src 'unsafe-inline'; connect-src 'self'; frame-src ${frameOrigin}; base-uri 'none'; form-action 'none'; object-src 'none'`,
     );
     res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
-    res.end(req.method === "HEAD" ? undefined : shell.html);
+    respondString(req.method, res, 200, "text/html; charset=utf-8", shell.html);
     return true;
   }
 
@@ -617,7 +633,7 @@ export async function handleMcpAppStandaloneHttpRequest(
   const active = ticket ? resolveTicketActiveView(ticket, nowMs, secret) : undefined;
   if (!active) {
     res.setHeader("WWW-Authenticate", "MCP-App");
-    sendText(res, 401, "Unauthorized");
+    sendText(req, res, 401, "Unauthorized");
     return true;
   }
   if (req.method === "POST") {
@@ -656,29 +672,28 @@ export async function handleMcpAppStandaloneHttpRequest(
   try {
     return await withMcpAppActiveView(active, "read", () => {
       const { runtime, view } = active;
-      res.statusCode = 200;
-      res.setHeader("Content-Type", "application/json; charset=utf-8");
-      res.end(
-        req.method === "HEAD"
-          ? undefined
-          : JSON.stringify({
-              sandboxUrl: buildMcpAppSandboxPath(view.csp),
-              sandboxPort,
-              ...(options.sandboxOrigin
-                ? { sandboxOrigin: new URL(options.sandboxOrigin).origin }
-                : {}),
-              html: view.html,
-              ...(view.csp ? { csp: view.csp } : {}),
-              toolInput: view.toolInput,
-              toolResult: view.toolResult,
-              serverTools: supportsStandaloneToolOperations(view),
-              serverResources: runtime.readResource !== undefined,
-            }),
-      );
+      const body = JSON.stringify({
+        sandboxUrl: buildMcpAppSandboxPath(view.csp),
+        sandboxPort,
+        ...(options.sandboxOrigin ? { sandboxOrigin: new URL(options.sandboxOrigin).origin } : {}),
+        html: view.html,
+        ...(view.csp ? { csp: view.csp } : {}),
+        toolInput: view.toolInput,
+        toolResult: view.toolResult,
+        serverTools: supportsStandaloneToolOperations(view),
+        serverResources: runtime.readResource !== undefined,
+      });
+      respondString(req.method, res, 200, "application/json; charset=utf-8", body);
       return true;
     });
   } catch (error) {
-    sendJson(res, 429, { ok: false, error: formatErrorMessage(error) });
+    respondString(
+      req.method,
+      res,
+      429,
+      "application/json; charset=utf-8",
+      JSON.stringify({ ok: false, error: formatErrorMessage(error) }),
+    );
     return true;
   }
 }
