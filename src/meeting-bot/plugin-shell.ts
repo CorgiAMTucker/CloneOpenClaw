@@ -5,6 +5,7 @@ import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import { createMeetingRealtimeEngineBindings } from "./agent-consult.js";
 import {
   createMeetingChromeTransport,
+  createMeetingChromeTransportForProbe,
   type MeetingChromeTransportConfig,
   type MeetingChromeTransportOptions,
 } from "./chrome-transport.js";
@@ -148,6 +149,30 @@ export function createMeetingPluginChromeTransport<
   >,
 ) {
   return createMeetingChromeTransport<MeetingChromeTransportConfig, Mode, Health, Transcript>({
+    ...options,
+    browserNodeAdapter: options.platform,
+    isRealtimeRouteReady: isMeetingRealtimeRouteReady,
+    isTalkBackMode: isMeetingTalkBackMode,
+    nodeCommandName: options.platform.nodeCommandName,
+  });
+}
+
+export function createMeetingPluginChromeTransportForProbe<
+  Mode extends string,
+  Health extends MeetingBrowserHealth,
+  Transcript extends MeetingTranscriptSnapshot,
+>(
+  options: Omit<
+    MeetingChromeTransportOptions<Mode, Health, Transcript>,
+    "browserNodeAdapter" | "isRealtimeRouteReady" | "isTalkBackMode" | "nodeCommandName"
+  >,
+) {
+  return createMeetingChromeTransportForProbe<
+    MeetingChromeTransportConfig,
+    Mode,
+    Health,
+    Transcript
+  >({
     ...options,
     browserNodeAdapter: options.platform,
     isRealtimeRouteReady: isMeetingRealtimeRouteReady,

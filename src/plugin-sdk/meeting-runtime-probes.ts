@@ -9,7 +9,7 @@ export {
   type MeetingProbeContextForProbe,
 } from "../meeting-bot/runtime-probes.js";
 export { createMeetingRuntimeFacadeForProbe } from "../meeting-bot/runtime-facade.js";
-export { createMeetingChromeTransportForProbe } from "../meeting-bot/chrome-transport.js";
+export { createMeetingPluginChromeTransportForProbe } from "../meeting-bot/plugin-shell.js";
 import {
   getMeetingSessionProbeJoinDeadline,
   getMeetingSessionRuntimeProbeAccess,
