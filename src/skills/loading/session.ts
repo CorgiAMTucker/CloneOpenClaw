@@ -8,6 +8,7 @@ import { addIgnoreRules, toPosixPath, type IgnoreMatcher } from "../../shared/ig
 // Session skill helpers resolve skills attached to a session and its transcript state.
 import { expandTildePath } from "../../shared/tilde-path.js";
 import { getArchivedSkillFiles } from "../workshop/curator.js";
+import { DEFAULT_MAX_SKILL_FILE_BYTES, readBoundedSkillFile } from "./bounded-skill-read.js";
 import { parseFrontmatter, resolveSkillInvocationPolicy } from "./frontmatter.js";
 import { formatSkillsForPrompt as formatSkillContractForPrompt } from "./skill-contract.js";
 import { computeSkillPromptVersion } from "./skill-version.js";
@@ -17,8 +18,6 @@ const MAX_NAME_LENGTH = 64;
 
 /** Max description length per spec */
 const MAX_DESCRIPTION_LENGTH = 1024;
-
-import { DEFAULT_MAX_SKILL_FILE_BYTES, readBoundedSkillFile } from "./bounded-skill-read.js";
 
 export interface Skill {
   name: string;

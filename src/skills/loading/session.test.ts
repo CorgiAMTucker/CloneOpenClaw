@@ -1,8 +1,9 @@
+import { closeSync, fstatSync, mkdirSync, openSync, writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import { readBoundedSkillFile } from "./bounded-skill-read.js";
+import { readFileDescriptorBoundedSync } from "../../infra/boundary-file-read.js";
 import { parseFrontmatter, resolveOpenClawMetadata } from "./frontmatter.js";
 import { loadSkills } from "./session.js";
 
@@ -161,23 +162,39 @@ disable-model-invocation: true
     );
   });
 
-  it("rejects oversized files through the bounded descriptor reader (growth-race regression)", async () => {
+  it("rejects files that grew after stat via the bounded descriptor reader (growth-race regression)", () => {
     const tempDir = tempDirs.make("openclaw-skill-scan-");
-    const skillDir = path.join(tempDir, "oversized");
-    await fs.mkdir(skillDir);
+    const skillDir = path.join(tempDir, "grow-race");
+    mkdirSync(skillDir, { recursive: true });
     const skillFile = path.join(skillDir, "SKILL.md");
-    // Write content well above the 256 KB limit so the bounded descriptor
-    // read catches it even if an earlier fstatSync reported a smaller size.
-    const oversizeBody = "x".repeat(512_000);
-    await fs.writeFile(
+
+    // Write a file under the limit.
+    writeFileSync(
       skillFile,
-      `---\nname: oversized\ndescription: Bypass attempt\n---\n${oversizeBody}`,
+      `---\nname: grow\ndescription: Grows post-stat\n---\n${"x".repeat(50_000)}`,
       "utf-8",
     );
 
-    // readBoundedSkillFile uses readFileDescriptorBoundedSync which
-    // enforces the bound regardless of any prior stat result.
-    expect(() => readBoundedSkillFile(skillFile)).toThrow("exceeds");
+    // Open a read-only descriptor and verify the file is under the limit at
+    // open time — this mirrors what readBoundedSkillFile does internally.
+    const fd = openSync(skillFile, "r");
+    try {
+      const stats = fstatSync(fd);
+      expect(stats.size).toBeLessThan(256_000);
+
+      // Grow the file past the limit after the stat check.  On Linux the
+      // kernel page cache is coherent, so the original read fd sees the new
+      // data; the bounded reader catches the growth and throws RangeError.
+      writeFileSync(
+        skillFile,
+        `---\nname: grow\ndescription: Grows post-stat\n---\n${"x".repeat(512_000)}`,
+        "utf-8",
+      );
+
+      expect(() => readFileDescriptorBoundedSync(fd, 256_000)).toThrow(RangeError);
+    } finally {
+      closeSync(fd);
+    }
   });
 
   it("reports malformed frontmatter by file and keeps loading sibling skills", async () => {
