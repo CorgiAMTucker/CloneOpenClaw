@@ -109,6 +109,7 @@ final class AppState {
     private var lastObservedGatewayConfig: GatewayConfigSnapshot = .empty
     private var dirtyGatewayConfigFields: Set<GatewayConfigField> = []
     private var conflictedGatewayConfigFields: Set<GatewayConfigField> = []
+    private var clearRemotePasswordOnNextSync = false
     private var suppressVoiceWakeGlobalSync = false
     @ObservationIgnored private let voiceWakeGlobalSyncScheduler = VoiceWakeGlobalSyncScheduler()
     @ObservationIgnored private var activeComputerPresenceTask: Task<Void, Never>?
@@ -430,6 +431,14 @@ final class AppState {
             guard oldValue != self.remoteToken else { return }
             self.markGatewayConfigDirty([.remoteToken])
             self.remoteTokenUnsupported = false
+            if !self.remoteToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                GatewayDiscoveryPreferences.clearCredentialReauth(for:
+                    GatewayDiscoveryPreferences.routeBinding(
+                        connectionMode: self.connectionMode,
+                        remoteTransport: self.remoteTransport,
+                        remoteURL: self.remoteUrl,
+                        remoteTarget: self.remoteTarget))
+            }
             syncGatewayConfigIfNeeded()
         }
     }
@@ -720,6 +729,15 @@ final class AppState {
 }
 
 extension AppState {
+    /// Discovery can replace the active endpoint. Remove both configured remote
+    /// credentials before that route becomes eligible to reconnect.
+    func clearRemoteCredentialsForDiscoverySelection() {
+        self.remoteToken = ""
+        self.clearRemotePasswordOnNextSync = true
+        _ = self.syncGatewayConfigNow()
+    }
+
+
     private func markGatewayConfigDirty(_ fields: Set<GatewayConfigField>) {
         guard !self.isInitializing, !self.isApplyingGatewayConfig else { return }
         self.dirtyGatewayConfigFields.formUnion(fields)
@@ -1450,10 +1468,19 @@ extension AppState {
         }
 
         // Keep app-only connection settings local to avoid overwriting remote gateway config.
-        let synced = Self.syncedGatewayRoot(
+        var synced = Self.syncedGatewayRoot(
             currentRoot: currentRoot,
             draft: draft,
             remoteTLSFingerprintUpdate: remoteTLSFingerprintUpdate)
+        if self.clearRemotePasswordOnNextSync,
+           var gateway = synced.root["gateway"] as? [String: Any],
+           var remote = gateway["remote"] as? [String: Any],
+           remote.removeValue(forKey: "password") != nil
+        {
+            gateway["remote"] = remote
+            synced.root["gateway"] = gateway
+            synced.changed = true
+        }
         guard synced.changed else {
             self.acknowledgeGatewayConfigPersistence(draft.dirtyFields, root: currentRoot)
             self.setGatewayConfigSyncState(.current)
@@ -1465,6 +1492,7 @@ extension AppState {
             return false
         }
         self.acknowledgeGatewayConfigPersistence(draft.dirtyFields, root: synced.root)
+        self.clearRemotePasswordOnNextSync = false
         self.lastConfigFingerprint = Self.configFingerprint(synced.root)
         self.setGatewayConfigSyncState(.current)
         NotificationCenter.default.post(name: .openclawConfigDidChange, object: nil)
