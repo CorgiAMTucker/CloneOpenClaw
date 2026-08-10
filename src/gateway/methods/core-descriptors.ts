@@ -250,6 +250,8 @@ const CORE_GATEWAY_METHOD_SPECS = [
   ["sessions.compact", "sessions-compact", "operator.admin", "<=2026.7"],
   ["sessions.groups.list", "sessions-groups", "operator.read", "<=2026.7"],
   ["sessions.groups.put", "sessions-groups", "operator.write", "<=2026.7"],
+  ["sessions.groups.add", "sessions-groups", "operator.write", "2026.8"],
+  ["sessions.groups.reorder", "sessions-groups", "operator.write", "2026.8"],
   ["sessions.groups.rename", "sessions-groups", "operator.write", "<=2026.7"],
   ["sessions.groups.delete", "sessions-groups", "operator.write", "<=2026.7"],
   ["last-heartbeat", "system", "operator.read", "<=2026.7"],

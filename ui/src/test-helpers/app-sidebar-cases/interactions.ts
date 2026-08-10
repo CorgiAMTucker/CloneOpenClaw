@@ -251,7 +251,7 @@ describe("AppSidebar multi-select", () => {
       menu.querySelector<HTMLElement>('wa-dropdown-item[value="new-group"]')?.click();
 
       await waitForFast(() => expect(harness.patchMany).toHaveBeenCalledOnce());
-      expect(harness.groupsPut).toHaveBeenCalledWith(["Projects"]);
+      expect(harness.groupsAdd).toHaveBeenCalledWith("Projects");
       expect(harness.patchMany).toHaveBeenCalledWith(
         [
           { key: "agent:main:a", agentId: "main" },
@@ -259,7 +259,7 @@ describe("AppSidebar multi-select", () => {
         ],
         { category: "Projects" },
       );
-      expect(harness.groupsPut.mock.invocationCallOrder[0]).toBeLessThan(
+      expect(harness.groupsAdd.mock.invocationCallOrder[0]).toBeLessThan(
         harness.patchMany.mock.invocationCallOrder[0]!,
       );
       expect(harness.patch).not.toHaveBeenCalled();
