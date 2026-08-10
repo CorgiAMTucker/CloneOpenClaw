@@ -77,6 +77,8 @@ export type MeetingSessionRuntimeOptions<
   reuseExistingBrowserTab: boolean;
   /** Manual-tab discovery owners require a tracked target before reusing the session. */
   requiresManualBrowserTargetForReuse?: boolean;
+  /** An active audio bridge may keep a manual browser session usable without a tracked target. */
+  allowsAudioBridgeWithoutBrowserTargetForReuse?: boolean;
   waitForInCallMs: number;
   joinTimeoutMs: number;
   transientSpeechBlockedReasons: ReadonlySet<TSpeechBlockedReason>;

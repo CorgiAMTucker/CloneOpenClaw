@@ -5808,6 +5808,40 @@ describe("google-meet plugin", () => {
     }
   });
 
+  it("rediscovers a manual tab after an initial targetless session", async () => {
+    const { launch: launchChromeMeet } = mockChromeMeetLifecycle({
+      launches: [
+        { launched: false },
+        {
+          launched: false,
+          tab: { targetId: "new-manual-meet-tab", openedByPlugin: false },
+        },
+      ],
+    });
+    try {
+      const runtime = createChromeLifecycleRuntime({ chrome: { launch: false } });
+      const first = await runtime.join({
+        url: MEET_URL,
+        agentId: "main",
+      });
+
+      const second = await runtime.join({
+        url: MEET_URL,
+        agentId: "main",
+      });
+
+      expect(first.session.state).toBe("ended");
+      expect(second.session.id).not.toBe(first.session.id);
+      expect(second.session.chrome?.browserTab).toEqual({
+        targetId: "new-manual-meet-tab",
+        openedByPlugin: false,
+      });
+      expect(launchChromeMeet).toHaveBeenCalledTimes(2);
+    } finally {
+      launchChromeMeet.mockRestore();
+    }
+  });
+
   it("reassigns an ordinary shared tab to the only compatible active session", async () => {
     const { launch: launchChromeMeet, leave: leaveChromeMeet } = mockChromeMeetLifecycle({
       launches: [

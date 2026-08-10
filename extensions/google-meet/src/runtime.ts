@@ -120,6 +120,8 @@ export class GoogleMeetRuntime {
       logScope: "[google-meet]",
       formatError: formatErrorMessage,
       reuseExistingBrowserTab: params.config.chrome.reuseExistingTab,
+      requiresManualBrowserTargetForReuse: true,
+      allowsAudioBridgeWithoutBrowserTargetForReuse: true,
       waitForInCallMs: params.config.chrome.waitForInCallMs,
       joinTimeoutMs: params.config.chrome.joinTimeoutMs,
       defaultSpeechInstructions: params.config.realtime.introMessage,
