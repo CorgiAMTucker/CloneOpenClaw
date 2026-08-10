@@ -4,6 +4,12 @@ import {
   createMeetingRuntimeProbes,
   createMeetingRuntimeProbesForProbe,
 } from "./runtime-probes.js";
+import { getMeetingSessionRuntimeProbeAccess } from "./session-runtime-probes.js";
+import {
+  createTestRuntime,
+  type TestRequest,
+  type TestSession,
+} from "./session-runtime.test-support.js";
 import type { MeetingBrowserHealth } from "./session-types.js";
 
 type Mode = "agent" | "bidi" | "transcribe";
@@ -34,6 +40,58 @@ type Config = {
   chrome: { joinTimeoutMs: number };
   chromeNode: { node?: string };
 };
+
+describe("MeetingSessionRuntime probe join deadline", () => {
+  it("does not publish a replacement after its deadline expires during tab release", async () => {
+    let releaseRetainedTab!: () => void;
+    let markRetainedReleaseStarted!: () => void;
+    const retainedReleaseStarted = new Promise<void>((resolve) => {
+      markRetainedReleaseStarted = resolve;
+    });
+    const retainedReleaseAllowed = new Promise<void>((resolve) => {
+      releaseRetainedTab = resolve;
+    });
+    const { createdSessions, runtime } = createTestRuntime({
+      releaseBrowserTab: async (session) => {
+        if (session.id === "session-1") {
+          markRetainedReleaseStarted();
+          await retainedReleaseAllowed;
+        }
+        if (session.browser) {
+          session.browser.tab = undefined;
+        }
+        return true;
+      },
+      joinTransport: async ({ session }) => {
+        session.browser = {
+          launched: true,
+          tab: { targetId: session.id, openedByPlugin: true },
+        };
+        return {};
+      },
+    });
+    await runtime.join({ url: "https://meeting.example/deadline", agentId: "support" });
+    const probe = getMeetingSessionRuntimeProbeAccess<TestSession, TestRequest>(
+      runtime,
+    ).joinForProbe({ url: "https://meeting.example/deadline", agentId: "main" }, Date.now() + 100);
+    const timedOut = expect(probe).rejects.toThrow("Meeting browser recovery timed out.");
+
+    await retainedReleaseStarted;
+    await timedOut;
+    releaseRetainedTab();
+    await vi.waitFor(() => {
+      expect(
+        runtime.getSession("session-2") !== undefined || createdSessions[1]?.state === "ended",
+      ).toBe(true);
+    });
+
+    expect(runtime.getSession("session-2")).toBeUndefined();
+    expect(createdSessions[1]).toMatchObject({
+      state: "ended",
+      browser: { tab: undefined },
+    });
+  });
+});
 
 const cases = [
   {

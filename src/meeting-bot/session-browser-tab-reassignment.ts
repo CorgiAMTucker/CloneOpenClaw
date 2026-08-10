@@ -41,11 +41,13 @@ export async function settleRetainedMeetingBrowserTabs<
 >(params: {
   adopted?: { transport: TTransport; nodeId?: string; tab: TTab };
   getBrowser(session: TSession): { nodeId?: string } | undefined;
+  checkContinuation?: () => void;
   releaseBrowserTab(session: TSession): Promise<boolean | undefined>;
   retained: Array<MeetingRetainedBrowserTab<TSession, TTab>>;
   setBrowserTab(session: TSession, tab: TTab | undefined): void;
 }): Promise<boolean> {
   let settled = true;
+  params.checkContinuation?.();
   for (let index = 0; index < params.retained.length;) {
     const retainedTab = params.retained[index];
     if (!retainedTab) {
@@ -60,16 +62,20 @@ export async function settleRetainedMeetingBrowserTabs<
     if (adoptedThisTab) {
       params.setBrowserTab(session, undefined);
       params.retained.splice(index, 1);
+      params.checkContinuation?.();
       continue;
     }
+    params.checkContinuation?.();
     if ((await params.releaseBrowserTab(session)) === false) {
       settled = false;
       index += 1;
+      params.checkContinuation?.();
       continue;
     }
     // Consume only after settlement succeeds. A rejection leaves this entry and the
     // remaining tail available to the failed-join rollback path for another attempt.
     params.retained.splice(index, 1);
+    params.checkContinuation?.();
   }
   return settled;
 }

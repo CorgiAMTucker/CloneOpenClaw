@@ -158,9 +158,8 @@ export class MeetingSessionRuntime<
   }
 
   isReusableSession(session: TSession, resolved: MeetingResolvedJoin<TTransport, TMode>): boolean {
-    const browser = this.options.isBrowserTransport(session.transport)
-      ? this.options.getBrowser(session)
-      : undefined;
+    const browserTransport = this.options.isBrowserTransport(session.transport);
+    const browser = browserTransport ? this.options.getBrowser(session) : undefined;
     const hasTargetlessManualBrowserReuseCapability =
       this.options.allowsAudioBridgeWithoutBrowserTargetForReuse === true &&
       browser?.hasAudioBridge === true;
@@ -348,8 +347,9 @@ export class MeetingSessionRuntime<
     ) {
       return { browserHealthChecked: false, manualActionIsAuthoritative: false };
     }
-    const browserTransport = this.options.isBrowserTransport(session.transport);
-    const browser = browserTransport ? this.options.getBrowser(session) : undefined;
+    const browser = this.options.isBrowserTransport(session.transport)
+      ? this.options.getBrowser(session)
+      : undefined;
     if (!browser?.launched && !(options.force && browser?.tab?.targetId)) {
       this.refreshSpeechReadiness(session);
       return { browserHealthChecked: false, manualActionIsAuthoritative: false };
@@ -533,13 +533,15 @@ export class MeetingSessionRuntime<
       remainingMeetingBrowserDeadlineMs(deadline);
       delegatedSpoken = result.delegatedSpoken === true;
       const browser = this.options.getBrowser(session);
-      const settled = await this.#settleRetainedBrowserTabs(
-        retained,
-        browser?.tab
-          ? { transport: session.transport, nodeId: browser.nodeId, tab: browser.tab }
-          : undefined,
-      );
-      if (!settled) {
+      if (
+        !(await this.#settleRetainedBrowserTabs(
+          retained,
+          browser?.tab
+            ? { transport: session.transport, nodeId: browser.nodeId, tab: browser.tab }
+            : undefined,
+          deadline,
+        ))
+      ) {
         throw new Error(this.options.messages.replacementBrowserLeaveFailed);
       }
     } catch (error) {
@@ -552,7 +554,6 @@ export class MeetingSessionRuntime<
       );
       throw error;
     }
-
     this.#sessions.set(session.id, session);
     await this.#durableTranscripts.start(session);
     const spoken = delegatedSpoken
@@ -670,17 +671,18 @@ export class MeetingSessionRuntime<
     }
   }
 
-  #meetingKey(transport: TTransport, url: string): string {
-    return `${transport}:${this.options.normalizeMeetingUrlForReuse(url) ?? url}`;
-  }
+  readonly #meetingKey = (transport: TTransport, url: string): string =>
+    `${transport}:${this.options.normalizeMeetingUrlForReuse(url) ?? url}`;
 
   async #settleRetainedBrowserTabs(
     retained: Array<MeetingRetainedBrowserTab<TSession, TTab>>,
     adopted?: { transport: TTransport; nodeId?: string; tab: TTab },
+    deadline?: number,
   ): Promise<boolean> {
     return await settleRetainedMeetingBrowserTabs({
       adopted,
       retained,
+      checkContinuation: () => remainingMeetingBrowserDeadlineMs(deadline),
       getBrowser: (session) => this.options.getBrowser(session),
       releaseBrowserTab: async (session) => await this.options.releaseBrowserTab(session),
       setBrowserTab: (session, tab) => this.options.setBrowserTab(session, tab),
@@ -745,7 +747,6 @@ export class MeetingSessionRuntime<
     });
   }
 
-  #noteSession(session: TSession, note: string): void {
-    session.notes = [...session.notes.filter((item) => item !== note), note];
-  }
+  readonly #noteSession = (session: TSession, note: string): void =>
+    void (session.notes = [...session.notes.filter((item) => item !== note), note]);
 }
