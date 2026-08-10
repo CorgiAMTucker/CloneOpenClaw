@@ -108,7 +108,11 @@ describe("createAgentSession runtime ownership", () => {
       modelRegistry: ModelRegistry.inMemory(AuthStorage.inMemory()),
     });
 
-    expect(configIoMocks.readBestEffortConfig).toHaveBeenCalledWith({ skipPluginValidation: true });
+    expect(configIoMocks.readBestEffortConfig).toHaveBeenCalledWith({
+      skipPluginValidation: true,
+      isolateEnv: true,
+      observe: false,
+    });
     expect(session.resourceLoader).toBeDefined();
   });
 

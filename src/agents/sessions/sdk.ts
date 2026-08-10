@@ -321,7 +321,11 @@ async function createAgentSessionImpl(
     // Load config I/O lazily so SDK consumers that supply their own resource loader
     // do not pay for the config runtime.
     const { readBestEffortConfig } = await import("../../config/io.runtime.js");
-    const cfg = await readBestEffortConfig({ skipPluginValidation: true });
+    const cfg = await readBestEffortConfig({
+      skipPluginValidation: true,
+      isolateEnv: true,
+      observe: false,
+    });
     resourceLoader = new DefaultResourceLoader({
       cwd,
       agentDir,
