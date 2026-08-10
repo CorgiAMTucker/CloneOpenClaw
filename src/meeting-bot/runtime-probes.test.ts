@@ -105,6 +105,46 @@ describe.each(cases)("$name meeting runtime probe parity", (testCase) => {
     });
   });
 
+  it("starts the listening deadline before the private join", async () => {
+    const probes = createProbes();
+    const session = {
+      ...testCase.session,
+      chrome: {
+        ...testCase.session.chrome,
+        health: {
+          manualAction: {
+            reason: `${testCase.name.toLowerCase()}-initial-action`,
+            message: "Complete the initial browser action.",
+          },
+        },
+      },
+    } satisfies Session;
+    let joinDeadline: number | undefined;
+    const startedAt = Date.now();
+    const context = {
+      config: { defaultMode: "agent" as const, chrome: { joinTimeoutMs: 500 }, chromeNode: {} },
+      resolveAgentId: () => "main",
+      list: () => [],
+      join: vi.fn(async (_request: Request, deadline?: number) => {
+        joinDeadline = deadline;
+        return { session };
+      }),
+      isReusable: () => false,
+      hasHealthHandle: () => false,
+      refreshHealth: vi.fn(),
+      refreshCaptionHealth: vi.fn(),
+    };
+
+    await probes.testListening(context, {
+      url: "https://example.test/meeting",
+      mode: "transcribe",
+      timeoutMs: 500,
+    });
+
+    expect(joinDeadline).toBeGreaterThanOrEqual(startedAt);
+    expect(joinDeadline).toBeLessThanOrEqual(startedAt + 500);
+  });
+
   it("waits for listening when the joined session has a browser target", async () => {
     const probes = createProbes();
     const refreshCaptionHealth = vi.fn(async () => undefined);

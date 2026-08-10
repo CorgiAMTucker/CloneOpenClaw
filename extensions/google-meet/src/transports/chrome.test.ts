@@ -290,6 +290,36 @@ describe("google meet chrome transport", () => {
     );
   });
 
+  it("bounds launch-disabled initial tab discovery with the probe deadline", async () => {
+    const gatewayRequest = vi.fn(async (_method, params) => {
+      if (params.path === "/tabs") {
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 50);
+        });
+        return { tabs: [] };
+      }
+      throw new Error(`unexpected browser request path ${String(params.path)}`);
+    });
+    const baseConfig = resolveGoogleMeetConfig({});
+    const deadline = Date.now() + 10;
+
+    await expect(
+      launchChromeMeet({
+        runtime: browserRuntime(gatewayRequest),
+        config: {
+          ...baseConfig,
+          chrome: { ...baseConfig.chrome, launch: false, joinTimeoutMs: 30_000 },
+        },
+        fullConfig: {},
+        meetingSessionId: "deadline-session",
+        mode: "transcribe",
+        url: "https://meet.google.com/abc-defg-hij",
+        logger,
+        ...{ deadline },
+      }),
+    ).rejects.toThrow("Meeting browser recovery timed out.");
+  });
+
   it("forwards the probe deadline through retained-tab recovery", async () => {
     const gatewayRequest = vi.fn(async (_method, params) => {
       if (params.path === "/tabs") {

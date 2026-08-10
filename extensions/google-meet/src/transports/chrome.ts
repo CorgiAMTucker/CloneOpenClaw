@@ -102,6 +102,7 @@ export async function launchChromeMeet(params: {
   mode: GoogleMeetMode;
   url: string;
   logger: RuntimeLogger;
+  deadline?: number;
 }): Promise<{
   launched: boolean;
   audioBackend?: MeetingAudioBackend;
@@ -218,22 +219,33 @@ export async function launchChromeMeet(params: {
   };
 
   await checkRealtimeAudioPrerequisites();
+  remainingMeetingBrowserDeadlineMs(params.deadline);
 
   if (!params.config.chrome.launch) {
-    const recovered = await recoverMeetingBrowserTab({
-      adapter: GOOGLE_MEET_PLATFORM_ADAPTER,
-      allowSessionAdoption: true,
-      autoJoin: params.config.chrome.autoJoin,
-      callBrowser: await resolveLocalMeetingBrowserRequest(params.runtime),
-      captureCaptions: shouldCaptureCaptions(params.mode, params.fullConfig),
-      config: params.config.chrome,
-      locationLabel: "in local Chrome",
-      meetingSessionId: params.meetingSessionId,
-      mode: params.mode,
-      requestedMeetingUrl: params.url,
-      trackedMeetingUrl: params.url,
-      trackedTargetId: undefined,
-    });
+    const callBrowser = await waitForMeetingBrowserDeadline(
+      async () => await resolveLocalMeetingBrowserRequest(params.runtime),
+      params.deadline,
+    );
+    const recovered = await waitForMeetingBrowserDeadline(
+      async () =>
+        await recoverMeetingBrowserTab({
+          adapter: GOOGLE_MEET_PLATFORM_ADAPTER,
+          allowSessionAdoption: true,
+          autoJoin: params.config.chrome.autoJoin,
+          callBrowser,
+          captureCaptions: shouldCaptureCaptions(params.mode, params.fullConfig),
+          config: params.config.chrome,
+          locationLabel: "in local Chrome",
+          meetingSessionId: params.meetingSessionId,
+          mode: params.mode,
+          requestedMeetingUrl: params.url,
+          timeoutMs: remainingMeetingBrowserDeadlineMs(params.deadline),
+          trackedMeetingUrl: params.url,
+          trackedTargetId: undefined,
+        }),
+      params.deadline,
+    );
+    remainingMeetingBrowserDeadlineMs(params.deadline);
     const audioBridge = MeetingPlatformAdapter.isRealtimeRouteReady(params.mode, recovered.browser)
       ? await startRealtimeAudioBridge()
       : undefined;
@@ -378,6 +390,7 @@ async function openMeetWithBrowserProxy(params: {
   mode: GoogleMeetMode;
   meetingSessionId: string;
   url: string;
+  deadline?: number;
 }): Promise<{ launched: boolean; browser?: GoogleMeetChromeHealth; tab?: GoogleMeetBrowserTab }> {
   const callBrowser: MeetingBrowserRequestCaller = async (request) =>
     await callBrowserProxyOnNode({
@@ -389,20 +402,25 @@ async function openMeetWithBrowserProxy(params: {
       timeoutMs: request.timeoutMs,
     });
   if (!params.config.chrome.launch) {
-    const recovered = await recoverMeetingBrowserTab({
-      adapter: GOOGLE_MEET_PLATFORM_ADAPTER,
-      allowSessionAdoption: true,
-      autoJoin: params.config.chrome.autoJoin,
-      callBrowser,
-      captureCaptions: params.captureCaptions,
-      config: params.config.chrome,
-      locationLabel: "on the selected Chrome node",
-      meetingSessionId: params.meetingSessionId,
-      mode: params.mode,
-      requestedMeetingUrl: params.url,
-      trackedMeetingUrl: params.url,
-      trackedTargetId: undefined,
-    });
+    const recovered = await waitForMeetingBrowserDeadline(
+      async () =>
+        await recoverMeetingBrowserTab({
+          adapter: GOOGLE_MEET_PLATFORM_ADAPTER,
+          allowSessionAdoption: true,
+          autoJoin: params.config.chrome.autoJoin,
+          callBrowser,
+          captureCaptions: params.captureCaptions,
+          config: params.config.chrome,
+          locationLabel: "on the selected Chrome node",
+          meetingSessionId: params.meetingSessionId,
+          mode: params.mode,
+          requestedMeetingUrl: params.url,
+          timeoutMs: remainingMeetingBrowserDeadlineMs(params.deadline),
+          trackedMeetingUrl: params.url,
+          trackedTargetId: undefined,
+        }),
+      params.deadline,
+    );
     return {
       launched: false,
       browser: recovered.browser,
@@ -530,6 +548,7 @@ export async function launchChromeMeetOnNode(params: {
   mode: GoogleMeetMode;
   url: string;
   logger: RuntimeLogger;
+  deadline?: number;
 }): Promise<{
   nodeId: string;
   launched: boolean;
@@ -543,6 +562,7 @@ export async function launchChromeMeetOnNode(params: {
   const nodeId = await resolveChromeNode({
     runtime: params.runtime,
     requestedNode: params.config.chromeNode.node,
+    deadline: params.deadline,
   });
   try {
     await params.runtime.nodes.invoke({
@@ -553,9 +573,10 @@ export async function launchChromeMeetOnNode(params: {
         url: params.url,
         mode: params.mode,
       },
-      timeoutMs: 5_000,
+      timeoutMs: Math.min(5_000, remainingMeetingBrowserDeadlineMs(params.deadline) ?? 5_000),
     });
   } catch (error) {
+    remainingMeetingBrowserDeadlineMs(params.deadline);
     params.logger.debug?.(
       `[google-meet] node bridge cleanup before join ignored: ${
         error instanceof Error ? error.message : String(error)
@@ -591,7 +612,9 @@ export async function launchChromeMeetOnNode(params: {
     mode: params.mode,
     meetingSessionId: params.meetingSessionId,
     url: params.url,
+    deadline: params.deadline,
   });
+  remainingMeetingBrowserDeadlineMs(params.deadline);
   // launch:false explicitly delegates call state to an already-open session.
   // Browser-managed joins require explicit unmuted health before node audio starts.
   if (

@@ -310,7 +310,7 @@ describe("Zoom meeting session flow", () => {
     await runtime.join({ url: URL, mode: "transcribe" });
     harness.state.tabListOutcomes.push("success", "failure", "pending");
 
-    const result = await runtime.testListen({ url: URL, mode: "transcribe", timeoutMs: 20 });
+    const result = await runtime.testListen({ url: URL, mode: "transcribe", timeoutMs: 1_000 });
 
     expect(result).toMatchObject({
       listenTimedOut: false,

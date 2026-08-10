@@ -103,7 +103,10 @@ export type MeetingSessionProbeJoinResult<TSession> = MeetingPluginJoinResult<TS
   MeetingBrowserHealthRefreshOutcome;
 
 type MeetingSessionRuntimeProbeAccess<TSession, TRequest> = {
-  joinForProbe(request: TRequest): Promise<MeetingSessionProbeJoinResult<TSession>>;
+  joinForProbe(
+    request: TRequest,
+    deadline?: number,
+  ): Promise<MeetingSessionProbeJoinResult<TSession>>;
   refreshCaptionHealthForProbe(
     session: TSession,
     deadline?: number,
@@ -121,6 +124,7 @@ type MeetingSessionRuntimeRecoveryFailure<TSession> = (
 ) => "authoritative" | void;
 
 const runtimeProbeAccess = new WeakMap<object, unknown>();
+const runtimeProbeJoinDeadlines = new WeakMap<object, number>();
 const runtimeHealthRefreshAccess = new WeakMap<object, unknown>();
 const runtimeRecoveryFailureAccess = new WeakMap<object, unknown>();
 
@@ -139,6 +143,18 @@ export function getMeetingSessionRuntimeProbeAccess<TSession, TRequest>(
     throw new Error("Meeting session runtime probe access is unavailable.");
   }
   return access as MeetingSessionRuntimeProbeAccess<TSession, TRequest>;
+}
+
+export function setMeetingSessionProbeJoinDeadline(session: object, deadline: number): void {
+  runtimeProbeJoinDeadlines.set(session, deadline);
+}
+
+export function getMeetingSessionProbeJoinDeadline(session: object): number | undefined {
+  return runtimeProbeJoinDeadlines.get(session);
+}
+
+export function clearMeetingSessionProbeJoinDeadline(session: object): void {
+  runtimeProbeJoinDeadlines.delete(session);
 }
 
 export function registerMeetingSessionRuntimeHealthRefresh<TSession>(

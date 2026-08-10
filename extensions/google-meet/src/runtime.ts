@@ -11,6 +11,7 @@ import {
   type MeetingSessionRuntimeJoinContext,
 } from "openclaw/plugin-sdk/meeting-runtime";
 import {
+  getMeetingSessionProbeJoinDeadlineForProbe,
   joinMeetingSessionForProbe,
   refreshMeetingCaptionHealthForProbe,
   registerMeetingSessionRuntimeHealthRefreshForProbe,
@@ -188,7 +189,12 @@ export class GoogleMeetRuntime {
         }
       },
       joinTransport: async ({ request, session, context }) =>
-        await this.#joinTransport(request, session, context),
+        await this.#joinTransport(
+          request,
+          session,
+          context,
+          getMeetingSessionProbeJoinDeadlineForProbe(session),
+        ),
       releaseBrowserTab: async (session) => await this.#releaseBrowserTab(session),
       refreshBrowserHealth: async (session, options) => {
         await this.#refreshBrowserHealth(session, options);
@@ -308,10 +314,11 @@ export class GoogleMeetRuntime {
     // Listening consumes probe-only freshness metadata; speech keeps the public join contract.
     return await testGoogleMeetListening(
       this.#probeContext(
-        async (probeRequest) =>
+        async (probeRequest, deadline) =>
           await joinMeetingSessionForProbe<GoogleMeetSession, GoogleMeetJoinRequest>(
             this.#sessions,
             probeRequest,
+            deadline,
           ),
       ),
       request,
@@ -339,6 +346,7 @@ export class GoogleMeetRuntime {
     request: GoogleMeetJoinRequest,
     session: GoogleMeetSession,
     context: GoogleMeetJoinContext,
+    deadline?: number,
   ): Promise<{ delegatedSpoken?: boolean }> {
     if (isBrowserTransport(session.transport)) {
       const chromeConfig = withSessionAgentConfig(this.params.config, session.agentId);
@@ -353,6 +361,7 @@ export class GoogleMeetRuntime {
               mode: session.mode,
               url: session.url,
               logger: this.params.logger,
+              deadline,
             })
           : await launchChromeMeet({
               runtime: this.params.runtime,
@@ -363,6 +372,7 @@ export class GoogleMeetRuntime {
               mode: session.mode,
               url: session.url,
               logger: this.params.logger,
+              deadline,
             });
       const nodeId = "nodeId" in result ? result.nodeId : undefined;
       let tab = result.tab;

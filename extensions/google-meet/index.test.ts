@@ -2167,7 +2167,7 @@ describe("google-meet plugin", () => {
     const result = await tool.execute("id", {
       action: "test_listen",
       url: MEET_URL,
-      timeoutMs: "100",
+      timeoutMs: "5000",
     });
 
     expect(gatewayRequest).toHaveBeenCalledWith(
@@ -5563,13 +5563,13 @@ describe("google-meet plugin", () => {
 
     try {
       const startedAt = Date.now();
-      await runtime.testListen({ url: MEET_URL, mode: "transcribe", timeoutMs: 1 });
+      await runtime.testListen({ url: MEET_URL, mode: "transcribe", timeoutMs: 100 });
 
       expect(joinForProbe).toHaveBeenCalled();
       expect(publicJoin).not.toHaveBeenCalled();
       const forwardedDeadline = refreshForProbe.mock.calls[0]?.[2];
       expect(forwardedDeadline).toBeGreaterThanOrEqual(startedAt);
-      expect(forwardedDeadline).toBeLessThanOrEqual(Date.now() + 1);
+      expect(forwardedDeadline).toBeLessThanOrEqual(startedAt + 100);
     } finally {
       refreshForProbe.mockRestore();
       joinForProbe.mockRestore();

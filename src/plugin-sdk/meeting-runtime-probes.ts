@@ -9,7 +9,9 @@ export {
   type MeetingProbeContextForProbe,
 } from "../meeting-bot/runtime-probes.js";
 export { createMeetingRuntimeFacadeForProbe } from "../meeting-bot/runtime-facade.js";
+export { createMeetingChromeTransportForProbe } from "../meeting-bot/chrome-transport.js";
 import {
+  getMeetingSessionProbeJoinDeadline,
   getMeetingSessionRuntimeProbeAccess,
   recordNonAuthoritativeMeetingBrowserRecoveryFailure,
   registerMeetingSessionRuntimeHealthRefresh,
@@ -76,8 +78,16 @@ export function recordNonAuthoritativeMeetingBrowserRecoveryFailureForProbe<
 export function joinMeetingSessionForProbe<TSession, TRequest>(
   runtime: MeetingSessionJoinRuntimeForProbe<TSession, TRequest>,
   request: TRequest,
+  deadline?: number,
 ): Promise<MeetingSessionProbeJoinResult<TSession>> {
-  return getMeetingSessionRuntimeProbeAccess<TSession, TRequest>(runtime).joinForProbe(request);
+  return getMeetingSessionRuntimeProbeAccess<TSession, TRequest>(runtime).joinForProbe(
+    request,
+    deadline,
+  );
+}
+
+export function getMeetingSessionProbeJoinDeadlineForProbe(session: object): number | undefined {
+  return getMeetingSessionProbeJoinDeadline(session);
 }
 
 export function refreshMeetingCaptionHealthForProbe<TSession>(

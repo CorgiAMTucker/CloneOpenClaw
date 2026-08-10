@@ -1,8 +1,13 @@
 import { MeetingPlatformAdapter } from "openclaw/plugin-sdk/meeting-runtime";
+import { createMeetingChromeTransportForProbe } from "openclaw/plugin-sdk/meeting-runtime-probes";
 import { TEAMS_MEETINGS_PLATFORM_ADAPTER } from "./teams-meetings-platform-adapter.js";
 
-const chromeTransport = MeetingPlatformAdapter.createPluginChromeTransport({
+const chromeTransport = createMeetingChromeTransportForProbe({
+  browserNodeAdapter: TEAMS_MEETINGS_PLATFORM_ADAPTER,
+  isRealtimeRouteReady: MeetingPlatformAdapter.isRealtimeRouteReady,
+  isTalkBackMode: MeetingPlatformAdapter.isTalkBackMode,
   meetingLabel: "Microsoft Teams meeting",
+  nodeCommandName: TEAMS_MEETINGS_PLATFORM_ADAPTER.nodeCommandName,
   platform: TEAMS_MEETINGS_PLATFORM_ADAPTER,
   preserveTrackedBrowserOnEngineFailure: false,
   runtime: MeetingPlatformAdapter.createChromeRuntimeBindings(),

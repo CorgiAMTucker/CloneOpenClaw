@@ -94,7 +94,7 @@ export type MeetingChromeTransportOptions<
   };
 };
 
-export function createMeetingChromeTransport<
+export function createMeetingChromeTransportForProbe<
   Config extends MeetingChromeTransportConfig,
   Mode extends string,
   Health extends MeetingBrowserHealth,
@@ -119,6 +119,7 @@ export function createMeetingChromeTransport<
     trackedTargetId?: string;
     url: string;
     locationLabel: string;
+    deadline?: number;
   }) {
     const captureCaptions =
       params.mode === "transcribe" ||
@@ -136,20 +137,25 @@ export function createMeetingChromeTransport<
         },
       });
     }
-    const recovered = await recoverMeetingBrowserTab({
-      adapter: options.platform,
-      allowSessionAdoption: true,
-      autoJoin: params.config.chrome.autoJoin,
-      callBrowser: params.callBrowser,
-      captureCaptions,
-      config: params.config.chrome,
-      locationLabel: params.locationLabel,
-      meetingSessionId: params.meetingSessionId,
-      mode: params.mode,
-      requestedMeetingUrl: params.url,
-      trackedMeetingUrl: params.url,
-      trackedTargetId: params.trackedTargetId,
-    });
+    const recovered = await waitForMeetingBrowserDeadline(
+      async () =>
+        await recoverMeetingBrowserTab({
+          adapter: options.platform,
+          allowSessionAdoption: true,
+          autoJoin: params.config.chrome.autoJoin,
+          callBrowser: params.callBrowser,
+          captureCaptions,
+          config: params.config.chrome,
+          locationLabel: params.locationLabel,
+          meetingSessionId: params.meetingSessionId,
+          mode: params.mode,
+          requestedMeetingUrl: params.url,
+          timeoutMs: remainingMeetingBrowserDeadlineMs(params.deadline),
+          trackedMeetingUrl: params.url,
+          trackedTargetId: params.trackedTargetId,
+        }),
+      params.deadline,
+    );
     return {
       launched: false,
       browser: recovered.browser,
@@ -290,6 +296,7 @@ export function createMeetingChromeTransport<
     trackedTargetId?: string;
     url: string;
     logger: RuntimeLogger;
+    deadline?: number;
   }): Promise<{
     launched: boolean;
     audioBackend?: MeetingAudioBackend;
@@ -304,7 +311,11 @@ export function createMeetingChromeTransport<
           timeoutMs: Math.min(params.config.chrome.joinTimeoutMs, 10_000),
         })
       : undefined;
-    const callBrowser = await resolveLocalMeetingBrowserRequest(params.runtime);
+    remainingMeetingBrowserDeadlineMs(params.deadline);
+    const callBrowser = await waitForMeetingBrowserDeadline(
+      async () => await resolveLocalMeetingBrowserRequest(params.runtime),
+      params.deadline,
+    );
     const result = await openOrRecoverMeeting({
       callBrowser,
       config: params.config,
@@ -314,7 +325,9 @@ export function createMeetingChromeTransport<
       mode: params.mode,
       trackedTargetId: params.trackedTargetId,
       url: params.url,
+      deadline: params.deadline,
     });
+    remainingMeetingBrowserDeadlineMs(params.deadline);
     if (!options.isRealtimeRouteReady(params.mode, result.browser)) {
       return { ...result, audioBackend: audio?.backend };
     }
@@ -379,6 +392,7 @@ export function createMeetingChromeTransport<
     trackedTargetId?: string;
     url: string;
     logger: RuntimeLogger;
+    deadline?: number;
   }): Promise<{
     nodeId: string;
     launched: boolean;
@@ -387,18 +401,23 @@ export function createMeetingChromeTransport<
     browser?: Health;
     tab?: MeetingBrowserTab;
   }> {
-    const nodeId = await resolveChromeNode({
-      runtime: params.runtime,
-      requestedNode: params.config.chromeNode.node,
-    });
+    const nodeId = await waitForMeetingBrowserDeadline(
+      async () =>
+        await resolveChromeNode({
+          runtime: params.runtime,
+          requestedNode: params.config.chromeNode.node,
+        }),
+      params.deadline,
+    );
     try {
       await params.runtime.nodes.invoke({
         nodeId,
         command: options.nodeCommandName,
         params: { action: "stopByUrl", url: params.url, mode: params.mode },
-        timeoutMs: 5_000,
+        timeoutMs: Math.min(5_000, remainingMeetingBrowserDeadlineMs(params.deadline) ?? 5_000),
       });
     } catch (error) {
+      remainingMeetingBrowserDeadlineMs(params.deadline);
       params.logger.debug?.(
         `${options.platform.logScope} node bridge cleanup ignored: ${
           error instanceof Error ? error.message : String(error)
@@ -444,7 +463,9 @@ export function createMeetingChromeTransport<
       mode: params.mode,
       trackedTargetId: params.trackedTargetId,
       url: params.url,
+      deadline: params.deadline,
     });
+    remainingMeetingBrowserDeadlineMs(params.deadline);
     if (!options.isRealtimeRouteReady(params.mode, browser.browser)) {
       return {
         nodeId,
@@ -713,4 +734,36 @@ export function createMeetingChromeTransport<
     readTranscript,
     recoverCurrentTab,
   };
+}
+
+type WithoutProbeDeadline<Fn extends (...args: never[]) => unknown> = (
+  params: Omit<Parameters<Fn>[0], "deadline">,
+) => ReturnType<Fn>;
+
+type MeetingChromeTransport<
+  Config extends MeetingChromeTransportConfig,
+  Mode extends string,
+  Health extends MeetingBrowserHealth,
+  Transcript extends MeetingTranscriptSnapshot,
+> = ReturnType<typeof createMeetingChromeTransportForProbe<Config, Mode, Health, Transcript>>;
+
+export function createMeetingChromeTransport<
+  Config extends MeetingChromeTransportConfig,
+  Mode extends string,
+  Health extends MeetingBrowserHealth,
+  Transcript extends MeetingTranscriptSnapshot,
+>(
+  options: MeetingChromeTransportOptions<Mode, Health, Transcript>,
+): Omit<
+  MeetingChromeTransport<Config, Mode, Health, Transcript>,
+  "launchInChrome" | "launchOnNode"
+> & {
+  launchInChrome: WithoutProbeDeadline<
+    MeetingChromeTransport<Config, Mode, Health, Transcript>["launchInChrome"]
+  >;
+  launchOnNode: WithoutProbeDeadline<
+    MeetingChromeTransport<Config, Mode, Health, Transcript>["launchOnNode"]
+  >;
+} {
+  return createMeetingChromeTransportForProbe<Config, Mode, Health, Transcript>(options);
 }

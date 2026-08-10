@@ -26,6 +26,7 @@ import type {
 import type { MeetingProbeContext, MeetingProbeContextForProbe } from "./runtime-probes.js";
 import { createMeetingSession } from "./session-factory.js";
 import {
+  getMeetingSessionProbeJoinDeadline,
   getMeetingSessionRuntimeRecoveryFailure,
   getMeetingSessionRuntimeProbeAccess,
   recordNonAuthoritativeMeetingBrowserRecoveryFailure,
@@ -63,7 +64,13 @@ type MeetingRuntimeFacadeOptionsForProbe<
   Mode extends string,
   Health extends MeetingPluginChromeHealth<string, string>,
   Results extends MeetingRuntimeProbeResults,
-> = Omit<MeetingRuntimeFacadeOptions<Config, Transport, Mode, Health, Results>, "probes"> & {
+> = Omit<
+  MeetingRuntimeFacadeOptions<Config, Transport, Mode, Health, Results>,
+  "probes" | "transport"
+> & {
+  transport: MeetingRuntimeTransportForProbe<
+    MeetingRuntimeFacadeOptions<Config, Transport, Mode, Health, Results>["transport"]
+  >;
   probes: Omit<
     MeetingRuntimeFacadeOptions<Config, Transport, Mode, Health, Results>["probes"],
     "testListening" | "testSpeech"
@@ -91,6 +98,20 @@ type MeetingRuntimeFacadeOptionsForProbe<
       request: MeetingRuntimeRequest<Transport, Mode>,
     ): Promise<Results["speech"]>;
   };
+};
+
+type MeetingRuntimeTransportForProbe<
+  RuntimeTransport extends {
+    launchInChrome: (...args: never[]) => unknown;
+    launchOnNode: (...args: never[]) => unknown;
+  },
+> = Omit<RuntimeTransport, "launchInChrome" | "launchOnNode"> & {
+  launchInChrome(
+    params: Parameters<RuntimeTransport["launchInChrome"]>[0] & { deadline?: number },
+  ): ReturnType<RuntimeTransport["launchInChrome"]>;
+  launchOnNode(
+    params: Parameters<RuntimeTransport["launchOnNode"]>[0] & { deadline?: number },
+  ): ReturnType<RuntimeTransport["launchOnNode"]>;
 };
 
 function createMeetingRuntimeFacadeWithProbeContract<
@@ -181,7 +202,12 @@ function createMeetingRuntimeFacadeWithProbeContract<
           }
         },
         joinTransport: async ({ request, session, context }) =>
-          await this.#joinTransport(request, session, context),
+          await this.#joinTransport(
+            request,
+            session,
+            context,
+            getMeetingSessionProbeJoinDeadline(session),
+          ),
         releaseBrowserTab: async (session) => await this.#releaseBrowserTab(session),
         refreshBrowserHealth: async (session, refreshOptions) => {
           await this.#refreshBrowserHealth(session, refreshOptions);
@@ -350,13 +376,13 @@ function createMeetingRuntimeFacadeWithProbeContract<
         Request
       > = {
         ...context,
-        join: async (request) =>
+        join: async (request, deadline) =>
           await this.#joinSession(
             request,
             async (normalized) =>
               await getMeetingSessionRuntimeProbeAccess<Session, Request>(
                 this.#sessions,
-              ).joinForProbe(normalized),
+              ).joinForProbe(normalized, deadline),
           ),
         refreshCaptionHealth: async (session, deadline) =>
           await getMeetingSessionRuntimeProbeAccess<Session, Request>(
@@ -373,7 +399,12 @@ function createMeetingRuntimeFacadeWithProbeContract<
       >;
     }
 
-    async #joinTransport(request: Request, session: Session, context: JoinContext) {
+    async #joinTransport(
+      request: Request,
+      session: Session,
+      context: JoinContext,
+      deadline?: number,
+    ) {
       const config = this.#withSessionAgentConfig(session.agentId);
       const launchParams = {
         runtime: this.params.runtime,
@@ -384,11 +415,19 @@ function createMeetingRuntimeFacadeWithProbeContract<
         mode: session.mode,
         url: session.url,
         logger: this.params.logger,
+        ...(deadline === undefined ? {} : { deadline }),
       };
+      const transport = options.transport as MeetingRuntimeFacadeOptionsForProbe<
+        Config,
+        Transport,
+        Mode,
+        Health,
+        Results
+      >["transport"];
       const result =
         session.transport === "chrome-node"
-          ? await options.transport.launchOnNode(launchParams)
-          : await options.transport.launchInChrome(launchParams);
+          ? await transport.launchOnNode(launchParams)
+          : await transport.launchInChrome(launchParams);
       const nodeId = result.nodeId;
       const tab = context.inheritedBrowserTab({
         session,

@@ -16,7 +16,10 @@ export type GoogleMeetRuntimeProbeContext = {
   config: GoogleMeetConfig;
   resolveAgentId(request: GoogleMeetJoinRequest): string;
   list(): GoogleMeetSession[];
-  join(request: GoogleMeetJoinRequest): Promise<GoogleMeetJoinResult>;
+  join(
+    request: GoogleMeetJoinRequest,
+    deadline?: number,
+  ): Promise<GoogleMeetJoinResult & Partial<MeetingBrowserHealthRefreshOutcome>>;
   isReusable(
     session: GoogleMeetSession,
     resolved: {

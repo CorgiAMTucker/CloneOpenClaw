@@ -11,6 +11,7 @@ const browserMocks = vi.hoisted(() => ({
   callNode: vi.fn(),
   leave: vi.fn(),
   open: vi.fn(),
+  recover: vi.fn(),
   resolveLocal: vi.fn(),
   resolveNode: vi.fn(),
 }));
@@ -21,7 +22,7 @@ vi.mock("./browser-node.js", () => ({
 }));
 vi.mock("./browser-controller.js", () => ({
   openMeetingWithBrowser: browserMocks.open,
-  recoverMeetingBrowserTab: vi.fn(),
+  recoverMeetingBrowserTab: browserMocks.recover,
 }));
 vi.mock("./browser-request.js", () => ({
   resolveLocalMeetingBrowserRequest: browserMocks.resolveLocal,
@@ -31,7 +32,10 @@ vi.mock("./browser-session-control.js", () => ({
   readMeetingTranscriptWithBrowser: vi.fn(),
 }));
 
-import { createMeetingChromeTransport } from "./chrome-transport.js";
+import {
+  createMeetingChromeTransport,
+  createMeetingChromeTransportForProbe,
+} from "./chrome-transport.js";
 import type {
   MeetingPlatformAdapter,
   MeetingPlatformRuntimeMetadata,
@@ -136,8 +140,10 @@ describe("meeting Chrome transport public contract", () => {
       >
     >;
     type RecoveryOptions = Parameters<TestTransport["recoverCurrentTab"]>[0];
+    type LaunchOptions = Parameters<TestTransport["launchInChrome"]>[0];
 
     expectTypeOf<Extract<keyof RecoveryOptions, "deadline">>().toEqualTypeOf<never>();
+    expectTypeOf<Extract<keyof LaunchOptions, "deadline">>().toEqualTypeOf<never>();
     expectTypeOf<RecoveryOptions["timeoutMs"]>().toEqualTypeOf<number | undefined>();
   });
 });
@@ -153,11 +159,55 @@ describe.each(cases)("$name Chrome transport parity", (testCase) => {
       browser: { inCall: true },
       tab: { targetId: "tracked-tab", openedByPlugin: false },
     });
+    browserMocks.recover.mockResolvedValue({ found: false, message: "No meeting tab found." });
     browserMocks.leave.mockResolvedValue({ left: true, note: "Left meeting." });
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("bounds launch-disabled discovery with the private probe deadline", async () => {
+    browserMocks.recover.mockImplementation(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 50));
+      return { found: false, message: "No meeting tab found." };
+    });
+    const transport = createMeetingChromeTransportForProbe<
+      TestConfig,
+      TestMode,
+      MeetingBrowserHealth,
+      MeetingTranscriptSnapshot
+    >({
+      browserNodeAdapter: platform,
+      isRealtimeRouteReady: () => false,
+      isTalkBackMode: () => false,
+      meetingLabel: `${testCase.name} meeting`,
+      nodeCommandName: platform.nodeCommandName,
+      platform,
+      preserveTrackedBrowserOnEngineFailure: testCase.preserveTrackedBrowserOnEngineFailure,
+      runtime: {
+        createBindings: vi.fn() as unknown as typeof createMeetingRealtimeEngineBindings,
+        createLocalAudioTransport:
+          vi.fn() as unknown as typeof createLocalMeetingRealtimeAudioTransport,
+        createNodeAudioTransport:
+          vi.fn() as unknown as typeof createNodeMeetingRealtimeAudioTransport,
+        startAgentRealtimeEngine: vi.fn() as unknown as typeof startMeetingAgentRealtimeEngine,
+        startRealtimeEngine: vi.fn() as unknown as typeof startMeetingRealtimeEngine,
+      },
+    });
+
+    await expect(
+      transport.launchInChrome({
+        config: { ...config, chrome: { ...config.chrome, launch: false } },
+        deadline: Date.now() + 10,
+        fullConfig: { transcripts: { enabled: false } } as OpenClawConfig,
+        logger,
+        meetingSessionId: "deadline-session",
+        mode: "transcribe",
+        runtime: {} as PluginRuntime,
+        url: "https://example.test/meeting",
+      }),
+    ).rejects.toThrow("Meeting browser recovery timed out.");
   });
 
   it("preserves the platform rollback ownership rule for tracked calls", async () => {

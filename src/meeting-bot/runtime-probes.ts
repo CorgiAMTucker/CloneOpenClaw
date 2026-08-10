@@ -92,7 +92,7 @@ export type MeetingProbeContextForProbe<
   Session extends MeetingProbeSession<Health>,
   Request extends MeetingProbeRequest<Transport>,
 > = MeetingProbeBaseContext<Config, Mode, Transport, Health, Session, Request> & {
-  join(request: Request): Promise<MeetingProbeJoinResult<Session>>;
+  join(request: Request, deadline?: number): Promise<MeetingProbeJoinResult<Session>>;
   refreshCaptionHealth(session: Session, deadline?: number): Promise<MeetingProbeRefreshResult>;
 };
 
@@ -136,7 +136,11 @@ function createMeetingRuntimeProbesWithContract<
 >(
   options: MeetingRuntimeProbeSharedOptions<Config, Mode, Transport, Health, Session, Request>,
   contract: {
-    join(context: Context, request: Request): Promise<MeetingProbeJoinResult<Session>>;
+    join(
+      context: Context,
+      request: Request,
+      deadline?: number,
+    ): Promise<MeetingProbeJoinResult<Session>>;
     refreshCaptionHealth(
       context: Context,
       session: Session,
@@ -243,6 +247,8 @@ function createMeetingRuntimeProbesWithContract<
       agentId: context.resolveAgentId(request),
     };
     options.validateListeningTransport?.(resolved.transport);
+    const deadline =
+      Date.now() + options.resolveTimeoutMs(request.timeoutMs, context.config.chrome.joinTimeoutMs);
     const beforeSessions = context.list();
     const before = new Set(beforeSessions.map((session) => session.id));
     const existing = beforeSessions.find((session) => context.isReusable(session, resolved));
@@ -251,7 +257,11 @@ function createMeetingRuntimeProbesWithContract<
       at: existing?.chrome?.health?.lastCaptionAt,
       text: existing?.chrome?.health?.lastCaptionText,
     };
-    const result = await contract.join(context, { ...request, ...resolved, message: undefined });
+    const result = await contract.join(
+      context,
+      { ...request, ...resolved, message: undefined },
+      deadline,
+    );
     let health = result.session.chrome?.health;
     const advanced = () =>
       (health?.transcriptLines ?? 0) > (existing?.id === result.session.id ? start.lines : 0) ||
@@ -276,9 +286,6 @@ function createMeetingRuntimeProbesWithContract<
       (!shouldWait || result.browserHealthChecked !== false);
     let listenVerified = advanced();
     if (shouldWait && !listenVerified) {
-      const deadline =
-        Date.now() +
-        options.resolveTimeoutMs(request.timeoutMs, context.config.chrome.joinTimeoutMs);
       while (Date.now() < deadline) {
         const remainingMs = deadline - Date.now();
         if (remainingMs <= 0) {
@@ -431,7 +438,7 @@ export function createMeetingRuntimeProbesForProbe<
     Request,
     Context
   >(options, {
-    join: async (context, request) => await context.join(request),
+    join: async (context, request, deadline) => await context.join(request, deadline),
     refreshCaptionHealth: async (context, session, timing) =>
       await (options.refreshCaptionHealth?.(context, session, timing.deadline) ??
         context.refreshCaptionHealth(session, timing.deadline)),
