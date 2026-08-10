@@ -399,30 +399,41 @@ export async function launchChromeMeetOnNode(params: {
       tab: browserControl.tab,
     };
   }
-  const raw = await params.runtime.nodes.invoke({
-    nodeId,
-    command: GOOGLE_MEET_NODE_COMMAND,
-    params: {
-      action: "start",
-      url: params.url,
-      mode: params.mode,
-      launch: false,
-      browserProfile: params.config.chrome.browserProfile,
-      joinTimeoutMs: params.config.chrome.joinTimeoutMs,
-      audioBackend: params.config.chrome.audioBackend,
-      audioFormat: params.config.chrome.audioFormat,
-      audioBufferBytes: params.config.chrome.audioBufferBytes,
-      ...(params.config.chrome.audioInputCommandOverride
-        ? { audioInputCommand: params.config.chrome.audioInputCommandOverride }
-        : {}),
-      ...(params.config.chrome.audioOutputCommandOverride
-        ? { audioOutputCommand: params.config.chrome.audioOutputCommandOverride }
-        : {}),
-      audioBridgeCommand: params.config.chrome.audioBridgeCommand,
-      audioBridgeHealthCommand: params.config.chrome.audioBridgeHealthCommand,
-    },
-    timeoutMs: addTimerTimeoutGraceMs(params.config.chrome.joinTimeoutMs) ?? 1,
-  });
+  const remainingStartTimeoutMs = remainingMeetingBrowserDeadlineMs(params.deadline);
+  const startJoinTimeoutMs = remainingStartTimeoutMs ?? params.config.chrome.joinTimeoutMs;
+  const startInvokeTimeoutMs =
+    params.deadline === undefined
+      ? (addTimerTimeoutGraceMs(startJoinTimeoutMs) ?? 1)
+      : startJoinTimeoutMs;
+  const raw = await waitForMeetingBrowserDeadline(
+    async () =>
+      await params.runtime.nodes.invoke({
+        nodeId,
+        command: GOOGLE_MEET_NODE_COMMAND,
+        params: {
+          action: "start",
+          url: params.url,
+          mode: params.mode,
+          launch: false,
+          browserProfile: params.config.chrome.browserProfile,
+          joinTimeoutMs: startJoinTimeoutMs,
+          audioBackend: params.config.chrome.audioBackend,
+          audioFormat: params.config.chrome.audioFormat,
+          audioBufferBytes: params.config.chrome.audioBufferBytes,
+          ...(params.config.chrome.audioInputCommandOverride
+            ? { audioInputCommand: params.config.chrome.audioInputCommandOverride }
+            : {}),
+          ...(params.config.chrome.audioOutputCommandOverride
+            ? { audioOutputCommand: params.config.chrome.audioOutputCommandOverride }
+            : {}),
+          audioBridgeCommand: params.config.chrome.audioBridgeCommand,
+          audioBridgeHealthCommand: params.config.chrome.audioBridgeHealthCommand,
+        },
+        timeoutMs: startInvokeTimeoutMs,
+      }),
+    params.deadline,
+  );
+  remainingMeetingBrowserDeadlineMs(params.deadline);
   const result = parseNodeStartResult(raw);
   if (result.audioBridge?.type === "node-command-pair") {
     if (!result.bridgeId) {

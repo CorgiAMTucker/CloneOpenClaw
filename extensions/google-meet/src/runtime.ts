@@ -175,7 +175,8 @@ export class GoogleMeetRuntime {
               nodeId: session.chrome.nodeId,
               tab: session.chrome.browserTab,
               health: session.chrome.health,
-              hasAudioBridge: Boolean(session.chrome.audioBridge),
+              hasAudioBridge:
+                Boolean(session.chrome.audioBridge) && session.chrome.health?.bridgeClosed !== true,
             }
           : undefined,
       setBrowserTab: (session, tab) => {

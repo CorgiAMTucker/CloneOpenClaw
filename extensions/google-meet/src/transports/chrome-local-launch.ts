@@ -230,9 +230,13 @@ export async function launchChromeMeet(params: {
     };
   }
 
+  const callBrowser = await waitForMeetingBrowserDeadline(
+    async () => await resolveLocalMeetingBrowserRequest(params.runtime),
+    params.deadline,
+  );
   const result = await openMeetingWithBrowser({
     adapter: GOOGLE_MEET_PLATFORM_ADAPTER,
-    callBrowser: await resolveLocalMeetingBrowserRequest(params.runtime),
+    callBrowser,
     config: params.config.chrome,
     deadline: params.deadline,
     session: {

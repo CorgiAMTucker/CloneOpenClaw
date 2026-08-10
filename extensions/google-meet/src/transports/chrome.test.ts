@@ -3,7 +3,12 @@ import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import { describe, expect, it, vi } from "vitest";
 import { resolveGoogleMeetConfig } from "../config.js";
-import { launchChromeMeet, recoverCurrentMeetTab, recoverCurrentMeetTabOnNode } from "./chrome.js";
+import {
+  launchChromeMeet,
+  launchChromeMeetOnNode,
+  recoverCurrentMeetTab,
+  recoverCurrentMeetTabOnNode,
+} from "./chrome.js";
 
 const logger = {
   info() {},
@@ -352,6 +357,47 @@ describe("google meet chrome transport", () => {
     expect(requestPaths).toEqual(["/tabs"]);
   });
 
+  it("settles launch-enabled browser resolution at the probe deadline", async () => {
+    let resolveAvailability!: (available: boolean) => void;
+    const availability = new Promise<boolean>((resolve) => {
+      resolveAvailability = resolve;
+    });
+    const gatewayRequest = vi.fn(async () => ({ tabs: [] }));
+    let settled = false;
+    const launch = launchChromeMeet({
+      runtime: browserRuntime(gatewayRequest, async () => await availability),
+      config: {
+        ...resolveGoogleMeetConfig({}),
+        chrome: { ...resolveGoogleMeetConfig({}).chrome, launch: true, joinTimeoutMs: 30_000 },
+      },
+      fullConfig: {},
+      meetingSessionId: "deadline-session",
+      mode: "transcribe",
+      url: "https://meet.google.com/abc-defg-hij",
+      logger,
+      deadline: Date.now() + 10,
+    })
+      .then(
+        () => undefined,
+        (error: unknown) => error,
+      )
+      .finally(() => {
+        settled = true;
+      });
+
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 30);
+    });
+    const settledAtDeadline = settled;
+    resolveAvailability(true);
+
+    const result = await launch;
+    expect(result).toEqual(expect.any(Error));
+    expect(String(result)).toContain("timed out");
+    expect(settledAtDeadline).toBe(true);
+    expect(gatewayRequest).not.toHaveBeenCalled();
+  });
+
   it("forwards the probe deadline through retained-tab recovery", async () => {
     const gatewayRequest = vi.fn(async (_method, params) => {
       if (params.path === "/tabs") {
@@ -540,5 +586,90 @@ describe("google meet chrome transport", () => {
     ).rejects.toThrow("timed out");
     expect(list).not.toHaveBeenCalled();
     expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("bounds node start timeouts by the remaining probe deadline", async () => {
+    const startCalls: Array<Record<string, unknown>> = [];
+    const invoke = vi.fn(async (request: Record<string, unknown>) => {
+      const params = request.params as Record<string, unknown> | undefined;
+      if (request.command === "googlemeet.chrome") {
+        if (params?.action === "start") {
+          startCalls.push(request);
+        }
+        return { payload: { launched: false } };
+      }
+      if (request.command !== "browser.proxy") {
+        throw new Error(`unexpected node command ${String(request.command)}`);
+      }
+      if (params?.path === "/tabs") {
+        return {
+          payload: {
+            result: {
+              running: true,
+              tabs: [
+                {
+                  targetId: "meet-tab",
+                  title: "Meet",
+                  url: "https://meet.google.com/abc-defg-hij?hl=en",
+                },
+              ],
+            },
+          },
+        };
+      }
+      if (params?.path === "/act") {
+        return {
+          payload: {
+            result: {
+              result: JSON.stringify({
+                inCall: true,
+                micMuted: true,
+                url: "https://meet.google.com/abc-defg-hij?hl=en",
+              }),
+            },
+          },
+        };
+      }
+      return { payload: { result: { ok: true } } };
+    });
+    const runtime = {
+      nodes: {
+        list: vi.fn(async () => ({
+          nodes: [
+            {
+              nodeId: "meet-node",
+              connected: true,
+              commands: ["googlemeet.chrome", "browser.proxy"],
+            },
+          ],
+        })),
+        invoke,
+      },
+    } as unknown as PluginRuntime;
+    const deadline = Date.now() + 5_000;
+    await launchChromeMeetOnNode({
+      runtime,
+      config: {
+        ...resolveGoogleMeetConfig({}),
+        chrome: { ...resolveGoogleMeetConfig({}).chrome, launch: false, joinTimeoutMs: 30_000 },
+      },
+      fullConfig: {},
+      meetingSessionId: "deadline-node-session",
+      mode: "transcribe",
+      url: "https://meet.google.com/abc-defg-hij",
+      logger,
+      deadline,
+    });
+
+    expect(startCalls).toHaveLength(1);
+    const startRequest = startCalls[0];
+    if (!startRequest) {
+      throw new Error("Expected googlemeet.chrome start node invoke");
+    }
+    const startParams = startRequest.params as Record<string, unknown>;
+    expect(startParams.joinTimeoutMs).toBeGreaterThan(0);
+    expect(startParams.joinTimeoutMs).toBeLessThanOrEqual(5_000);
+    expect(startRequest.timeoutMs).toBeGreaterThan(0);
+    expect(startRequest.timeoutMs).toBeLessThanOrEqual(5_000);
   });
 });
