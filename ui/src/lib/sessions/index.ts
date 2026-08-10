@@ -470,6 +470,8 @@ export function createSessionCapability(gateway: SessionGateway): SessionCapabil
     switchBranch: operations.switchBranch,
     groupsLoad: groups.load,
     groupsPut: groups.put,
+    groupsAdd: groups.add,
+    groupsReorder: groups.reorder,
     groupsRename: groups.rename,
     groupsDelete: groups.delete,
     subscribeCreated(listener) {

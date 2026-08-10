@@ -356,6 +356,8 @@ async function rememberSessionGroup(
   if (!host.sessionData.isSessionMutationScopeCurrent(scope)) {
     return "stale";
   }
+  // The catalog layer falls back to sessions.groups.put on older gateways, so
+  // gate the action against the legacy method that is always advertised.
   if (
     !requireSessionMutationAccess(host, scope, {
       method: "sessions.groups.put",
@@ -365,7 +367,7 @@ async function rememberSessionGroup(
     return "failed";
   }
   try {
-    await scope.sessions.groupsPut([...groups, name]);
+    await scope.sessions.groupsAdd(name);
     return host.sessionData.isSessionMutationScopeCurrent(scope) ? "completed" : "stale";
   } catch (error) {
     if (!host.sessionData.isSessionMutationScopeCurrent(scope)) {
@@ -465,6 +467,8 @@ export async function reorderSidebarSection(
   if (!host.sessionData.isSessionMutationScopeCurrent(scope)) {
     return;
   }
+  // The catalog layer falls back to sessions.groups.put on older gateways, so
+  // gate the action against the legacy method that is always advertised.
   if (
     !requireSessionMutationAccess(host, scope, {
       method: "sessions.groups.put",
@@ -487,9 +491,9 @@ export async function reorderSidebarSection(
     const nextGroups = next.flatMap((token) =>
       token.startsWith("category:") ? [token.slice("category:".length)] : [],
     );
-    // No capability gate: the gateway serves this UI from its own dist, so a
-    // newer UI never talks to an older gateway's closed put schema outside dev.
-    await scope.sessions.groupsPut(nextGroups, next);
+    // Newer gateways expose sessions.groups.reorder so cross-section ordering
+    // can be persisted atomically without replacing the whole catalog.
+    await scope.sessions.groupsReorder(nextGroups, next);
     if (!host.sessionData.isSessionMutationScopeCurrent(scope)) {
       return;
     }
