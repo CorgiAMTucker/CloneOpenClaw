@@ -108,6 +108,7 @@ export async function handleChatSend(
     gatewayWorkAdmission,
     lifecycleGeneration,
     messageInjectionTarget,
+    originatingRoute,
     retainGatewayWorkAdmission,
     restartSafeAdmission,
     setReleaseGatewayRootContinuation,
@@ -362,6 +363,10 @@ export async function handleChatSend(
       ownerDeviceId: client?.connect?.device?.id,
       ownerKey: queuedFollowupOwnerKey,
       ...(expectedLeafEntryId !== undefined ? { originatingLeafEntryId: expectedLeafEntryId } : {}),
+      accountId,
+      context,
+      originatingChannel: originatingRoute.originatingChannel,
+      session: preparedSession.value,
       hasCronCreatorAuthority: cronCreatorAuthority !== undefined,
       retainWorkAdmission: retainGatewayWorkAdmission,
     });
@@ -485,14 +490,8 @@ export async function handleChatSend(
                   abortSignal: activeRunAbort.controller.signal,
                   // Keep a Gateway-owned cancel identity after this chat.send
                   // terminalizes while the prompt waits in followup/collect queue.
-                  onFollowupQueueDisposition: (reason) => {
-                    context.logGateway.info("chat queue turn intentionally skipped", {
-                      runId: clientRunId,
-                      sessionKey,
-                      outcome: "skipped",
-                      reason,
-                    });
-                  },
+                  onFollowupQueueDisposition: queuedFollowup.onQueueDisposition,
+                  onQueuedFollowupReplyBatch: queuedFollowup.onQueuedFollowupReplyBatch,
                   turnAdoptionLifecycle: queuedFollowup.lifecycle,
                   images: replyOptionImages,
                   imageOrder: imageOrder.length > 0 ? imageOrder : undefined,

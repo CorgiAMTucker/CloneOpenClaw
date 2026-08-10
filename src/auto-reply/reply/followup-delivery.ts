@@ -71,7 +71,10 @@ export function resolveFollowupDeliveryDecision(params: {
   if (turn.sendPolicy === "deny") {
     return { kind: "suppress", reason: "send-policy" };
   }
-  if (turn.queued.currentInboundEventKind === "room_event") {
+  if (
+    turn.queued.currentInboundEventKind === "room_event" &&
+    !isInternalMessageChannel(turn.queued.originatingChannel)
+  ) {
     return { kind: "suppress", reason: "room-event" };
   }
   if (
@@ -306,7 +309,15 @@ async function sendFollowupPayloads(params: {
   if (payloads.length === 0) {
     return;
   }
-  if (!originRoutable && !defaults.opts?.onBlockReply) {
+  const sourceDisposition = turn.queued.queuedFollowupReplyDisposition;
+  if (sourceDisposition?.kind === "drop") {
+    logVerbose(`followup queue: source delivery dropped (${sourceDisposition.reason})`);
+    return;
+  }
+  const deliverQueuedFollowupReplyBatch = sourceDisposition?.deliver;
+  const fallbackDispatcher = sourceDisposition ? undefined : defaults.opts?.onBlockReply;
+  const dispatcherAvailable = Boolean(deliverQueuedFollowupReplyBatch || fallbackDispatcher);
+  if (!originRoutable && !dispatcherAvailable) {
     defaultRuntime.error?.(
       "followup queue: completed with payloads but no origin route or visible dispatcher is available",
     );
@@ -319,13 +330,21 @@ async function sendFollowupPayloads(params: {
   });
   let crossChannelFailure = false;
   let deliveredCrossChannelOrigin = false;
+  const queuedDispatcherPayloads: ReplyPayload[] = [];
+  const dispatchFollowupPayload = async (payload: ReplyPayload) => {
+    if (deliverQueuedFollowupReplyBatch) {
+      queuedDispatcherPayloads.push(payload);
+      return;
+    }
+    await fallbackDispatcher?.(payload);
+  };
   for (const payload of payloads) {
     const providerRoute = deliveryPlan.resolveFollowupRoute({
       payload,
       originatingChannel,
       originatingTo,
       originRoutable,
-      dispatcherAvailable: Boolean(defaults.opts?.onBlockReply),
+      dispatcherAvailable,
     });
     if (providerRoute?.route === "drop") {
       continue;
@@ -333,14 +352,14 @@ async function sendFollowupPayloads(params: {
     const route =
       providerRoute?.route === "origin" && originRoutable
         ? "origin"
-        : providerRoute?.route === "dispatcher" && defaults.opts?.onBlockReply
+        : providerRoute?.route === "dispatcher" && dispatcherAvailable
           ? "dispatcher"
           : originRoutable
             ? "origin"
             : "dispatcher";
     await typing.signalTextDelta(payload.text);
     if (route !== "origin") {
-      await defaults.opts?.onBlockReply?.(payload);
+      await dispatchFollowupPayload(payload);
     } else if (isRoutableChannel(originatingChannel) && originatingTo) {
       const metadata = getReplyPayloadMetadata(payload);
       const result = await routeReply({
@@ -370,9 +389,9 @@ async function sendFollowupPayloads(params: {
           provider: turn.queued.run.messageProvider,
         });
         const origin = resolveOriginMessageProvider({ originatingChannel });
-        if (origin && origin === provider && defaults.opts?.onBlockReply) {
-          await defaults.opts.onBlockReply(payload);
-        } else if (defaults.opts?.onBlockReply) {
+        if (origin && origin === provider && dispatcherAvailable) {
+          await dispatchFollowupPayload(payload);
+        } else if (dispatcherAvailable) {
           crossChannelFailure = true;
         } else {
           defaultRuntime.error?.(`followup queue: route-reply failed: ${routeError}`);
@@ -393,12 +412,20 @@ async function sendFollowupPayloads(params: {
       }
     }
   }
-  if (crossChannelFailure && !deliveredCrossChannelOrigin && defaults.opts?.onBlockReply) {
-    await defaults.opts.onBlockReply({
+  if (crossChannelFailure && !deliveredCrossChannelOrigin && dispatcherAvailable) {
+    await dispatchFollowupPayload({
       text:
         "Follow-up completed, but OpenClaw could not deliver it to the originating channel. " +
         "The reply content was not forwarded to this channel to avoid cross-channel misdelivery.",
       isError: true,
+    });
+  }
+  if (queuedDispatcherPayloads.length > 0) {
+    await deliverQueuedFollowupReplyBatch?.({
+      kind: "queued-followup",
+      runId: params.runId,
+      originatingChannel,
+      payloads: queuedDispatcherPayloads,
     });
   }
 }
