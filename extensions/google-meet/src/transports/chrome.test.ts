@@ -315,7 +315,7 @@ describe("google meet chrome transport", () => {
         mode: "transcribe",
         url: "https://meet.google.com/abc-defg-hij",
         logger,
-        ...{ deadline },
+        deadline,
       }),
     ).rejects.toThrow("Meeting browser recovery timed out.");
   });
