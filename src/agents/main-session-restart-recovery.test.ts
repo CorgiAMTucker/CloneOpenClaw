@@ -538,6 +538,42 @@ describe("main-session-restart-recovery", () => {
     ]);
   });
 
+  it("uses paired active session refs without reopening a stale duplicate", async () => {
+    const staleSessionsDir = await makeSessionsDir();
+    const activeStorePath = path.join(tmpDir, "custom-active", "sessions.json");
+    const telegramKey = "agent:main:telegram:direct:test";
+    const whatsappKey = "agent:main:whatsapp:direct:test";
+    const discordKey = "agent:main:discord:direct:test";
+    await writeStorePath(activeStorePath, {
+      [telegramKey]: runningSessionEntry("telegram-session"),
+      [whatsappKey]: runningSessionEntry("whatsapp-session"),
+      [discordKey]: runningSessionEntry("discord-session"),
+    });
+    await writeStore(staleSessionsDir, {
+      [whatsappKey]: runningSessionEntry("stale-whatsapp-session"),
+    });
+
+    const result = await markRestartAbortedMainSessions({
+      cfg: { session: { store: activeStorePath } },
+      stateDir: tmpDir,
+      sessionKeys: [telegramKey, whatsappKey, discordKey],
+      sessionIds: ["telegram-session"],
+      activeSessionRefs: [
+        { sessionKey: telegramKey, sessionId: "telegram-session" },
+        { sessionKey: whatsappKey, sessionId: "whatsapp-session" },
+        { sessionKey: discordKey, sessionId: "discord-session" },
+      ],
+    });
+
+    const activeStore = readStore(activeStorePath);
+    const staleStore = readStore(path.join(staleSessionsDir, "sessions.json"));
+    expect(result).toEqual({ marked: 3, skipped: 0 });
+    expect(activeStore[telegramKey]?.abortedLastRun).toBe(true);
+    expect(activeStore[whatsappKey]?.abortedLastRun).toBe(true);
+    expect(activeStore[discordKey]?.abortedLastRun).toBe(true);
+    expect(staleStore[whatsappKey]?.abortedLastRun).toBeUndefined();
+  });
+
   it("does not scan stale stores for agents absent from the configured roster", async () => {
     const configuredSessionsDir = await makeSessionsDir("main");
     await writeMainSession({ sessionsDir: configuredSessionsDir });

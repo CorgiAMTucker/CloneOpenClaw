@@ -76,6 +76,7 @@ export async function markRestartAbortedMainSessions(params: {
   stateDir?: string;
   sessionKeys?: Iterable<string>;
   sessionIds?: Iterable<string>;
+  activeSessionRefs?: Iterable<{ sessionKey: string; sessionId: string }>;
   activeRuns?: Iterable<
     RestartRecoveryRun & {
       sessionKey: string;
@@ -95,6 +96,13 @@ export async function markRestartAbortedMainSessions(params: {
   const sessionKeys = normalizeStringSet(params.sessionKeys);
   const sessionIds = normalizeStringSet(params.sessionIds);
   const preferSessionIdMatch = sessionIds.size > 0;
+  const activeSessionRefs = new Set(
+    [...(params.activeSessionRefs ?? [])].flatMap(({ sessionKey, sessionId }) => {
+      const normalizedKey = sessionKey.trim();
+      const normalizedId = sessionId.trim();
+      return normalizedKey && normalizedId ? [`${normalizedKey}\u0000${normalizedId}`] : [];
+    }),
+  );
   const activeRuns = [...(params.activeRuns ?? [])]
     .map((run) => ({
       runId: run.runId.trim(),
@@ -178,7 +186,8 @@ export async function markRestartAbortedMainSessions(params: {
           return undefined;
         }
         const matches =
-          typeof entry.sessionId === "string" && sessionIds.has(entry.sessionId)
+          activeSessionRefs.has(`${sessionKey}\u0000${entry.sessionId}`) ||
+          (typeof entry.sessionId === "string" && sessionIds.has(entry.sessionId))
             ? true
             : !preferSessionIdMatch && sessionKeys.has(sessionKey);
         if (!matches) {

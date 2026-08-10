@@ -605,6 +605,7 @@ export async function runGatewayLoop(params: {
                 listActiveEmbeddedRunSessionIds,
                 listActiveEmbeddedRunSessionKeys,
                 markRestartAbortedMainSessions,
+                resolveActiveEmbeddedRunSessionId,
                 waitForActiveGatewayRootWork,
                 waitForActiveEmbeddedRuns,
                 waitForActiveTasks,
@@ -615,8 +616,18 @@ export async function runGatewayLoop(params: {
               const collectActiveRestartSessionIds = () => {
                 return new Set<string>(listActiveEmbeddedRunSessionIds());
               };
+              const collectActiveRestartSessionRefs = () => {
+                return listActiveEmbeddedRunSessionKeys().flatMap((sessionKey) => {
+                  const sessionId = resolveActiveEmbeddedRunSessionId(sessionKey);
+                  return sessionId ? [{ sessionKey, sessionId }] : [];
+                });
+              };
               let activeRestartSessionKeysAtDrainStart = new Set<string>();
               let activeRestartSessionIdsAtDrainStart = new Set<string>();
+              let activeRestartSessionRefsAtDrainStart: Array<{
+                sessionKey: string;
+                sessionId: string;
+              }> = [];
               let hasMarkedActiveMainSessionsForRestart = false;
               const markActiveMainSessionsForRestart = async (reason: string) => {
                 // A second successful mark races recovery claims; failed or empty
@@ -632,6 +643,10 @@ export async function runGatewayLoop(params: {
                   ...activeRestartSessionIdsAtDrainStart,
                   ...collectActiveRestartSessionIds(),
                 ]);
+                const activeSessionRefs = [
+                  ...activeRestartSessionRefsAtDrainStart,
+                  ...collectActiveRestartSessionRefs(),
+                ];
                 if (sessionKeys.size === 0 && sessionIds.size === 0) {
                   return;
                 }
@@ -640,6 +655,7 @@ export async function runGatewayLoop(params: {
                     cfg: getRuntimeConfig(),
                     sessionKeys,
                     sessionIds,
+                    activeSessionRefs,
                     reason,
                   });
                   if (result.marked > 0) {
@@ -683,6 +699,7 @@ export async function runGatewayLoop(params: {
               activeRunsAtDrainStart = activeRuns;
               activeRestartSessionKeysAtDrainStart = collectActiveRestartSessionKeys();
               activeRestartSessionIdsAtDrainStart = collectActiveRestartSessionIds();
+              activeRestartSessionRefsAtDrainStart = collectActiveRestartSessionRefs();
 
               // Best-effort abort for compacting runs so transcript settlement does
               // not remain pending across restart boundaries.
