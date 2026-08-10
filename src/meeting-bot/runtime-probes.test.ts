@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { MeetingPlatformAdapter } from "./platform-adapter.js";
 import {
@@ -90,6 +93,67 @@ describe("MeetingSessionRuntime probe join deadline", () => {
       state: "ended",
       browser: { tab: undefined },
     });
+  });
+
+  it("rolls back a published session when durable startup crosses its deadline", async () => {
+    let releaseCapture!: () => void;
+    let markCaptureStarted!: () => void;
+    const captureStarted = new Promise<void>((resolve) => {
+      markCaptureStarted = resolve;
+    });
+    const captureAllowed = new Promise<void>((resolve) => {
+      releaseCapture = resolve;
+    });
+    let markBrowserReleased!: () => void;
+    const browserReleased = new Promise<void>((resolve) => {
+      markBrowserReleased = resolve;
+    });
+    const stateDir = await mkdtemp(path.join(os.tmpdir(), "openclaw-probe-deadline-"));
+    try {
+      const { createdSessions, runtime } = createTestRuntime({
+        durableTranscripts: { stateDir },
+        captureTranscript: async () => {
+          markCaptureStarted();
+          await captureAllowed;
+          return { droppedLines: 0, lines: [] };
+        },
+        releaseBrowserTab: async (session) => {
+          if (session.browser) {
+            session.browser.tab = undefined;
+          }
+          markBrowserReleased();
+          return true;
+        },
+        joinTransport: async ({ session }) => {
+          session.browser = {
+            launched: true,
+            tab: { targetId: session.id, openedByPlugin: true },
+          };
+          return {};
+        },
+      });
+      const probe = getMeetingSessionRuntimeProbeAccess<TestSession, TestRequest>(
+        runtime,
+      ).joinForProbe(
+        { url: "https://meeting.example/durable-deadline", agentId: "main" },
+        Date.now() + 250,
+      );
+      const timedOut = expect(probe).rejects.toThrow("Meeting browser recovery timed out.");
+
+      await captureStarted;
+      await timedOut;
+      releaseCapture();
+      await browserReleased;
+
+      expect(runtime.getSession("session-1")).toBeUndefined();
+      expect(createdSessions[0]).toMatchObject({
+        state: "ended",
+        browser: { tab: undefined },
+      });
+    } finally {
+      releaseCapture();
+      await rm(stateDir, { force: true, recursive: true });
+    }
   });
 });
 

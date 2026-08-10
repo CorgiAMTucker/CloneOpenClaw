@@ -506,7 +506,6 @@ export class MeetingSessionRuntime<
     }
 
     const session = this.options.createSession({ request, resolved, createdAt: nowIso() });
-    let delegatedSpoken: boolean;
     try {
       if (deadline !== undefined) {
         setMeetingSessionProbeJoinDeadline(session, deadline);
@@ -530,8 +529,6 @@ export class MeetingSessionRuntime<
           },
         })
         .finally(() => clearMeetingSessionProbeJoinDeadline(session));
-      remainingMeetingBrowserDeadlineMs(deadline);
-      delegatedSpoken = result.delegatedSpoken === true;
       const browser = this.options.getBrowser(session);
       if (
         !(await this.#settleRetainedBrowserTabs(
@@ -544,9 +541,24 @@ export class MeetingSessionRuntime<
       ) {
         throw new Error(this.options.messages.replacementBrowserLeaveFailed);
       }
+      this.#sessions.set(session.id, session);
+      await this.#durableTranscripts.start(session);
+      remainingMeetingBrowserDeadlineMs(deadline);
+      const spoken =
+        result.delegatedSpoken === true ||
+        (this.options.isTalkBackMode(resolved.mode) && speechInstructions
+          ? await this.speakWhenReady(session, speechInstructions)
+          : false);
+      remainingMeetingBrowserDeadlineMs(deadline);
+      return {
+        browserHealthChecked: true,
+        manualActionIsAuthoritative: true,
+        session,
+        spoken,
+      };
     } catch (error) {
-      // Failed joins are never published, so this catch is their only cleanup owner.
-      // Stop attached transports and release the new browser participant before rethrowing.
+      // Failed or expired joins lose provisional publication before normal participant cleanup.
+      this.#sessions.delete(session.id);
       await this.#rollbackFailedJoinSession(session);
       await this.#settleRetainedBrowserTabsAfterFailure(retained);
       this.options.logger.warn(
@@ -554,19 +566,6 @@ export class MeetingSessionRuntime<
       );
       throw error;
     }
-    this.#sessions.set(session.id, session);
-    await this.#durableTranscripts.start(session);
-    const spoken = delegatedSpoken
-      ? true
-      : this.options.isTalkBackMode(resolved.mode) && speechInstructions
-        ? await this.speakWhenReady(session, speechInstructions)
-        : false;
-    return {
-      browserHealthChecked: true,
-      manualActionIsAuthoritative: true,
-      session,
-      spoken,
-    };
   }
 
   async #leaveUnlocked(
