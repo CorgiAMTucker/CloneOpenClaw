@@ -81,15 +81,6 @@ export async function runDatabaseBloatHealth(ctx: DoctorHealthFlowContext): Prom
   noteSqliteDatabaseBloat(ctx.cfg);
 }
 
-export async function runAgentMemorySchemaHealth(ctx: DoctorHealthFlowContext): Promise<void> {
-  const { noteDoctorAgentMemorySchemaHealth } =
-    await import("../commands/doctor-agent-memory-schema.js");
-  await noteDoctorAgentMemorySchemaHealth({
-    env: ctx.env ?? process.env,
-    shouldRepair: ctx.prompter.shouldRepair,
-  });
-}
-
 export async function runChannelIngressDeadLettersHealth(): Promise<void> {
   const { noteChannelIngressDeadLetters } = await import("../commands/doctor-channel-ingress.js");
   noteChannelIngressDeadLetters();
@@ -97,9 +88,7 @@ export async function runChannelIngressDeadLettersHealth(): Promise<void> {
 
 export async function runStateIntegrityHealth(ctx: DoctorHealthFlowContext): Promise<void> {
   const { noteStateIntegrity } = await loadDoctorStateIntegrityModule();
-  await noteStateIntegrity(ctx.cfg, ctx.prompter, ctx.configPath, {
-    stateDirExistedAtStart: ctx.stateDirExistedAtStart,
-  });
+  await noteStateIntegrity(ctx.cfg, ctx.prompter, ctx.configPath);
 }
 
 export async function runCodexSessionRouteHealth(ctx: DoctorHealthFlowContext): Promise<void> {
@@ -112,9 +101,6 @@ export async function runCodexSessionRouteHealth(ctx: DoctorHealthFlowContext): 
     shouldRepair: ctx.prompter.shouldRepair,
     ...(ctx.configResult.blockedCodexModelIdentities?.length
       ? { blockedModelIdentities: new Set(ctx.configResult.blockedCodexModelIdentities) }
-      : {}),
-    ...(ctx.configResult.openAICodexAuthProfileIdMap?.size
-      ? { authProfileIdMap: ctx.configResult.openAICodexAuthProfileIdMap }
       : {}),
   });
   if (result.changes.length > 0) {
@@ -156,6 +142,42 @@ export async function runSessionTranscriptLabelsHealth(
     env: ctx.env ?? process.env,
     shouldRepair: ctx.prompter.shouldRepair,
   });
+}
+
+export async function runSessionLocksHealth(ctx: DoctorHealthFlowContext): Promise<void> {
+  const { noteSessionLockHealth } = await import("../commands/doctor-session-locks.js");
+  await noteSessionLockHealth({
+    shouldRepair: ctx.prompter.shouldRepair,
+    config: ctx.cfg,
+    env: ctx.env,
+  });
+}
+
+export async function runLegacyBootSessionHealth(ctx: DoctorHealthFlowContext): Promise<void> {
+  const { detectLegacyBootSessionEntries, repairLegacyBootSessionEntries } =
+    await import("../commands/doctor-session-legacy-boot.js");
+  const { note } = await import("../../packages/terminal-core/src/note.js");
+
+  const env = ctx.env ?? process.env;
+  const findings = detectLegacyBootSessionEntries({ cfg: ctx.cfg, env });
+  if (findings.length === 0) {
+    return;
+  }
+
+  if (!ctx.prompter.shouldRepair) {
+    for (const finding of findings) {
+      note(finding.message, "Legacy boot session state");
+    }
+    return;
+  }
+
+  const result = await repairLegacyBootSessionEntries({ cfg: ctx.cfg, env });
+  if (result.changes.length > 0) {
+    note(result.changes.join("\n"), "Doctor changes");
+  }
+  if (result.warnings && result.warnings.length > 0) {
+    note(result.warnings.join("\n"), "Doctor warnings");
+  }
 }
 
 export async function runSessionSnapshotsHealth(ctx: DoctorHealthFlowContext): Promise<void> {
