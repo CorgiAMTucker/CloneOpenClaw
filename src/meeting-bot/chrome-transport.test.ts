@@ -169,7 +169,9 @@ describe.each(cases)("$name Chrome transport parity", (testCase) => {
 
   it("bounds launch-disabled discovery with the private probe deadline", async () => {
     browserMocks.recover.mockImplementation(async () => {
-      await new Promise<void>((resolve) => setTimeout(resolve, 50));
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 50);
+      });
       return { found: false, message: "No meeting tab found." };
     });
     const transport = createMeetingChromeTransportForProbe<
@@ -208,6 +210,46 @@ describe.each(cases)("$name Chrome transport parity", (testCase) => {
         url: "https://example.test/meeting",
       }),
     ).rejects.toThrow("Meeting browser recovery timed out.");
+  });
+
+  it("forwards the private probe deadline to launch-enabled browser control", async () => {
+    const transport = createMeetingChromeTransportForProbe<
+      TestConfig,
+      TestMode,
+      MeetingBrowserHealth,
+      MeetingTranscriptSnapshot
+    >({
+      browserNodeAdapter: platform,
+      isRealtimeRouteReady: () => false,
+      isTalkBackMode: () => false,
+      meetingLabel: `${testCase.name} meeting`,
+      nodeCommandName: platform.nodeCommandName,
+      platform,
+      preserveTrackedBrowserOnEngineFailure: testCase.preserveTrackedBrowserOnEngineFailure,
+      runtime: {
+        createBindings: vi.fn() as unknown as typeof createMeetingRealtimeEngineBindings,
+        createLocalAudioTransport:
+          vi.fn() as unknown as typeof createLocalMeetingRealtimeAudioTransport,
+        createNodeAudioTransport:
+          vi.fn() as unknown as typeof createNodeMeetingRealtimeAudioTransport,
+        startAgentRealtimeEngine: vi.fn() as unknown as typeof startMeetingAgentRealtimeEngine,
+        startRealtimeEngine: vi.fn() as unknown as typeof startMeetingRealtimeEngine,
+      },
+    });
+    const deadline = Date.now() + 1_000;
+
+    await transport.launchInChrome({
+      config,
+      deadline,
+      fullConfig: { transcripts: { enabled: false } } as OpenClawConfig,
+      logger,
+      meetingSessionId: "deadline-session",
+      mode: "transcribe",
+      runtime: {} as PluginRuntime,
+      url: "https://example.test/meeting",
+    });
+
+    expect(browserMocks.open).toHaveBeenCalledWith(expect.objectContaining({ deadline }));
   });
 
   it("preserves the platform rollback ownership rule for tracked calls", async () => {

@@ -16,6 +16,73 @@ describe("meeting browser navigation errors", () => {
 });
 
 describe("meeting browser join readiness", () => {
+  it("does not continue launch after tab discovery reaches the caller deadline", async () => {
+    const requestPaths: string[] = [];
+    const result = openMeetingWithBrowser({
+      adapter: {
+        browserLabel: "Test meeting",
+        urls: {
+          accountHint: () => undefined,
+          buildJoinUrl: (session) => session.url,
+          isPreferredJoinUrl: () => true,
+          isRecoverableTab: () => true,
+          isSameMeeting: () => true,
+          localeAction: () => undefined,
+          normalizeForReuse: () => "test-meeting",
+          validateAndNormalize: (input) => String(input),
+        },
+        browser: {
+          allowsMicrophone: () => false,
+          browserControlUnavailable: () => ({
+            category: "browser-control-unavailable",
+            reason: "browser-unavailable",
+            message: "Browser unavailable.",
+          }),
+          buildLeaveScript: () => "",
+          buildStatusJoinScript: () => "() => '{}'",
+          captions: {
+            buildTranscriptScript: () => "",
+            enabled: () => false,
+            parseTranscript: () => ({ droppedLines: 0, lines: [] }),
+          },
+          classifyManualAction: () => undefined,
+          parseLeaveResult: () => ({ departed: false }),
+          parseStatus: () => ({ status: "browser-control", inCall: true }),
+          permissions: () => undefined,
+          permissionNotes: () => [],
+        },
+      },
+      callBrowser: async (request) => {
+        requestPaths.push(request.path);
+        if (request.path === "/tabs") {
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, 50);
+          });
+          return { tabs: [] };
+        }
+        throw new Error(`unexpected browser request path ${request.path}`);
+      },
+      config: {
+        launch: true,
+        reuseExistingTab: true,
+        autoJoin: true,
+        guestName: "OpenClaw QA",
+        joinTimeoutMs: 30_000,
+        waitForInCallMs: 30_000,
+      },
+      deadline: Date.now() + 10,
+      session: {
+        captureCaptions: false,
+        meetingSessionId: "deadline-session",
+        mode: "agent",
+        url: "https://meet.test/meeting",
+      },
+    });
+
+    await expect(result).rejects.toThrow("Meeting browser recovery timed out.");
+    expect(requestPaths).toEqual(["/tabs"]);
+  });
+
   it("retries a platform-owned transient in-call status", async () => {
     const adoptionAttempts: boolean[] = [];
     const captionCaptureAttempts: boolean[] = [];

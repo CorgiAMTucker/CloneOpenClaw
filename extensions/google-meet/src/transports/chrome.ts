@@ -200,6 +200,7 @@ async function openMeetWithBrowserProxy(params: {
     adapter: GOOGLE_MEET_PLATFORM_ADAPTER,
     callBrowser,
     config: params.config.chrome,
+    deadline: params.deadline,
     session: {
       captureCaptions: params.captureCaptions,
       mode: params.mode,

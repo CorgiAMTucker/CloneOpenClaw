@@ -39,6 +39,14 @@ type BrowserAdapter<
   "browser" | "browserLabel" | "urls"
 >;
 
+function resolveMeetingBrowserRequestTimeoutMs(
+  timeoutMs: number,
+  deadline: number | undefined,
+): number {
+  const remainingMs = remainingMeetingBrowserDeadlineMs(deadline);
+  return remainingMs === undefined ? timeoutMs : Math.min(timeoutMs, remainingMs);
+}
+
 function mergeBrowserNotes<Health extends MeetingBrowserHealth & { notes?: string[] }>(
   browser: Health | undefined,
   notes: string[],
@@ -76,6 +84,7 @@ async function prepareMeetingBrowserTab<
   meetingUrl: string;
   targetId: string;
   timeoutMs: number;
+  deadline?: number;
 }): Promise<string[]> {
   const plan = params.adapter.browser.permissions({
     allowMicrophone: params.allowMicrophone,
@@ -87,6 +96,10 @@ async function prepareMeetingBrowserTab<
     });
   }
   try {
+    const timeoutMs = resolveMeetingBrowserRequestTimeoutMs(
+      Math.min(params.timeoutMs, 5_000),
+      params.deadline,
+    );
     const result = await params.callBrowser({
       method: "POST",
       path: "/permissions/grant",
@@ -95,15 +108,17 @@ async function prepareMeetingBrowserTab<
         permissions: plan.permissions,
         optionalPermissions: plan.optionalPermissions,
         targetId: params.targetId,
-        timeoutMs: Math.min(params.timeoutMs, 5_000),
+        timeoutMs,
       },
-      timeoutMs: Math.min(params.timeoutMs, 5_000),
+      timeoutMs,
     });
+    remainingMeetingBrowserDeadlineMs(params.deadline);
     return params.adapter.browser.permissionNotes({
       allowMicrophone: params.allowMicrophone,
       result,
     });
   } catch (error) {
+    remainingMeetingBrowserDeadlineMs(params.deadline);
     return params.adapter.browser.permissionNotes({
       allowMicrophone: params.allowMicrophone,
       error,
@@ -146,25 +161,27 @@ export async function openMeetingWithBrowser<
   adapter: BrowserAdapter<Session, Mode, Health, Transcript>;
   callBrowser: MeetingBrowserRequestCaller;
   config: MeetingBrowserControllerConfig;
+  deadline?: number;
   session: Session;
 }): Promise<{ launched: boolean; browser?: Health; tab?: MeetingBrowserTab }> {
   if (!params.config.launch) {
     return { launched: false };
   }
 
+  remainingMeetingBrowserDeadlineMs(params.deadline);
   const timeoutMs = Math.max(1_000, params.config.joinTimeoutMs);
   let targetId: string | undefined;
   let tab: MeetingBrowserCandidateTab | undefined;
   let openSession = params.session;
   let openedByPlugin = false;
   if (params.config.reuseExistingTab) {
-    const tabs = asMeetingBrowserTabs(
-      await params.callBrowser({
-        method: "GET",
-        path: "/tabs",
-        timeoutMs: Math.min(timeoutMs, 5_000),
-      }),
-    );
+    const tabsResult = await params.callBrowser({
+      method: "GET",
+      path: "/tabs",
+      timeoutMs: resolveMeetingBrowserRequestTimeoutMs(Math.min(timeoutMs, 5_000), params.deadline),
+    });
+    remainingMeetingBrowserDeadlineMs(params.deadline);
+    const tabs = asMeetingBrowserTabs(tabsResult);
     const reusable = selectReusableTab({
       adapter: params.adapter,
       tabs,
@@ -183,19 +200,23 @@ export async function openMeetingWithBrowser<
         method: "POST",
         path: "/tabs/focus",
         body: { targetId },
-        timeoutMs: Math.min(timeoutMs, 5_000),
+        timeoutMs: resolveMeetingBrowserRequestTimeoutMs(
+          Math.min(timeoutMs, 5_000),
+          params.deadline,
+        ),
       });
+      remainingMeetingBrowserDeadlineMs(params.deadline);
     }
   }
   if (!targetId) {
-    tab = readMeetingBrowserTab(
-      await params.callBrowser({
-        method: "POST",
-        path: "/tabs/open",
-        body: { url: params.adapter.urls.buildJoinUrl(openSession) },
-        timeoutMs,
-      }),
-    );
+    const opened = await params.callBrowser({
+      method: "POST",
+      path: "/tabs/open",
+      body: { url: params.adapter.urls.buildJoinUrl(openSession) },
+      timeoutMs: resolveMeetingBrowserRequestTimeoutMs(timeoutMs, params.deadline),
+    });
+    remainingMeetingBrowserDeadlineMs(params.deadline);
+    tab = readMeetingBrowserTab(opened);
     targetId = tab?.targetId;
     openedByPlugin = Boolean(targetId);
   }
@@ -222,8 +243,13 @@ export async function openMeetingWithBrowser<
     meetingUrl: params.session.url,
     targetId,
     timeoutMs,
+    deadline: params.deadline,
   });
-  const deadline = Date.now() + Math.max(0, params.config.waitForInCallMs);
+  remainingMeetingBrowserDeadlineMs(params.deadline);
+  const joinDeadline = Math.min(
+    Date.now() + Math.max(0, params.config.waitForInCallMs),
+    params.deadline ?? Number.POSITIVE_INFINITY,
+  );
   let browser: Health | undefined = {
     status: "browser-control",
     browserUrl: tab?.url,
@@ -237,7 +263,10 @@ export async function openMeetingWithBrowser<
       allowSessionAdoption = false;
       const actionTimeoutMs = Math.min(timeoutMs, 10_000);
       const evaluated = await runMeetingBrowserAct({
-        deadline: Date.now() + actionTimeoutMs,
+        deadline: Math.min(
+          Date.now() + actionTimeoutMs,
+          params.deadline ?? Number.POSITIVE_INFINITY,
+        ),
         targetId,
         operation: async (remainingMs) =>
           await params.callBrowser({
@@ -260,6 +289,7 @@ export async function openMeetingWithBrowser<
             timeoutMs: remainingMs,
           }),
       });
+      remainingMeetingBrowserDeadlineMs(params.deadline);
       browser = mergeBrowserNotes(
         params.adapter.browser.parseStatus(evaluated) ?? browser,
         permissionNotes,
@@ -285,7 +315,8 @@ export async function openMeetingWithBrowser<
         return { launched: true, browser, tab: tabIdentity };
       }
     } catch (error) {
-      if (isMeetingBrowserTransientNavigationError(error) && Date.now() < deadline) {
+      remainingMeetingBrowserDeadlineMs(params.deadline);
+      if (isMeetingBrowserTransientNavigationError(error) && Date.now() < joinDeadline) {
         browser = mergeBrowserNotes(browser, [
           `${params.adapter.browserLabel} navigated while joining; retrying browser inspection.`,
         ]);
@@ -305,13 +336,14 @@ export async function openMeetingWithBrowser<
         break;
       }
     }
-    const remainingWaitMs = deadline - Date.now();
+    const remainingWaitMs = joinDeadline - Date.now();
     if (remainingWaitMs > 0) {
       await new Promise((resolve) => {
         setTimeout(resolve, Math.min(750, remainingWaitMs));
       });
     }
-  } while (Date.now() < deadline);
+  } while (Date.now() < joinDeadline);
+  remainingMeetingBrowserDeadlineMs(params.deadline);
   return { launched: true, browser, tab: tabIdentity };
 }
 

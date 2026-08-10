@@ -2,12 +2,10 @@ import { addTimerTimeoutGraceMs } from "@openclaw/normalization-core/number-coer
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginRuntime, RuntimeLogger } from "../plugins/runtime/types.js";
 import { resolveTranscriptsConfig } from "../transcripts/config.js";
-import type { createMeetingRealtimeEngineBindings } from "./agent-consult.js";
 import {
   ensureMeetingAudioBackend,
   resolveMeetingAudioRuntimeForFormat,
   type MeetingAudioBackend,
-  type MeetingAudioBackendSelection,
   type MeetingAudioRuntime,
 } from "./audio-backend.js";
 import { openMeetingWithBrowser, recoverMeetingBrowserTab } from "./browser-controller.js";
@@ -23,76 +21,21 @@ import {
 } from "./browser-session-control.js";
 import { parseMeetingChromeNodeResult } from "./chrome-node-result.js";
 import type {
-  MeetingBrowserJoinSession,
-  MeetingBrowserRequestCaller,
-  MeetingPlatformAdapter,
-  MeetingPlatformRuntimeMetadata,
-} from "./platform-adapter-contract.js";
-import type { startMeetingAgentRealtimeEngine } from "./realtime-agent-engine.js";
-import type {
-  startMeetingRealtimeEngine,
-  MeetingRealtimeAudioEngineHandle,
-  MeetingRealtimeEngineConfig,
-} from "./realtime-engine.js";
-import type { createLocalMeetingRealtimeAudioTransport } from "./realtime-local-audio-transport.js";
-import type { createNodeMeetingRealtimeAudioTransport } from "./realtime-node-audio-transport.js";
+  MeetingChromeTransportConfig,
+  MeetingChromeTransportOptions,
+} from "./chrome-transport-types.js";
+import type { MeetingBrowserRequestCaller } from "./platform-adapter-contract.js";
+import type { MeetingRealtimeAudioEngineHandle } from "./realtime-engine.js";
 import type {
   MeetingBrowserHealth,
   MeetingBrowserTab,
   MeetingTranscriptSnapshot,
 } from "./session-types.js";
 
-export type MeetingChromeTransportConfig = MeetingRealtimeEngineConfig & {
-  chrome: MeetingRealtimeEngineConfig["chrome"] & {
-    audioBackend: MeetingAudioBackendSelection;
-    audioBufferBytes: number;
-    audioInputCommand: string[];
-    audioInputCommandOverride?: string[];
-    audioOutputCommand: string[];
-    audioOutputCommandOverride?: string[];
-    autoJoin: boolean;
-    bargeInCooldownMs: number;
-    bargeInInputCommand?: string[];
-    bargeInPeakThreshold: number;
-    bargeInRmsThreshold: number;
-    browserProfile?: string;
-    guestName: string;
-    joinTimeoutMs: number;
-    launch: boolean;
-    reuseExistingTab: boolean;
-    waitForInCallMs: number;
-  };
-  chromeNode: { node?: string };
-  realtime: MeetingRealtimeEngineConfig["realtime"] &
-    Parameters<typeof createMeetingRealtimeEngineBindings>[0]["config"]["realtime"];
-};
-
-type MeetingBrowserNodeAdapter = Pick<
-  MeetingPlatformAdapter<unknown, string, MeetingBrowserHealth, MeetingTranscriptSnapshot>,
-  "displayName" | "nodeCommandName" | "nodeConfigPath"
->;
-
-export type MeetingChromeTransportOptions<
-  Mode extends string,
-  Health extends MeetingBrowserHealth,
-  Transcript extends MeetingTranscriptSnapshot,
-> = {
-  browserNodeAdapter: MeetingBrowserNodeAdapter;
-  isRealtimeRouteReady(mode: Mode, health: Health | undefined): boolean;
-  isTalkBackMode(mode: Mode): boolean;
-  meetingLabel: string;
-  nodeCommandName: string;
-  platform: MeetingPlatformAdapter<MeetingBrowserJoinSession<Mode>, Mode, Health, Transcript> &
-    MeetingPlatformRuntimeMetadata;
-  preserveTrackedBrowserOnEngineFailure: boolean;
-  runtime: {
-    createBindings: typeof createMeetingRealtimeEngineBindings;
-    createLocalAudioTransport: typeof createLocalMeetingRealtimeAudioTransport;
-    createNodeAudioTransport: typeof createNodeMeetingRealtimeAudioTransport;
-    startAgentRealtimeEngine: typeof startMeetingAgentRealtimeEngine;
-    startRealtimeEngine: typeof startMeetingRealtimeEngine;
-  };
-};
+export type {
+  MeetingChromeTransportConfig,
+  MeetingChromeTransportOptions,
+} from "./chrome-transport-types.js";
 
 export function createMeetingChromeTransportForProbe<
   Config extends MeetingChromeTransportConfig,
@@ -129,6 +72,7 @@ export function createMeetingChromeTransportForProbe<
         adapter: options.platform,
         callBrowser: params.callBrowser,
         config: params.config.chrome,
+        deadline: params.deadline,
         session: {
           captureCaptions,
           meetingSessionId: params.meetingSessionId,

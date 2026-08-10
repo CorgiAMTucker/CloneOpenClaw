@@ -234,6 +234,7 @@ export async function launchChromeMeet(params: {
     adapter: GOOGLE_MEET_PLATFORM_ADAPTER,
     callBrowser: await resolveLocalMeetingBrowserRequest(params.runtime),
     config: params.config.chrome,
+    deadline: params.deadline,
     session: {
       captureCaptions: shouldCaptureGoogleMeetCaptions(params.mode, params.fullConfig),
       meetingSessionId: params.meetingSessionId,
