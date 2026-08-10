@@ -41899,7 +41899,7 @@
     },
     {
       "kind": "ui-localized-call",
-      "line": 99,
+      "line": 100,
       "path": "apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatViewModel+SessionActions.swift",
       "source": "Remove attachments or wait for delivery to resolve before starting a new chat.",
       "surface": "apple",
@@ -41907,7 +41907,7 @@
     },
     {
       "kind": "ui-localized-call",
-      "line": 244,
+      "line": 250,
       "path": "apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatViewModel+SessionActions.swift",
       "source": "Gateway changed before the thread operation started.",
       "surface": "apple",
