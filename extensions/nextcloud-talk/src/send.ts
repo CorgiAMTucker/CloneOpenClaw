@@ -28,18 +28,8 @@ import type { CoreConfig, NextcloudTalkSendResult } from "./types.js";
 // shared readProviderJsonResponse helper.)
 const NEXTCLOUD_TALK_ERROR_SNIPPET_MAX_BYTES = 8 * 1024;
 const NEXTCLOUD_TALK_ERROR_SNIPPET_MAX_CHARS = 200;
+const NEXTCLOUD_TALK_ERROR_SNIPPET_IDLE_TIMEOUT_MS = 10_000;
 const NEXTCLOUD_TALK_SEND_TIMEOUT_MS = 30_000;
-
-// Internal test hook: allows fast regression tests for the error-body idle
-// timeout without waiting the full 10 seconds in CI. Evaluated at call time so
-// tests can set it after module load.
-function getErrorSnippetIdleTimeoutMs(): number {
-  const override = process.env.OPENCLAW_TEST_NEXTCLOUD_TALK_ERROR_IDLE_TIMEOUT_MS;
-  if (override) {
-    return Number(override);
-  }
-  return 10_000;
-}
 
 const NEXTCLOUD_TALK_FORMAT_PROFILE = FormatCapabilityProfile.define({
   mechanism: "markdown",
@@ -78,7 +68,7 @@ async function readNextcloudTalkErrorSnippet(
     // so a server that sends a 4xx header and then holds the body open cannot
     // delay send/reaction failures until the outer request timeout.
     const prefix = await readResponseTextPrefix(response, NEXTCLOUD_TALK_ERROR_SNIPPET_MAX_BYTES, {
-      chunkTimeoutMs: getErrorSnippetIdleTimeoutMs(),
+      chunkTimeoutMs: NEXTCLOUD_TALK_ERROR_SNIPPET_IDLE_TIMEOUT_MS,
       onIdleTimeout: ({ chunkTimeoutMs }) =>
         new Error(`Nextcloud Talk error body read stalled for ${chunkTimeoutMs}ms`),
     });

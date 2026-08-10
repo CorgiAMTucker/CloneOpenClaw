@@ -1,9 +1,24 @@
+import { readResponseTextPrefix } from "openclaw/plugin-sdk/response-limit-runtime";
 import { withServer } from "openclaw/plugin-sdk/test-env";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { sendMessageNextcloudTalk, sendReactionNextcloudTalk } from "./send.js";
 import type { CoreConfig } from "./types.js";
 
+vi.mock("openclaw/plugin-sdk/response-limit-runtime", async () => {
+  const actual = await vi.importActual<typeof import("openclaw/plugin-sdk/response-limit-runtime")>(
+    "openclaw/plugin-sdk/response-limit-runtime",
+  );
+  return {
+    ...actual,
+    readResponseTextPrefix: vi.fn(actual.readResponseTextPrefix),
+  };
+});
+
 const REQUEST_TIMEOUT_MS = 50;
+
+afterEach(() => {
+  vi.mocked(readResponseTextPrefix).mockRestore();
+});
 
 function createTalkConfig(baseUrl: string): CoreConfig {
   return {
@@ -215,23 +230,11 @@ describe("nextcloud-talk send fetch timeouts", () => {
     });
   });
 
-  describe("with a short error-body idle timeout", () => {
-    const IDLE_TIMEOUT_ENV = "OPENCLAW_TEST_NEXTCLOUD_TALK_ERROR_IDLE_TIMEOUT_MS";
-    const previousIdleTimeout = process.env[IDLE_TIMEOUT_ENV];
-
-    beforeAll(() => {
-      process.env[IDLE_TIMEOUT_ENV] = "50";
-    });
-
-    afterAll(() => {
-      if (previousIdleTimeout === undefined) {
-        delete process.env[IDLE_TIMEOUT_ENV];
-      } else {
-        process.env[IDLE_TIMEOUT_ENV] = previousIdleTimeout;
-      }
-    });
-
+  describe("with a stalled error body", () => {
     it("bounds message sends where a 4xx response header is followed by a stalled body", async () => {
+      vi.mocked(readResponseTextPrefix).mockRejectedValueOnce(
+        new Error("Nextcloud Talk error body read stalled for 10000ms"),
+      );
       await expectHeadersThenStallTimesOut({
         path: "/ocs/v2.php/apps/spreed/api/v1/bot/abc123/message",
         run: async (baseUrl) =>
@@ -244,6 +247,9 @@ describe("nextcloud-talk send fetch timeouts", () => {
     });
 
     it("bounds reaction sends where a 4xx response header is followed by a stalled body", async () => {
+      vi.mocked(readResponseTextPrefix).mockRejectedValueOnce(
+        new Error("Nextcloud Talk error body read stalled for 10000ms"),
+      );
       await expectHeadersThenStallTimesOut({
         path: "/ocs/v2.php/apps/spreed/api/v1/bot/abc123/reaction/m-1",
         run: async (baseUrl) =>
