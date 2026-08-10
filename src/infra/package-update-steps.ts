@@ -43,16 +43,26 @@ const PACKAGE_MANAGER_SWAP_SOURCE_HARDLINKS = "allow" as const;
  *
  * Module-private: producers call it when building UpdateRunResult; exporting
  * it trips the unused-exports deadcode gate.
+ *
+ * Live-mutation boundaries:
+ * - staged npm installs: only a successful `global install swap` (staged
+ *   `global update` writes a temp prefix; a failed swap restores the old tree)
+ * - in-place installs: a successful `global update` / omit-optional already
+ *   mutated the live tree before lifecycle scripts/doctor
  */
 function didCompletePackageReplacement(
   steps: ReadonlyArray<{ name: string; exitCode: number | null }>,
+  stagedInstall: boolean,
 ): boolean {
   if (steps.some((step) => step.name === "global install swap" && step.exitCode === 0)) {
     return true;
   }
-  // Record replacement at the mutation boundary. In-place `global update` already
-  // writes the new tree before lifecycle scripts/doctor; a later postinstall
-  // failure must still allow failed-update recovery to start the on-disk unit.
+  // Staged path: a successful stage install or a failed swap must not count.
+  if (stagedInstall || steps.some((step) => step.name === "global install swap")) {
+    return false;
+  }
+  // In-place mutation boundary. A later postinstall/doctor failure still means
+  // a replacement is on disk and recovery may start the installed unit.
   return steps.some(
     (step) =>
       (step.name === "global update" || step.name === "global update (omit optional)") &&
@@ -933,7 +943,7 @@ export async function runGlobalPackageUpdateSteps(params: {
         verifiedPackageRoot: params.packageRoot ?? null,
         afterVersion: null,
         failedStep: preparedSpec.failedStep,
-        packageReplacementVerified: didCompletePackageReplacement(steps),
+        packageReplacementVerified: didCompletePackageReplacement(steps, Boolean(stagedInstall)),
       };
     }
 
@@ -985,7 +995,7 @@ export async function runGlobalPackageUpdateSteps(params: {
           verifiedPackageRoot: params.packageRoot ?? null,
           afterVersion: null,
           failedStep: preparedFallbackInstall.failedStep,
-          packageReplacementVerified: didCompletePackageReplacement(steps),
+          packageReplacementVerified: didCompletePackageReplacement(steps, Boolean(stagedInstall)),
         };
       }
 
@@ -1062,7 +1072,7 @@ export async function runGlobalPackageUpdateSteps(params: {
         verifiedPackageRoot: params.packageRoot ?? null,
         afterVersion: null,
         failedStep: replacementStep,
-        packageReplacementVerified: didCompletePackageReplacement(steps),
+        packageReplacementVerified: didCompletePackageReplacement(steps, Boolean(stagedInstall)),
       };
     }
     const livePackageRoot =
@@ -1116,7 +1126,10 @@ export async function runGlobalPackageUpdateSteps(params: {
               verifiedPackageRoot,
               afterVersion: null,
               failedStep: markerStep,
-              packageReplacementVerified: didCompletePackageReplacement(steps),
+              packageReplacementVerified: didCompletePackageReplacement(
+                steps,
+                Boolean(stagedInstall),
+              ),
             };
           }
         }
@@ -1142,7 +1155,10 @@ export async function runGlobalPackageUpdateSteps(params: {
               verifiedPackageRoot,
               afterVersion: null,
               failedStep: lifecycleStep,
-              packageReplacementVerified: didCompletePackageReplacement(steps),
+              packageReplacementVerified: didCompletePackageReplacement(
+                steps,
+                Boolean(stagedInstall),
+              ),
             };
           }
         }
@@ -1164,7 +1180,10 @@ export async function runGlobalPackageUpdateSteps(params: {
             verifiedPackageRoot,
             afterVersion: null,
             failedStep: finalizeStep,
-            packageReplacementVerified: didCompletePackageReplacement(steps),
+            packageReplacementVerified: didCompletePackageReplacement(
+              steps,
+              Boolean(stagedInstall),
+            ),
           };
         }
       }
@@ -1236,7 +1255,7 @@ export async function runGlobalPackageUpdateSteps(params: {
       verifiedPackageRoot,
       afterVersion,
       failedStep,
-      packageReplacementVerified: didCompletePackageReplacement(steps),
+      packageReplacementVerified: didCompletePackageReplacement(steps, Boolean(stagedInstall)),
     };
   } finally {
     await cleanupStagedNpmInstall(stagedInstall ?? null);
