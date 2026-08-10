@@ -63,12 +63,8 @@ export type MeetingChromeTransportConfig = MeetingRealtimeEngineConfig & {
     waitForInCallMs: number;
   };
   chromeNode: { node?: string };
-  realtime: MeetingRealtimeEngineConfig["realtime"] & {
-    agentId?: string;
-    toolPolicy: Parameters<
-      typeof createMeetingRealtimeEngineBindings
-    >[0]["config"]["realtime"]["toolPolicy"];
-  };
+  realtime: MeetingRealtimeEngineConfig["realtime"] &
+    Parameters<typeof createMeetingRealtimeEngineBindings>[0]["config"]["realtime"];
 };
 
 type MeetingBrowserNodeAdapter = Pick<

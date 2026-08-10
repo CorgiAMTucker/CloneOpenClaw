@@ -26,6 +26,7 @@ import { resolveTranscriptsConfig } from "openclaw/plugin-sdk/transcripts";
 import type { GoogleMeetConfig, GoogleMeetMode } from "../config.js";
 import {
   callBrowserProxyOnNode,
+  parseNodeStartResult,
   resolveChromeNode,
   type BrowserTab,
 } from "./chrome-browser-proxy.js";
@@ -262,29 +263,6 @@ export async function launchChromeMeet(params: {
   );
   const audioBridge = shouldStartRealtimeBridge ? await startRealtimeAudioBridge() : undefined;
   return { ...result, audioBackend: audio?.backend, audioBridge };
-}
-
-function parseNodeStartResult(raw: unknown): {
-  launched?: boolean;
-  bridgeId?: string;
-  audioBackend?: MeetingAudioBackend;
-  audioBridge?: { type?: string; outputGeneration?: boolean };
-  browser?: GoogleMeetChromeHealth;
-} {
-  const value =
-    raw && typeof raw === "object" && "payload" in raw
-      ? (raw as { payload?: unknown }).payload
-      : raw;
-  if (!value || typeof value !== "object") {
-    throw new Error("Google Meet node returned an invalid start result.");
-  }
-  return value as {
-    launched?: boolean;
-    bridgeId?: string;
-    audioBackend?: MeetingAudioBackend;
-    audioBridge?: { type?: string; outputGeneration?: boolean };
-    browser?: GoogleMeetChromeHealth;
-  };
 }
 
 export async function leaveChromeMeet(params: {
