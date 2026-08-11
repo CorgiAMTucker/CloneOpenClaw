@@ -110,7 +110,7 @@ describe("describeBrowserScreenshot", () => {
     });
   });
 
-  it("falls back to the session agent dir when no agentDir is provided", async () => {
+  it("derives the session agent id when neither agentDir nor agentId is provided", async () => {
     const describeEntry = vi.fn().mockResolvedValue({ text: "A dashboard." });
 
     await withTempImage(async (filePath) => {
@@ -128,10 +128,11 @@ describe("describeBrowserScreenshot", () => {
     });
 
     const request = expectDefined(describeEntry.mock.calls[0]?.[0], "browser vision request");
-    expect(request.agentDir).toEqual(expect.stringContaining(path.join("agents", "main", "agent")));
+    expect(request.agentId).toBe("main");
+    expect(request.agentDir).toBeUndefined();
   });
 
-  it("prefers the effective agent id over the session key when resolving the agent dir", async () => {
+  it("prefers the effective agent id over the session key", async () => {
     const describeEntry = vi.fn().mockResolvedValue({ text: "A dashboard." });
 
     await withTempImage(async (filePath) => {
@@ -150,9 +151,8 @@ describe("describeBrowserScreenshot", () => {
     });
 
     const request = expectDefined(describeEntry.mock.calls[0]?.[0], "browser vision request");
-    expect(request.agentDir).toEqual(
-      expect.stringContaining(path.join("agents", "worker", "agent")),
-    );
+    expect(request.agentId).toBe("worker");
+    expect(request.agentDir).toBeUndefined();
   });
 
   it("resizes screenshots before image understanding when image sanitization is configured", async () => {

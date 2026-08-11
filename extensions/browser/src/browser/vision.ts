@@ -85,28 +85,31 @@ async function resolveImageUnderstandingFilePath(
 }
 
 /**
- * Resolves the agent dir used for image understanding auth/model resolution.
- * Callers that do not thread an explicit agentDir (e.g. the gateway-proxied
- * browser tool) previously passed undefined here, which made every screenshot
- * description fail with "Image understanding requires agentDir".
+ * Resolves the effective agent id for image understanding. Callers that do not
+ * thread an explicit agentDir or agentId (e.g. the gateway-proxied browser
+ * tool) previously left both empty here, which made every screenshot
+ * description fail with "Image understanding requires agentDir". The media
+ * runtime owns the canonical agentId -> agentDir/auth resolution, so only the
+ * identity is derived here.
  *
  * The agent-runtime import stays dynamic so this module adds nothing to the
  * startup bundle (the startup JS size budget is exact).
  */
-async function resolveScreenshotAgentDir(
+async function resolveScreenshotAgentId(
   ctx: BrowserScreenshotDescriptionContext,
-): Promise<string> {
-  if (ctx.agentDir) {
-    return ctx.agentDir;
+): Promise<string | undefined> {
+  if (ctx.agentId) {
+    return ctx.agentId;
   }
-  const { resolveAgentDir, resolveSessionAgentIds } =
-    await import("openclaw/plugin-sdk/agent-runtime");
-  const { sessionAgentId } = resolveSessionAgentIds({
+  if (ctx.agentDir) {
+    // An explicit directory wins in the media runtime; no id needed.
+    return undefined;
+  }
+  const { resolveSessionAgentIds } = await import("openclaw/plugin-sdk/agent-runtime");
+  return resolveSessionAgentIds({
     sessionKey: ctx.mediaScope?.sessionKey,
     config: ctx.cfg,
-    ...(ctx.agentId ? { agentId: ctx.agentId } : {}),
-  });
-  return resolveAgentDir(ctx.cfg, sessionAgentId);
+  }).sessionAgentId;
 }
 
 /** Produces a text description for a browser screenshot, or null when no text was produced. */
@@ -115,11 +118,13 @@ export async function describeBrowserScreenshot(
   deps: BrowserScreenshotDescriptionDeps,
 ): Promise<BrowserScreenshotDescriptionResult | null> {
   const filePath = await resolveImageUnderstandingFilePath(ctx, deps);
+  const agentId = await resolveScreenshotAgentId(ctx);
   const described = await deps.describeImageFile({
     filePath,
     cfg: ctx.cfg,
     prompt: DEFAULT_BROWSER_SCREENSHOT_DESCRIPTION_PROMPT,
-    agentDir: await resolveScreenshotAgentDir(ctx),
+    ...(agentId ? { agentId } : {}),
+    agentDir: ctx.agentDir,
     workspaceDir: ctx.workspaceDir,
     activeModel: normalizeActiveModel(ctx.activeModel),
     scopeContext: ctx.mediaScope,
