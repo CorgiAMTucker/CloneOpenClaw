@@ -95,7 +95,7 @@ describe("MeetingSessionRuntime probe join deadline", () => {
     });
   });
 
-  it("rolls back a published session when durable startup crosses its deadline", async () => {
+  it("does not publish a session when durable startup crosses its deadline", async () => {
     let releaseCapture!: () => void;
     let markCaptureStarted!: () => void;
     const captureStarted = new Promise<void>((resolve) => {
@@ -142,6 +142,7 @@ describe("MeetingSessionRuntime probe join deadline", () => {
 
       await captureStarted;
       await timedOut;
+      expect(runtime.getSession("session-1")).toBeUndefined();
       releaseCapture();
       await browserReleased;
 

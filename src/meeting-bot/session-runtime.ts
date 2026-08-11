@@ -541,9 +541,9 @@ export class MeetingSessionRuntime<
       ) {
         throw new Error(this.options.messages.replacementBrowserLeaveFailed);
       }
-      this.#sessions.set(session.id, session);
       await this.#durableTranscripts.start(session);
       remainingMeetingBrowserDeadlineMs(deadline);
+      this.#sessions.set(session.id, session);
       const spoken =
         result.delegatedSpoken === true ||
         (this.options.isTalkBackMode(resolved.mode) && speechInstructions
@@ -557,7 +557,7 @@ export class MeetingSessionRuntime<
         spoken,
       };
     } catch (error) {
-      // Failed or expired joins lose provisional publication before normal participant cleanup.
+      // Failed or expired joins lose publication before normal participant cleanup.
       this.#sessions.delete(session.id);
       await this.#rollbackFailedJoinSession(session);
       await this.#settleRetainedBrowserTabsAfterFailure(retained);
