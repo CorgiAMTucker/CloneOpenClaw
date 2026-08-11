@@ -1,6 +1,7 @@
 // Control UI assistant media e2e tests verify scoped media-ticket access through gateway HTTP routes.
 import fs from "node:fs/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, test } from "vitest";
 import { installGatewayTestHooks, testState, withGatewayServer } from "./test-helpers.js";
 
@@ -105,6 +106,51 @@ describe("Control UI assistant media e2e", () => {
           `${route}?source=${encodeURIComponent(otherFilePath)}&mediaTicket=${encodeURIComponent(payload.mediaTicket ?? "")}`,
         );
         expect(wrongSource.status).toBe(401);
+      },
+      {
+        serverOptions: {
+          auth: { mode: "token", token: CONTROL_UI_E2E_TOKEN },
+          controlUiEnabled: true,
+        },
+      },
+    );
+  });
+
+  test("serves the same bytes whatever case the file URL scheme uses", async () => {
+    const stateDir = process.env.OPENCLAW_STATE_DIR;
+    if (!stateDir) {
+      throw new Error("OPENCLAW_STATE_DIR is required for gateway e2e media fixtures");
+    }
+    testState.gatewayAuth = { mode: "token", token: CONTROL_UI_E2E_TOKEN };
+
+    const mediaDir = path.join(stateDir, "media", "control-ui-assistant-media-scheme-case-e2e");
+    await fs.mkdir(mediaDir, { recursive: true });
+    const filePath = path.join(mediaDir, "scheme case.txt");
+    await fs.writeFile(filePath, "scheme-case control ui media\n", "utf8");
+    const lowercaseUrl = pathToFileURL(filePath).href;
+
+    await withGatewayServer(
+      async ({ port }) => {
+        const route = `http://127.0.0.1:${port}/__openclaw__/assistant-media`;
+        const headers = { Authorization: `Bearer ${CONTROL_UI_E2E_TOKEN}` };
+        const get = async (source: string) =>
+          await fetch(`${route}?source=${encodeURIComponent(source)}`, { headers });
+
+        const lowercase = await get(lowercaseUrl);
+        expect(lowercase.status).toBe(200);
+        const served = await lowercase.text();
+
+        for (const scheme of ["FILE:", "File:"]) {
+          const response = await get(lowercaseUrl.replace(/^file:/u, scheme));
+          expect(response.status).toBe(200);
+          expect(await response.text()).toBe(served);
+        }
+
+        // Matching the scheme case-insensitively must not widen what
+        // safeFileURLToPath refuses; remote hosts stay rejected in either case.
+        for (const remote of ["file://evil-host/etc/hostname", "FILE://evil-host/etc/hostname"]) {
+          expect((await get(remote)).status).toBe(404);
+        }
       },
       {
         serverOptions: {
