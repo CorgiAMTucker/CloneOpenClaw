@@ -45,14 +45,6 @@
     "sdk": true
   },
   {
-    "name": "buildApprovalPresentation",
-    "files": [
-      "src/infra/approval-presentation.ts",
-      "src/infra/exec-approval-reply.ts"
-    ],
-    "sdk": true
-  },
-  {
     "name": "buildBundleMcpToolsFromCatalog",
     "files": [
       "src/agents/agent-bundle-mcp-materialize.ts",
@@ -208,15 +200,15 @@
   {
     "name": "countActiveDescendantRuns",
     "files": [
-      "src/agents/subagent-registry-read.ts",
-      "src/agents/subagent-registry.ts"
+      "src/agents/subagents/registry/subagent-registry-read.ts",
+      "src/agents/subagents/registry/subagent-registry.ts"
     ]
   },
   {
     "name": "countPendingDescendantRuns",
     "files": [
-      "src/agents/subagent-registry-announce-read.ts",
-      "src/agents/subagent-registry.ts"
+      "src/agents/subagents/registry/subagent-registry-announce-read.ts",
+      "src/agents/subagents/registry/subagent-registry.ts"
     ]
   },
   {
@@ -267,13 +259,6 @@
     "files": [
       "src/agents/sessions/session-manager-id.ts",
       "src/agents/tools/transcripts-tool-runtime.ts"
-    ]
-  },
-  {
-    "name": "createSessionSlug",
-    "files": [
-      "src/agents/bash-process-registry.ts",
-      "src/agents/session-slug.ts"
     ]
   },
   {
@@ -539,8 +524,8 @@
   {
     "name": "getLatestSubagentRunByChildSessionKey",
     "files": [
-      "src/agents/subagent-registry-read.ts",
-      "src/agents/subagent-registry.ts"
+      "src/agents/subagents/registry/subagent-registry-read.ts",
+      "src/agents/subagents/registry/subagent-registry.ts"
     ]
   },
   {
@@ -687,8 +672,8 @@
   {
     "name": "listDescendantRunsForRequester",
     "files": [
-      "src/agents/subagent-registry-read.ts",
-      "src/agents/subagent-registry.ts"
+      "src/agents/subagents/registry/subagent-registry-read.ts",
+      "src/agents/subagents/registry/subagent-registry.ts"
     ]
   },
   {
@@ -717,8 +702,8 @@
   {
     "name": "listSubagentRunsForController",
     "files": [
-      "src/agents/subagent-registry-read.ts",
-      "src/agents/subagent-registry.ts"
+      "src/agents/subagents/registry/subagent-registry-read.ts",
+      "src/agents/subagents/registry/subagent-registry.ts"
     ]
   },
   {
@@ -821,7 +806,7 @@
     "files": [
       "src/agents/auth-profiles/constants.ts",
       "src/agents/embedded-agent-runner/logger.ts",
-      "src/agents/main-session-restart-recovery-shared.ts",
+      "src/agents/main-session-recovery/main-session-restart-recovery-shared.ts",
       "src/system-agent/setup-inference-core.ts",
       "src/tasks/task-registry-state.ts"
     ]
@@ -1096,7 +1081,7 @@
   {
     "name": "readSessionEntry",
     "files": [
-      "src/agents/subagent-announce.runtime.ts",
+      "src/agents/subagents/announce/subagent-announce.runtime.ts",
       "src/cron/isolated-agent.turn-test-helpers.ts"
     ]
   },
@@ -1199,15 +1184,15 @@
   {
     "name": "replaceSubagentRunAfterSteer",
     "files": [
-      "src/agents/subagent-registry-runtime.ts",
-      "src/agents/subagent-registry.ts"
+      "src/agents/subagents/registry/subagent-registry-runtime.ts",
+      "src/agents/subagents/registry/subagent-registry.ts"
     ]
   },
   {
     "name": "reportClawHubPluginInstallTelemetry",
     "files": [
       "src/cli/plugins-cli-test-helpers.ts",
-      "src/infra/clawhub.ts"
+      "src/infra/clawhub-packages.ts"
     ]
   },
   {
@@ -1317,14 +1302,6 @@
     "files": [
       "src/auto-reply/heartbeat.ts",
       "src/infra/heartbeat-runner-config.ts"
-    ],
-    "sdk": true
-  },
-  {
-    "name": "resolveHomeDir",
-    "files": [
-      "src/daemon/paths.ts",
-      "src/utils.ts"
     ],
     "sdk": true
   },
@@ -1546,14 +1523,6 @@
     "files": [
       "src/infra/crypto-digest.ts",
       "src/logging/redact-identifier.ts"
-    ],
-    "sdk": true
-  },
-  {
-    "name": "sleep",
-    "files": [
-      "src/tui/tui-pty-test-support.ts",
-      "src/utils/sleep.ts"
     ],
     "sdk": true
   },
