@@ -257,7 +257,9 @@ describe("MeetingSessionRuntime probe join deadline", () => {
       ).rejects.toThrow("Meeting browser recovery timed out.");
 
       retry = runtime.join(request);
-      await new Promise<void>((resolve) => setTimeout(resolve, 75));
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 75);
+      });
       expect(joinTransport).toHaveBeenCalledOnce();
 
       releaseInitialJoin();
@@ -267,6 +269,73 @@ describe("MeetingSessionRuntime probe join deadline", () => {
     } finally {
       releaseInitialJoin();
       await Promise.allSettled([initial, probe, retry]);
+    }
+  });
+
+  it("expires a probe waiting for an occupied browser refresh lock", async () => {
+    let markLifecycleRefreshStarted!: () => void;
+    const lifecycleRefreshStarted = new Promise<void>((resolve) => {
+      markLifecycleRefreshStarted = resolve;
+    });
+    let releaseLifecycleRefresh!: () => void;
+    const lifecycleRefreshAllowed = new Promise<void>((resolve) => {
+      releaseLifecycleRefresh = resolve;
+    });
+    const refreshBrowserHealth = vi.fn(async () => {
+      if (refreshBrowserHealth.mock.calls.length === 1) {
+        markLifecycleRefreshStarted();
+        await lifecycleRefreshAllowed;
+      }
+      return { browserHealthChecked: true, manualActionIsAuthoritative: true } as const;
+    });
+    const { runtime } = createTestRuntime({
+      transcribe: true,
+      refreshBrowserHealth,
+      releaseBrowserTab: async () => true,
+      joinTransport: async ({ session }) => {
+        session.browser = {
+          launched: false,
+          tab: { targetId: "occupied-refresh-tab", openedByPlugin: false },
+        };
+        return {};
+      },
+    });
+    const { session } = await runtime.join({
+      url: "https://meeting.example/occupied-refresh-lock",
+      agentId: "main",
+    });
+    const lifecycleRefresh = runtime.refreshBrowserHealth(session, { force: true });
+    await lifecycleRefreshStarted;
+    const probe = getMeetingSessionRuntimeProbeAccess<TestSession, TestRequest>(
+      runtime,
+    ).refreshCaptionHealthForProbe(session, Date.now() + 50);
+    let queuedRefresh: Promise<void> | undefined;
+
+    try {
+      await expect(
+        Promise.race([
+          probe,
+          new Promise<never>((_resolve, reject) => {
+            setTimeout(
+              () => reject(new Error("probe remained behind the occupied refresh lock")),
+              250,
+            );
+          }),
+        ]),
+      ).rejects.toThrow("Meeting browser recovery timed out.");
+
+      queuedRefresh = runtime.refreshBrowserHealth(session, { force: true });
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 75);
+      });
+      expect(refreshBrowserHealth).toHaveBeenCalledOnce();
+
+      releaseLifecycleRefresh();
+      await Promise.all([lifecycleRefresh, queuedRefresh]);
+      expect(refreshBrowserHealth).toHaveBeenCalledTimes(2);
+    } finally {
+      releaseLifecycleRefresh();
+      await Promise.allSettled([lifecycleRefresh, probe, queuedRefresh]);
     }
   });
 
