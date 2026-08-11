@@ -81,6 +81,45 @@ test("sessions.patch accepts and discards the retired beta icon field", async ()
   expect(loadSessionEntry({ sessionKey: "agent:main:main", storePath })).not.toHaveProperty("icon");
 });
 
+test("sessions.patch execNode null clears orphan execHost node binding", async () => {
+  const { storePath } = await createSessionStoreDir();
+  await writeSessionStore({
+    entries: {
+      main: {
+        sessionId: "sess-exec-unbind",
+        updatedAt: Date.now(),
+        execHost: "node",
+        execNode: "worker-1",
+        execCwd: "/workspace/on-worker-1",
+      },
+    },
+  });
+
+  const unbound = await directSessionHandlerReq<{
+    entry: {
+      execHost?: string;
+      execNode?: string;
+      execCwd?: string;
+    };
+  }>("sessions.patch", {
+    key: "agent:main:main",
+    execNode: null,
+  });
+
+  expect(unbound.ok).toBe(true);
+  expect(unbound.payload?.entry.execNode).toBeUndefined();
+  expect(unbound.payload?.entry.execCwd).toBeUndefined();
+  expect(unbound.payload?.entry.execHost).toBeUndefined();
+
+  const persisted = expectDefined(
+    loadSessionEntry({ sessionKey: "agent:main:main", storePath }),
+    "persisted session after execNode null patch",
+  );
+  expect(persisted.execNode).toBeUndefined();
+  expect(persisted.execCwd).toBeUndefined();
+  expect(persisted.execHost).toBeUndefined();
+});
+
 test("lists and patches session store via sessions.* RPC", async () => {
   const { storePath } = await createSessionStoreDir();
   const now = Date.now();
