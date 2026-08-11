@@ -5809,6 +5809,40 @@ describe("google-meet plugin", () => {
     }
   });
 
+  it("rediscovers a manual tab after an external command bridge loses its tab", async () => {
+    const { launch: launchChromeMeet } = mockChromeMeetLifecycle({
+      launches: [
+        { launched: false, audioBridge: { type: "external-command" } },
+        {
+          launched: false,
+          tab: { targetId: "replacement-manual-meet-tab", openedByPlugin: false },
+        },
+      ],
+    });
+    try {
+      const runtime = createChromeLifecycleRuntime({ chrome: { launch: false } });
+      const first = await runtime.join({
+        url: MEET_URL,
+        agentId: "main",
+      });
+
+      const second = await runtime.join({
+        url: MEET_URL,
+        agentId: "main",
+      });
+
+      expect(first.session.state).toBe("ended");
+      expect(second.session.id).not.toBe(first.session.id);
+      expect(second.session.chrome?.browserTab).toEqual({
+        targetId: "replacement-manual-meet-tab",
+        openedByPlugin: false,
+      });
+      expect(launchChromeMeet).toHaveBeenCalledTimes(2);
+    } finally {
+      launchChromeMeet.mockRestore();
+    }
+  });
+
   it("rediscovers a manual tab after an externally managed audio bridge closes", async () => {
     const stop = vi.fn(async () => {});
     const bridge = meetAudioBridge(stop);

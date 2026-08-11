@@ -23,6 +23,8 @@ export type MeetingBrowserSessionView<
   tab?: TTab;
   health?: THealth;
   hasAudioBridge: boolean;
+  /** A bridge with runtime health that can prove a targetless session is still live. */
+  hasTargetlessReuseAudioBridge?: boolean;
 };
 
 export type MeetingSessionRuntimeJoinContext<

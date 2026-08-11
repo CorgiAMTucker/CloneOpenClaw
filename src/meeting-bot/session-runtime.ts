@@ -161,7 +161,7 @@ export class MeetingSessionRuntime<
     const browser = browserTransport ? this.options.getBrowser(session) : undefined;
     const hasTargetlessManualBrowserReuseCapability =
       this.options.allowsAudioBridgeWithoutBrowserTargetForReuse === true &&
-      browser?.hasAudioBridge === true;
+      (browser?.hasTargetlessReuseAudioBridge ?? browser?.hasAudioBridge) === true;
     const missingRequiredManualBrowserTarget =
       this.options.requiresManualBrowserTargetForReuse === true &&
       browser?.launched === false &&
