@@ -2166,6 +2166,63 @@ describe("tryDispatchAcpReplyCore", () => {
     ]);
   });
 
+  it("drops only described current images while preserving other images and extracted pages", async () => {
+    setReadyAcpResolution();
+    const describedPath = "/tmp/openclaw-described-current.png";
+    const undescribedPath = "/tmp/openclaw-undescribed-current.jpg";
+    const pdfPath = "/tmp/openclaw-scanned-document.pdf";
+    const pdfPage = {
+      type: "image" as const,
+      mimeType: "image/png",
+      data: Buffer.from("pdf-page").toString("base64"),
+      attachmentIndex: 2,
+    };
+    acpAttachmentBuffers.set(describedPath, ACP_PNG_IMAGE_BYTES);
+    acpAttachmentBuffers.set(undescribedPath, ACP_JPEG_IMAGE_BYTES);
+    acpAttachmentBuffers.set(pdfPath, ACP_PDF_BYTES);
+    mediaUnderstandingMocks.applyMediaUnderstanding.mockImplementationOnce(async (params) => {
+      const ctx = (params as { ctx: { MediaUnderstanding?: unknown[] } }).ctx;
+      const description = {
+        kind: "image.description" as const,
+        attachmentIndex: 0,
+        text: "A described image.",
+        provider: "imageModel",
+      };
+      ctx.MediaUnderstanding = [description];
+      return {
+        outputs: [description],
+        decisions: [],
+        extractedFileImages: [pdfPage],
+        appliedImage: true,
+        appliedAudio: false,
+        appliedVideo: false,
+        appliedFile: true,
+      };
+    });
+
+    await runDispatch({
+      bodyForAgent: "compare the images and scanned document",
+      ctxOverrides: {
+        media: [
+          { path: describedPath, contentType: "image/png", kind: "image" },
+          { path: undescribedPath, contentType: "image/jpeg", kind: "image" },
+          { path: pdfPath, contentType: "application/pdf", kind: "document" },
+        ],
+      },
+    });
+
+    expect(runTurnCall().attachments).toEqual([
+      {
+        mediaType: "image/jpeg",
+        data: ACP_JPEG_IMAGE_BYTES.toString("base64"),
+      },
+      {
+        mediaType: "image/png",
+        data: pdfPage.data,
+      },
+    ]);
+  });
+
   it("preserves chat.send inline image attachments over recent history images", async () => {
     setReadyAcpResolution();
     const image = {
