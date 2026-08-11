@@ -43,7 +43,6 @@ import {
   isTimeoutErrorMessage,
   normalizeTextForComparison,
 } from "../../embedded-agent-helpers.js";
-import { SYNTHESIZED_TIMEOUT_ERROR_TEXT } from "../../embedded-agent-helpers/error-text.js";
 import type {
   MessagingToolSend,
   MessagingToolSourceReplyPayload,
@@ -219,27 +218,21 @@ export function buildEmbeddedRunPayloads(params: {
   const rawErrorMessage = lastAssistantNeedsErrorSurface
     ? normalizeOptionalString(assistantForPayload?.errorMessage)
     : undefined;
+  const assistantErrorTextOptions = {
+    cfg: params.config,
+    sessionKey: params.sessionKey,
+    provider: params.provider,
+    providerOwner: params.providerOwner,
+    model: params.model,
+    authMode: params.authMode,
+  };
   const errorText =
     assistantForPayload && lastAssistantNeedsErrorSurface
       ? suppressFailureArtifacts
         ? undefined
         : lastAssistantErrored || rawErrorMessage
-          ? formatUserFacingAssistantErrorText(assistantForPayload, {
-              cfg: params.config,
-              sessionKey: params.sessionKey,
-              provider: params.provider,
-              providerOwner: params.providerOwner,
-              model: params.model,
-              authMode: params.authMode,
-            })
-          : formatAssistantErrorText(assistantForPayload, {
-              cfg: params.config,
-              sessionKey: params.sessionKey,
-              provider: params.provider,
-              providerOwner: params.providerOwner,
-              model: params.model,
-              authMode: params.authMode,
-            })
+          ? formatUserFacingAssistantErrorText(assistantForPayload, assistantErrorTextOptions)
+          : formatAssistantErrorText(assistantForPayload, assistantErrorTextOptions)
       : undefined;
   const rawErrorFingerprint = rawErrorMessage
     ? getApiErrorPayloadFingerprint(rawErrorMessage)
@@ -257,9 +250,12 @@ export function buildEmbeddedRunPayloads(params: {
   const normalizedGenericBillingErrorText = normalizeTextForComparison(BILLING_ERROR_USER_MESSAGE);
   const genericErrorText = "The AI service returned an error. Please try again.";
   const assistantErrorReplyItem = errorText ? { text: errorText, isError: true } : undefined;
+  const formattedTimeoutErrorText =
+    assistantForPayload && rawErrorMessage && isTimeoutErrorMessage(rawErrorMessage)
+      ? formatAssistantErrorText(assistantForPayload, assistantErrorTextOptions)
+      : undefined;
   const synthesizedTimeoutError =
-    errorText === SYNTHESIZED_TIMEOUT_ERROR_TEXT &&
-    Boolean(rawErrorMessage && isTimeoutErrorMessage(rawErrorMessage));
+    formattedTimeoutErrorText !== undefined && errorText === formattedTimeoutErrorText;
   if (assistantErrorReplyItem) {
     replyItems.push(assistantErrorReplyItem);
   }

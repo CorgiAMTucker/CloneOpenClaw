@@ -35,7 +35,6 @@ import { classifyProviderRuntimeFailureKind } from "./provider-runtime-failure.j
 const log = createSubsystemLogger("errors");
 const sandboxToolPolicyAuditMessages = new WeakSet<AssistantMessage>();
 export const GENERIC_ASSISTANT_ERROR_TEXT = "LLM request failed.";
-export const SYNTHESIZED_TIMEOUT_ERROR_TEXT = "LLM request timed out.";
 const PROVIDER_SCHEMA_REJECTION_USER_TEXT =
   "LLM request failed: provider rejected the request schema or tool payload.";
 const MODEL_NOT_FOUND_USER_TEXT =
@@ -242,7 +241,7 @@ export function formatAssistantErrorText(
   }
 
   if (isTimeoutErrorMessage(raw)) {
-    return SYNTHESIZED_TIMEOUT_ERROR_TEXT;
+    return "LLM request timed out.";
   }
 
   if (isBillingErrorMessage(raw)) {
