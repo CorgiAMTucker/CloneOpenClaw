@@ -846,6 +846,171 @@ describe("SystemAgentChatEngine", () => {
     expect(wizardRuns).toEqual(["telegram", "token:123:abc", "mode:open"]);
   });
 
+  it("leaves channel-owned selections user-driven when an option matches the target", async () => {
+    useTempStateDir();
+    let selected: unknown;
+    const engine = new SystemAgentChatEngine({
+      runAgentTurn: async () => null,
+      planWithAssistant: async () => null,
+      deps: { loadOverview: fakeOverviewLoader() },
+      runChannelSetupWizard: async (_channel, prompter) => {
+        selected = await prompter.select({
+          message: "Choose Feishu or Lark",
+          options: [
+            { value: "feishu", label: "Feishu" },
+            { value: "lark", label: "Lark" },
+          ],
+        });
+      },
+    });
+
+    const prompt = await engine.handle("connect feishu");
+
+    expect(prompt.text).toContain("Choose Feishu or Lark");
+    expect(selected).toBeUndefined();
+    await engine.handle("Lark");
+    expect(selected).toBe("lark");
+  });
+
+  it("keeps an unknown channel request pending on the shared picker", async () => {
+    useTempStateDir();
+    const baseConfig = {} as OpenClawConfig;
+    mocks.readSetupConfigFileSnapshot.mockResolvedValue(configSnapshot(baseConfig) as never);
+    mocks.setupChannels.mockImplementation(
+      async (
+        config: OpenClawConfig,
+        _runtime: unknown,
+        prompter: WizardPrompter,
+        options: { onSelection?: (selection: string[]) => void },
+      ) => {
+        await prompter.select({
+          message: "Select a channel",
+          options: [
+            { value: "telegram", label: "Telegram" },
+            { value: "discord", label: "Discord" },
+            { value: "__done__", label: "Done" },
+          ],
+        });
+        options.onSelection?.([]);
+        return config;
+      },
+    );
+    const engine = new SystemAgentChatEngine({
+      runAgentTurn: async () => null,
+      planWithAssistant: async () => null,
+      deps: { loadOverview: fakeOverviewLoader() },
+    });
+
+    const reply = await engine.handle("connect unknown-chat");
+
+    expect(reply.text).toContain("Select a channel");
+    expect(reply.text).not.toContain("is configured");
+    expect(reply.question).toEqual({
+      id: expect.any(String),
+      header: "Choose one",
+      question: "Select a channel",
+      options: [{ label: "Telegram" }, { label: "Discord" }, { label: "Done" }],
+    });
+    expect(mocks.writeWizardConfigFile).not.toHaveBeenCalled();
+
+    const dismissed = await engine.handle("Done");
+
+    expect(dismissed.text).toContain("Nothing was changed");
+    expect(dismissed.text).not.toContain("is configured");
+    expect(mocks.writeWizardConfigFile).not.toHaveBeenCalled();
+  });
+
+  it("reports and audits the canonical channel selected by the fallback picker", async () => {
+    useTempStateDir();
+    const baseConfig = {} as OpenClawConfig;
+    const nextConfig = { channels: { telegram: { botToken: "configured" } } } as OpenClawConfig;
+    const appendAuditEntry = vi.fn(async () => "state/openclaw.sqlite");
+    mocks.readSetupConfigFileSnapshot.mockResolvedValue(configSnapshot(baseConfig) as never);
+    mocks.writeWizardConfigFile.mockResolvedValue(nextConfig as never);
+    mocks.setupChannels.mockImplementation(
+      async (
+        _config: OpenClawConfig,
+        _runtime: unknown,
+        prompter: WizardPrompter,
+        options: { onSelection?: (selection: string[]) => void },
+      ) => {
+        const selected = await prompter.select({
+          message: "Select a channel",
+          options: [
+            { value: "telegram", label: "Telegram" },
+            { value: "__done__", label: "Done" },
+          ],
+        });
+        options.onSelection?.([selected]);
+        return nextConfig;
+      },
+    );
+    const engine = new SystemAgentChatEngine({
+      runAgentTurn: async () => null,
+      planWithAssistant: async () => null,
+      deps: { loadOverview: fakeOverviewLoader() },
+      appendAuditEntry,
+    });
+
+    const picker = await engine.handle("connect unknown-chat");
+    expect(picker.text).toContain("Select a channel");
+
+    const done = await engine.handle("Telegram");
+
+    expect(done.text).toContain("Done — telegram is configured.");
+    expect(done.text).not.toContain("unknown-chat is configured");
+    expect(appendAuditEntry).toHaveBeenCalledWith({
+      operation: "channels.setup",
+      summary: "Configured channel telegram via chat setup",
+      details: { channel: "telegram" },
+    });
+  });
+
+  it("reports and audits every channel configured after picker fallback", async () => {
+    useTempStateDir();
+    const baseConfig = {} as OpenClawConfig;
+    const nextConfig = {
+      channels: {
+        telegram: { botToken: "configured" },
+        discord: { token: "configured" },
+      },
+    } as OpenClawConfig;
+    const appendAuditEntry = vi.fn(async () => "state/openclaw.sqlite");
+    mocks.readSetupConfigFileSnapshot.mockResolvedValue(configSnapshot(baseConfig) as never);
+    mocks.writeWizardConfigFile.mockResolvedValue(nextConfig as never);
+    mocks.setupChannels.mockImplementation(
+      async (
+        _config: OpenClawConfig,
+        _runtime: unknown,
+        prompter: WizardPrompter,
+        options: { onSelection?: (selection: string[]) => void },
+      ) => {
+        await prompter.select({
+          message: "Select a channel",
+          options: [{ value: "telegram", label: "Telegram" }],
+        });
+        options.onSelection?.(["telegram", "discord"]);
+        return nextConfig;
+      },
+    );
+    const engine = new SystemAgentChatEngine({
+      runAgentTurn: async () => null,
+      planWithAssistant: async () => null,
+      deps: { loadOverview: fakeOverviewLoader() },
+      appendAuditEntry,
+    });
+
+    await engine.handle("connect unknown-chat");
+    const done = await engine.handle("Telegram");
+
+    expect(done.text).toContain("Done — configured channels: telegram, discord.");
+    expect(appendAuditEntry).toHaveBeenCalledWith({
+      operation: "channels.setup",
+      summary: "Configured 2 channels via chat setup",
+      details: { channels: ["telegram", "discord"] },
+    });
+  });
+
   it("hosts the real skills setup flow and guards installs plus the final config write", async () => {
     const baseConfig: OpenClawConfig = {
       agents: { defaults: { workspace: "/tmp/skills-workspace" } },

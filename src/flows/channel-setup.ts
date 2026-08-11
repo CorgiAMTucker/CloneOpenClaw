@@ -2,6 +2,7 @@
 import { resolveAgentWorkspaceDir, resolveDefaultAgentId } from "../agents/agent-scope.js";
 import { getBundledChannelSetupPlugin } from "../channels/plugins/bundled.js";
 import { resolveChannelDefaultAccountId } from "../channels/plugins/helpers.js";
+import { normalizeChannelId } from "../channels/plugins/index.js";
 import { listActiveChannelSetupPlugins } from "../channels/plugins/setup-registry.js";
 import type {
   ChannelOnboardingPostWriteHook,
@@ -13,6 +14,7 @@ import type {
   SetupChannelsOptions,
 } from "../channels/plugins/setup-wizard-types.js";
 import { formatCliCommand } from "../cli/command-format.js";
+import { resolveChannelTarget } from "../commands/channel-setup/channel-entry-resolution.js";
 import {
   resolveChannelSetupEntries,
   shouldShowChannelInSetup,
@@ -118,7 +120,6 @@ export async function setupChannels(
 ): Promise<OpenClawConfig> {
   let next = cfg;
   const deferStatusUntilSelection = options?.deferStatusUntilSelection === true;
-  const forceAllowFromChannels = new Set(options?.forceAllowFromChannels ?? []);
   const accountOverrides: Partial<Record<ChannelChoice, string>> = {
     ...options?.accountIds,
   };
@@ -236,10 +237,32 @@ export async function setupChannels(
     await prompter.note(statusLines.join("\n"), t("wizard.channels.statusTitle"));
   }
 
-  const targetedChannel =
+  const requestedTargetedChannel =
     options?.finishAfterInitialSelection && options.initialSelection?.length === 1
       ? options.initialSelection[0]
       : undefined;
+  let visibleChannelEntries: ReturnType<typeof resolveVisibleChannelEntries>["entries"] | undefined;
+  const getVisibleChannelEntries = () => {
+    visibleChannelEntries ??= resolveVisibleChannelEntries().entries;
+    return visibleChannelEntries;
+  };
+  const resolveVisibleChannel = (raw: string) =>
+    resolveChannelTarget({
+      raw,
+      entries: getVisibleChannelEntries(),
+      registeredId: normalizeChannelId(raw),
+    })?.entry?.id;
+  const targetedChannel = requestedTargetedChannel
+    ? resolveVisibleChannel(requestedTargetedChannel)
+    : undefined;
+  const forceAllowFromChannels = new Set(
+    (options?.forceAllowFromChannels ?? []).map(
+      (channel) => resolveVisibleChannel(channel) ?? channel,
+    ),
+  );
+  const pickerInitialSelection = requestedTargetedChannel
+    ? targetedChannel
+    : options?.initialSelection?.[0];
   const shouldConfigure =
     options?.skipConfirm || targetedChannel
       ? true
@@ -251,15 +274,17 @@ export async function setupChannels(
     return cfg;
   }
 
-  const primerChannels = resolveVisibleChannelEntries().entries.map((entry) => ({
-    id: entry.id,
-    label: entry.meta.label,
-    blurb: entry.meta.blurb,
-  }));
+  const primerChannels = targetedChannel
+    ? []
+    : getVisibleChannelEntries().map((entry) => ({
+        id: entry.id,
+        label: entry.meta.label,
+        blurb: entry.meta.blurb,
+      }));
   await noteChannelPrimer(prompter, primerChannels);
 
   const quickstartDefault =
-    options?.initialSelection?.[0] ??
+    pickerInitialSelection ??
     (deferStatusUntilSelection ? undefined : resolveQuickstartDefault(statusByChannel));
 
   const shouldPromptAccountIds = options?.promptAccountIds === true;
@@ -641,13 +666,10 @@ export async function setupChannels(
     let resumingDisabledChannel = false;
     if (deferredDisabledHint) {
       if (deferredDisabledHint === "disabled") {
-        const resume =
-          channel === targetedChannel
-            ? true
-            : await prompter.confirm({
-                message: t("wizard.channels.resumeDisabledSetup", { channel }),
-                initialValue: true,
-              });
+        const resume = await prompter.confirm({
+          message: t("wizard.channels.resumeDisabledSetup", { channel }),
+          initialValue: true,
+        });
         if (!resume) {
           return "done";
         }
@@ -666,13 +688,10 @@ export async function setupChannels(
         } as OpenClawConfig;
         resumingDisabledChannel = true;
       } else if (deferredDisabledHint === "plugin disabled") {
-        const resume =
-          channel === targetedChannel
-            ? true
-            : await prompter.confirm({
-                message: t("wizard.channels.resumeDisabledPluginSetup", { channel }),
-                initialValue: true,
-              });
+        const resume = await prompter.confirm({
+          message: t("wizard.channels.resumeDisabledPluginSetup", { channel }),
+          initialValue: true,
+        });
         if (!resume) {
           return "done";
         }
@@ -907,7 +926,7 @@ export async function setupChannels(
 
   if (!targetedChannel && options?.quickstartDefaults) {
     const skipValue = "__skip__" as const;
-    const quickstartInitialValue = options?.initialSelection?.[0] ?? skipValue;
+    const quickstartInitialValue = pickerInitialSelection ?? skipValue;
     while (true) {
       const { entries, catalogById } = getChannelEntries();
       const choice = await prompter.select({
@@ -938,7 +957,7 @@ export async function setupChannels(
     }
   } else if (!targetedChannel || targetedSetupReturnedToPicker) {
     const doneValue = "__done__" as const;
-    const initialValue = options?.initialSelection?.[0] ?? quickstartDefault;
+    const initialValue = pickerInitialSelection ?? quickstartDefault;
     while (true) {
       const { entries, catalogById } = getChannelEntries();
       const choice = await prompter.select({
