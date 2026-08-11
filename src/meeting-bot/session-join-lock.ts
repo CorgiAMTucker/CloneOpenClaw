@@ -12,14 +12,16 @@ export class MeetingSessionJoinLock {
     });
     const tail = previous.then(() => gate);
     this.#tails.set(key, tail);
-    await previous;
     try {
+      await waitForMeetingBrowserDeadline(() => previous, deadline);
       return await waitForMeetingBrowserDeadline(operation, deadline);
     } finally {
       release?.();
-      if (this.#tails.get(key) === tail) {
-        this.#tails.delete(key);
-      }
+      void tail.then(() => {
+        if (this.#tails.get(key) === tail) {
+          this.#tails.delete(key);
+        }
+      });
     }
   }
 }

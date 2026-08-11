@@ -214,6 +214,62 @@ describe("MeetingSessionRuntime probe join deadline", () => {
     await expect(retry).resolves.toMatchObject({ session: { id: "session-2" } });
   });
 
+  it("expires while waiting for an occupied same-meeting lock", async () => {
+    let markInitialJoinStarted!: () => void;
+    const initialJoinStarted = new Promise<void>((resolve) => {
+      markInitialJoinStarted = resolve;
+    });
+    let releaseInitialJoin!: () => void;
+    const initialJoinAllowed = new Promise<void>((resolve) => {
+      releaseInitialJoin = resolve;
+    });
+    const joinTransport = vi.fn(async () => {
+      markInitialJoinStarted();
+      await initialJoinAllowed;
+      return {};
+    });
+    const { runtime } = createTestRuntime({
+      joinTransport,
+      releaseBrowserTab: async () => true,
+    });
+    const request = {
+      url: "https://meeting.example/occupied-join-lock",
+      agentId: "main",
+    };
+    const initial = runtime.join(request);
+    await initialJoinStarted;
+    const probe = getMeetingSessionRuntimeProbeAccess<TestSession, TestRequest>(
+      runtime,
+    ).joinForProbe(request, Date.now() + 50);
+    let retry: Promise<unknown> | undefined;
+
+    try {
+      await expect(
+        Promise.race([
+          probe,
+          new Promise<never>((_resolve, reject) => {
+            setTimeout(
+              () => reject(new Error("probe remained behind the occupied join lock")),
+              250,
+            );
+          }),
+        ]),
+      ).rejects.toThrow("Meeting browser recovery timed out.");
+
+      retry = runtime.join(request);
+      await new Promise<void>((resolve) => setTimeout(resolve, 75));
+      expect(joinTransport).toHaveBeenCalledOnce();
+
+      releaseInitialJoin();
+      await expect(initial).resolves.toMatchObject({ session: { id: "session-1" } });
+      await expect(retry).resolves.toMatchObject({ session: { id: "session-1" } });
+      expect(joinTransport).toHaveBeenCalledOnce();
+    } finally {
+      releaseInitialJoin();
+      await Promise.allSettled([initial, probe, retry]);
+    }
+  });
+
   it("releases the same-meeting lock and cleans a stalled transport after the deadline", async () => {
     let markTransportStarted!: () => void;
     const transportStarted = new Promise<void>((resolve) => {
