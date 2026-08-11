@@ -80,6 +80,22 @@ describe("Gateway RPC account health producer", () => {
         running: false,
       });
       expect(proof.finalStatusVisible).toBe(true);
+      expect(proof.healthHookDeadlines.delayedCli).toMatchObject({
+        accountCount: 6,
+        skippedCount: 0,
+        timedOutCount: 0,
+      });
+      expect(proof.healthHookDeadlines.delayedCli.durationMs).toBeGreaterThan(10_000);
+      expect(proof.healthHookDeadlines.delayedCli.durationMs).toBeLessThanOrEqual(20_000);
+      expect(proof.healthHookDeadlines.hangingRpc).toMatchObject({
+        firstSkippedCount: 1,
+        firstTimedOutCount: 5,
+        secondSkippedCount: 6,
+        secondTimedOutCount: 0,
+      });
+      expect(proof.healthHookDeadlines.hangingRpc.firstDurationMs).toBeGreaterThanOrEqual(9_000);
+      expect(proof.healthHookDeadlines.hangingRpc.firstDurationMs).toBeLessThanOrEqual(16_000);
+      expect(proof.healthHookDeadlines.hangingRpc.secondDurationMs).toBeLessThanOrEqual(3_000);
     },
     180_000,
   );

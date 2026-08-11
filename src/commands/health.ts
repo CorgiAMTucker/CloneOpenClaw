@@ -44,6 +44,7 @@ import {
   gatewayProbeResultWasRateLimited,
 } from "./gateway-health-auth-diagnostic.js";
 import { formatHealthChannelLines } from "./health-format.js";
+import { resolveLiveHealthGatewayCallOptions } from "./health-rpc.js";
 import { logGatewayConnectionDetails } from "./status.gateway-connection.js";
 export { formatHealthChannelLines } from "./health-format.js";
 export type { HealthSummary } from "../gateway/health/types.js";
@@ -243,17 +244,22 @@ export async function healthCommand(
         indeterminate: true,
         enabled: opts.json !== true,
       },
-      async () =>
-        await callGateway<HealthSummary>({
+      async () => {
+        return await callGateway<HealthSummary>({
           method: "health",
           params: opts.verbose ? { probe: true } : undefined,
-          timeoutMs: opts.timeoutMs,
+          // Live all-account work has account-dependent duration. Keep connection
+          // startup and rolling upgrades bounded until the Gateway advertises ownership.
+          ...(opts.verbose
+            ? resolveLiveHealthGatewayCallOptions(opts.timeoutMs)
+            : { timeoutMs: opts.timeoutMs }),
           config: cfg,
           token: opts.token,
           password: opts.password,
           ignoreEnvUrlOverride: opts.ignoreEnvUrlOverride,
           localPortOverride: opts.localPortOverride,
-        }),
+        });
+      },
     );
   } catch (error) {
     if (

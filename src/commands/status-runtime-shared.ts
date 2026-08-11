@@ -15,6 +15,7 @@ import {
   shouldUseCodexSyntheticUsageForRuntime,
   resolveUsageCredentialType,
 } from "../status/codex-synthetic-usage.js";
+import { resolveLiveHealthGatewayCallOptions } from "./health-rpc.js";
 import type { HealthSummary } from "./health.js";
 import { getDaemonStatusSummary, getNodeDaemonStatusSummary } from "./status.daemon.js";
 
@@ -111,6 +112,12 @@ type StatusUsageSummaryOptions = {
   agentDir?: string;
 };
 
+type StatusGatewayCallOverrides = {
+  url: string;
+  token?: string;
+  password?: string;
+};
+
 /** Loads provider usage for status output, defaulting to the config's default agent directory. */
 export async function resolveStatusUsageSummary(params: StatusUsageSummaryOptions) {
   const { loadProviderUsageSummary } = await loadProviderUsage();
@@ -142,13 +149,17 @@ export async function loadStatusProviderUsageModule() {
 export async function resolveStatusGatewayHealth(params: {
   config: OpenClawConfig;
   timeoutMs?: number;
+  callOverrides?: StatusGatewayCallOverrides;
 }) {
   const { callGateway } = await loadGatewayCallModule();
   return await callGateway<HealthSummary>({
     method: "health",
     params: { probe: true },
-    timeoutMs: params.timeoutMs,
+    // Deep status requests the same variable-duration all-account health work as
+    // verbose health. Rolling upgrades stay bounded until the Gateway advertises ownership.
+    ...resolveLiveHealthGatewayCallOptions(params.timeoutMs),
     config: params.config,
+    ...params.callOverrides,
   });
 }
 
@@ -158,24 +169,13 @@ export async function resolveStatusGatewayHealthSafe(params: {
   timeoutMs?: number;
   gatewayReachable: boolean;
   gatewayProbeError?: string | null;
-  callOverrides?: {
-    url: string;
-    token?: string;
-    password?: string;
-  };
+  callOverrides?: StatusGatewayCallOverrides;
 }) {
   if (!params.gatewayReachable) {
     // Preserve the probe error so status-all can explain why health was not called.
     return { error: params.gatewayProbeError ?? "gateway unreachable" };
   }
-  const { callGateway } = await loadGatewayCallModule();
-  return await callGateway<HealthSummary>({
-    method: "health",
-    params: { probe: true },
-    timeoutMs: params.timeoutMs,
-    config: params.config,
-    ...params.callOverrides,
-  }).catch((err: unknown) => ({ error: String(err) }));
+  return await resolveStatusGatewayHealth(params).catch((err: unknown) => ({ error: String(err) }));
 }
 
 /** Reads gateway delivery diagnostics when reachable, returning null on failures. */
@@ -184,11 +184,7 @@ export async function resolveStatusGatewayDiagnosticsSafe(params: {
   timeoutMs?: number;
   gatewayReachable: boolean;
   type?: string;
-  callOverrides?: {
-    url: string;
-    token?: string;
-    password?: string;
-  };
+  callOverrides?: StatusGatewayCallOverrides;
 }) {
   if (!params.gatewayReachable) {
     return null;
@@ -245,7 +241,8 @@ type StatusSecurityAudit = Awaited<ReturnType<typeof resolveStatusSecurityAudit>
 /** Resolves optional usage/deep runtime details plus service summaries for status output. */
 async function resolveStatusRuntimeDetails(params: {
   config: OpenClawConfig;
-  timeoutMs?: number;
+  statusTimeoutMs: number;
+  liveHealthTimeoutOverrideMs?: number;
   usage?: boolean;
   deep?: boolean;
   gatewayReachable: boolean;
@@ -260,7 +257,7 @@ async function resolveStatusRuntimeDetails(params: {
   const resolveGatewayHealthSummary = params.resolveHealth ?? resolveStatusGatewayHealth;
   const usage = params.usage
     ? await resolveUsageSummary({
-        timeoutMs: params.timeoutMs,
+        timeoutMs: params.statusTimeoutMs,
         config: params.config,
       })
     : undefined;
@@ -269,22 +266,22 @@ async function resolveStatusRuntimeDetails(params: {
     ? params.suppressHealthErrors
       ? await resolveGatewayHealthSummary({
           config: params.config,
-          timeoutMs: params.timeoutMs,
+          timeoutMs: params.liveHealthTimeoutOverrideMs,
         }).catch((error: unknown) => ({ error: String(error) }))
       : await resolveGatewayHealthSummary({
           config: params.config,
-          timeoutMs: params.timeoutMs,
+          timeoutMs: params.liveHealthTimeoutOverrideMs,
         })
     : undefined;
   // Last heartbeat is a deep-only gateway call; fast status should not spend network time here.
   const lastHeartbeat = params.deep
     ? await resolveStatusLastHeartbeat({
         config: params.config,
-        timeoutMs: params.timeoutMs,
+        timeoutMs: params.statusTimeoutMs,
         gatewayReachable: params.gatewayReachable,
       })
     : null;
-  const [gatewayService, nodeService] = await resolveStatusServiceSummaries(params.timeoutMs);
+  const [gatewayService, nodeService] = await resolveStatusServiceSummaries(params.statusTimeoutMs);
   const result = {
     usage,
     health,
@@ -322,16 +319,20 @@ export async function resolveStatusRuntimeSnapshot(params: {
     timeoutMs?: number;
   }) => Promise<StatusGatewayHealth>;
 }) {
+  // Ordinary status work keeps the public 10-second default. Preserve an omitted caller
+  // timeout separately so negotiated live health can use Gateway-owned deadlines.
+  const statusTimeoutMs = params.timeoutMs ?? 10_000;
   const securityAudit = params.includeSecurityAudit
     ? await (params.resolveSecurityAudit ?? resolveStatusSecurityAudit)({
         config: params.config,
         sourceConfig: params.sourceConfig,
-        timeoutMs: params.timeoutMs,
+        timeoutMs: statusTimeoutMs,
       })
     : undefined;
   const runtimeDetails = await resolveStatusRuntimeDetails({
     config: params.config,
-    timeoutMs: params.timeoutMs,
+    statusTimeoutMs,
+    liveHealthTimeoutOverrideMs: params.timeoutMs,
     usage: params.usage,
     deep: params.deep,
     gatewayReachable: params.gatewayReachable,
