@@ -96,7 +96,7 @@ export async function markRestartAbortedMainSessions(params: {
   const sessionKeys = normalizeStringSet(params.sessionKeys);
   const sessionIds = normalizeStringSet(params.sessionIds);
   const preferSessionIdMatch = sessionIds.size > 0;
-  const activeSessionRefs = [...(params.activeSessionRefs ?? [])].flatMap(
+  const explicitActiveSessionRefs = [...(params.activeSessionRefs ?? [])].flatMap(
     ({ sessionKey, sessionId }) => {
       const normalizedKey = sessionKey.trim();
       const normalizedId = sessionId.trim();
@@ -112,6 +112,12 @@ export async function markRestartAbortedMainSessions(params: {
       observedAt: normalizeFiniteTimestamp(run.observedAt),
     }))
     .filter((run) => run.runId && run.lifecycleGeneration && (run.sessionKey || run.sessionId));
+  const activeSessionRefs = [
+    ...explicitActiveSessionRefs,
+    ...activeRuns.flatMap(({ sessionKey, sessionId }) =>
+      sessionKey && sessionId ? ([[sessionKey, sessionId]] as const) : [],
+    ),
+  ];
   const currentLifecycleGeneration = getAgentEventLifecycleGeneration();
   const result = { marked: 0, skipped: 0 };
   if (sessionKeys.size === 0 && sessionIds.size === 0) {

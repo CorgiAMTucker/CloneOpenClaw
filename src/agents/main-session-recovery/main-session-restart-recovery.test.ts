@@ -559,10 +559,25 @@ describe("main-session-restart-recovery", () => {
       stateDir: tmpDir,
       sessionKeys: [telegramKey, whatsappKey, discordKey],
       sessionIds: ["telegram-session", "whatsapp-session", "discord-session"],
-      activeSessionRefs: [
-        { sessionKey: telegramKey, sessionId: "telegram-session" },
-        { sessionKey: whatsappKey, sessionId: "whatsapp-session" },
-        { sessionKey: discordKey, sessionId: "discord-session" },
+      activeRuns: [
+        {
+          runId: "telegram-run",
+          lifecycleGeneration: "generation-1",
+          sessionKey: telegramKey,
+          sessionId: "telegram-session",
+        },
+        {
+          runId: "whatsapp-run",
+          lifecycleGeneration: "generation-1",
+          sessionKey: whatsappKey,
+          sessionId: "whatsapp-session",
+        },
+        {
+          runId: "discord-run",
+          lifecycleGeneration: "generation-1",
+          sessionKey: discordKey,
+          sessionId: "discord-session",
+        },
       ],
     });
 
