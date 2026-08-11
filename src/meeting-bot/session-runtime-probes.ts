@@ -124,7 +124,9 @@ type MeetingSessionRuntimeRecoveryFailure<TSession> = (
 ) => "authoritative" | void;
 
 const runtimeProbeAccess = new WeakMap<object, unknown>();
-const runtimeProbeJoinDeadlines = new WeakMap<object, number>();
+type MeetingSessionProbeJoinDeadlineLease = { deadline: number };
+
+const runtimeProbeJoinDeadlines = new WeakMap<object, MeetingSessionProbeJoinDeadlineLease>();
 const runtimeHealthRefreshAccess = new WeakMap<object, unknown>();
 const runtimeRecoveryFailureAccess = new WeakMap<object, unknown>();
 
@@ -145,16 +147,27 @@ export function getMeetingSessionRuntimeProbeAccess<TSession, TRequest>(
   return access as MeetingSessionRuntimeProbeAccess<TSession, TRequest>;
 }
 
-export function setMeetingSessionProbeJoinDeadline(session: object, deadline: number): void {
-  runtimeProbeJoinDeadlines.set(session, deadline);
+export function setMeetingSessionProbeJoinDeadline(
+  session: object,
+  deadline: number,
+): MeetingSessionProbeJoinDeadlineLease {
+  const lease = { deadline };
+  runtimeProbeJoinDeadlines.set(session, lease);
+  return lease;
 }
 
 export function getMeetingSessionProbeJoinDeadline(session: object): number | undefined {
-  return runtimeProbeJoinDeadlines.get(session);
+  const lease = runtimeProbeJoinDeadlines.get(session);
+  return lease && lease.deadline > Date.now() ? lease.deadline : undefined;
 }
 
-export function clearMeetingSessionProbeJoinDeadline(session: object): void {
-  runtimeProbeJoinDeadlines.delete(session);
+export function clearMeetingSessionProbeJoinDeadline(
+  session: object,
+  lease: MeetingSessionProbeJoinDeadlineLease,
+): void {
+  if (runtimeProbeJoinDeadlines.get(session) === lease) {
+    runtimeProbeJoinDeadlines.delete(session);
+  }
 }
 
 export function registerMeetingSessionRuntimeHealthRefresh<TSession>(

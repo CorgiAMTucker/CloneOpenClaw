@@ -6,6 +6,7 @@ type MeetingSessionCleanupState = {
 
 export class MeetingSessionCleanupTracker {
   readonly #states = new Map<string, MeetingSessionCleanupState>();
+  readonly #rollbacks = new Map<string, Promise<void>>();
 
   begin(sessionId: string, browserLeft?: boolean): boolean {
     if (this.#states.has(sessionId)) {
@@ -103,6 +104,31 @@ export class MeetingSessionCleanupTracker {
   }
 
   async rollbackFailedJoin(params: {
+    sessionId: string;
+    browserLeft?: boolean;
+    leave: () => Promise<unknown>;
+    hasBrowserTab: () => boolean;
+    releaseBrowser: () => Promise<boolean | undefined>;
+    formatError: (error: unknown) => string;
+    warn: (message: string) => void;
+    onBrowserResult: (left: boolean | undefined) => void;
+    onComplete: () => void;
+  }): Promise<void> {
+    const previous = this.#rollbacks.get(params.sessionId) ?? Promise.resolve();
+    const rollback = previous
+      .catch(() => {})
+      .then(async () => await this.#rollbackFailedJoin(params));
+    this.#rollbacks.set(params.sessionId, rollback);
+    try {
+      await rollback;
+    } finally {
+      if (this.#rollbacks.get(params.sessionId) === rollback) {
+        this.#rollbacks.delete(params.sessionId);
+      }
+    }
+  }
+
+  async #rollbackFailedJoin(params: {
     sessionId: string;
     browserLeft?: boolean;
     leave: () => Promise<unknown>;

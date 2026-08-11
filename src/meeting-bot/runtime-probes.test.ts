@@ -213,6 +213,144 @@ describe("MeetingSessionRuntime probe join deadline", () => {
     await vi.waitFor(() => expect(gatewayAvailability).toHaveBeenCalledTimes(2));
     await expect(retry).resolves.toMatchObject({ session: { id: "session-2" } });
   });
+
+  it("releases the same-meeting lock and cleans a stalled transport after the deadline", async () => {
+    let markTransportStarted!: () => void;
+    const transportStarted = new Promise<void>((resolve) => {
+      markTransportStarted = resolve;
+    });
+    let releaseStalledTransport!: () => void;
+    const stalledTransportReleased = new Promise<void>((resolve) => {
+      releaseStalledTransport = resolve;
+    });
+    const earlyStop = vi.fn(async () => {});
+    const lateStop = vi.fn(async () => {});
+    const releaseBrowserTab = vi.fn(async (session: TestSession) => {
+      if (session.browser) {
+        session.browser.tab = undefined;
+      }
+      return true;
+    });
+    let joinCalls = 0;
+    const { createdSessions, runtime } = createTestRuntime({
+      releaseBrowserTab,
+      joinTransport: async ({ session, context }) => {
+        joinCalls += 1;
+        session.browser = {
+          launched: true,
+          tab: { targetId: session.id, openedByPlugin: true },
+        };
+        context.attachRuntimeHandles(session, { stop: earlyStop });
+        if (joinCalls === 1) {
+          markTransportStarted();
+          await stalledTransportReleased;
+          session.browser.tab = { targetId: "late-stale-tab", openedByPlugin: true };
+          context.attachRuntimeHandles(session, { stop: lateStop });
+        }
+        return {};
+      },
+    });
+    const probeAccess = getMeetingSessionRuntimeProbeAccess<TestSession, TestRequest>(runtime);
+    const probe = probeAccess.joinForProbe(
+      { url: "https://meeting.example/stalled-transport", agentId: "main" },
+      Date.now() + 50,
+    );
+
+    await transportStarted;
+    await expect(probe).rejects.toThrow("Meeting browser recovery timed out.");
+    const retry = runtime.join({
+      url: "https://meeting.example/stalled-transport",
+      agentId: "main",
+    });
+    await expect(
+      Promise.race([
+        retry,
+        new Promise<never>((_resolve, reject) => {
+          setTimeout(() => reject(new Error("retry remained behind the expired join lock")), 250);
+        }),
+      ]),
+    ).resolves.toMatchObject({ session: { id: "session-2" } });
+
+    await vi.waitFor(() => {
+      expect(createdSessions[0]).toMatchObject({
+        state: "ended",
+        browser: { tab: undefined },
+      });
+    });
+    expect(earlyStop).toHaveBeenCalledOnce();
+    expect(releaseBrowserTab).toHaveBeenCalledOnce();
+
+    releaseStalledTransport();
+    await vi.waitFor(() => {
+      expect(lateStop).toHaveBeenCalledOnce();
+      expect(releaseBrowserTab).toHaveBeenCalledTimes(2);
+      expect(createdSessions[0]).toMatchObject({
+        state: "ended",
+        browser: { tab: undefined },
+      });
+    });
+    expect(runtime.getSession("session-1")).toBeUndefined();
+  });
+
+  it("releases a stalled probe refresh so leave can settle the session", async () => {
+    let markRefreshStarted!: () => void;
+    const refreshStarted = new Promise<void>((resolve) => {
+      markRefreshStarted = resolve;
+    });
+    const releaseBrowserTab = vi.fn(async (session: TestSession) => {
+      if (session.browser) {
+        session.browser.tab = undefined;
+      }
+      return true;
+    });
+    const { runtime } = createTestRuntime({
+      transcribe: true,
+      refreshBrowserHealth: async () => {
+        markRefreshStarted();
+        return await new Promise<never>(() => {});
+      },
+      releaseBrowserTab,
+      joinTransport: async ({ session }) => {
+        session.browser = {
+          launched: true,
+          tab: { targetId: session.id, openedByPlugin: true },
+        };
+        return {};
+      },
+    });
+    const { session } = await runtime.join({
+      url: "https://meeting.example/stalled-refresh",
+      agentId: "main",
+    });
+    const probe = getMeetingSessionRuntimeProbeAccess<TestSession, TestRequest>(
+      runtime,
+    ).refreshCaptionHealthForProbe(session, Date.now() + 50);
+
+    await refreshStarted;
+    await expect(
+      Promise.race([
+        probe,
+        new Promise<never>((_resolve, reject) => {
+          setTimeout(() => reject(new Error("probe refresh did not honor its deadline")), 250);
+        }),
+      ]),
+    ).rejects.toThrow("Meeting browser recovery timed out.");
+    await expect(
+      Promise.race([
+        runtime.leave(session.id),
+        new Promise<never>((_resolve, reject) => {
+          setTimeout(
+            () => reject(new Error("leave remained behind the expired refresh lock")),
+            250,
+          );
+        }),
+      ]),
+    ).resolves.toMatchObject({
+      browserLeft: true,
+      session: { state: "ended" },
+    });
+    expect(releaseBrowserTab).toHaveBeenCalledOnce();
+  });
 });
 
 const cases = [

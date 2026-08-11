@@ -1,8 +1,10 @@
+import { waitForMeetingBrowserDeadline } from "./browser-deadline.js";
+
 /** Serializes adoption and departure for one physical browser meeting. */
 export class MeetingSessionJoinLock {
   readonly #tails = new Map<string, Promise<void>>();
 
-  async run<T>(key: string, operation: () => Promise<T>): Promise<T> {
+  async run<T>(key: string, operation: () => Promise<T>, deadline?: number): Promise<T> {
     const previous = this.#tails.get(key) ?? Promise.resolve();
     let release: (() => void) | undefined;
     const gate = new Promise<void>((resolve) => {
@@ -12,7 +14,7 @@ export class MeetingSessionJoinLock {
     this.#tails.set(key, tail);
     await previous;
     try {
-      return await operation();
+      return await waitForMeetingBrowserDeadline(operation, deadline);
     } finally {
       release?.();
       if (this.#tails.get(key) === tail) {

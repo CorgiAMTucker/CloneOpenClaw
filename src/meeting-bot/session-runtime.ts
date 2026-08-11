@@ -193,12 +193,9 @@ export class MeetingSessionRuntime<
     const resolved = this.options.resolveJoin(request);
     // Session publication follows async transport setup. Serialize every transport so
     // concurrent identical joins cannot both create an external participant.
-    return await waitForDeadline(
-      async () =>
-        await this.#meetingLock.run(
-          this.#meetingKey(resolved.transport, resolved.url),
-          async () => await this.#joinUnlocked(request, resolved, deadline),
-        ),
+    return await this.#meetingLock.run(
+      this.#meetingKey(resolved.transport, resolved.url),
+      async () => await this.#joinUnlocked(request, resolved, deadline),
       deadline,
     );
   }
@@ -332,6 +329,7 @@ export class MeetingSessionRuntime<
     return await this.#browserHealthRefreshLock.run(
       session.id,
       async () => await this.#refreshBrowserHealthUnlocked(session, options),
+      options.deadline,
     );
   }
 
@@ -528,6 +526,7 @@ export class MeetingSessionRuntime<
                 }),
             },
           }),
+        { onExpiredSettlement: () => this.#rollbackFailedJoinSession(session) },
       );
       const browser = this.options.getBrowser(session);
       if (
@@ -558,7 +557,6 @@ export class MeetingSessionRuntime<
       };
     } catch (error) {
       // Failed or expired joins lose publication before normal participant cleanup.
-      this.#sessions.delete(session.id);
       await this.#rollbackFailedJoinSession(session);
       await this.#settleRetainedBrowserTabsAfterFailure(retained);
       this.options.logger.warn(
@@ -689,6 +687,7 @@ export class MeetingSessionRuntime<
   }
 
   async #rollbackFailedJoinSession(session: TSession): Promise<void> {
+    this.#sessions.delete(session.id);
     await this.#sessionCleanup.rollbackFailedJoin({
       sessionId: session.id,
       browserLeft: session.browserLeft,
