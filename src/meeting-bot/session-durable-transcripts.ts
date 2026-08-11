@@ -6,7 +6,6 @@ import type {
   TranscriptStopRequest,
   TranscriptsStopResult,
 } from "../transcripts/provider-types.js";
-import { waitForMeetingBrowserDeadline } from "./browser-deadline.js";
 import { MeetingSessionTranscriptStore } from "./session-transcript-store.js";
 import type { MeetingSessionRecord, MeetingTranscriptLine } from "./session-types.js";
 import type {
@@ -39,11 +38,7 @@ export class MeetingSessionDurableTranscripts<TSession extends MeetingSessionRec
     await (await this.#getBridge())?.ingest(session, lines);
   }
 
-  async start(session: TSession, deadline?: number): Promise<void> {
-    await waitForMeetingBrowserDeadline(async () => await this.#start(session), deadline);
-  }
-
-  async #start(session: TSession): Promise<void> {
+  async start(session: TSession): Promise<void> {
     if (!this.options.isBrowserSession(session)) {
       return;
     }

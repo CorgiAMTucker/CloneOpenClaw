@@ -8,13 +8,6 @@ import type {
 } from "./session-types.js";
 import type { MeetingDurableTranscriptsOptions } from "./transcripts-bridge.js";
 
-export type {
-  MeetingBrowserHealth,
-  MeetingBrowserTab,
-  MeetingResolvedJoin,
-  MeetingSessionRecord,
-} from "./session-types.js";
-
 export type MeetingSessionRuntimeHandles<THealth extends MeetingBrowserHealth> = {
   stop?: () => Promise<void>;
   speak?: (instructions?: string) => void;

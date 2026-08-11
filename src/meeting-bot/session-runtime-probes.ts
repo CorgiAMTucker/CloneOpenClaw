@@ -1,4 +1,3 @@
-import { remainingMeetingBrowserDeadlineMs } from "./browser-deadline.js";
 import type {
   MeetingBrowserHealth,
   MeetingBrowserTab,
@@ -156,24 +155,6 @@ export function getMeetingSessionProbeJoinDeadline(session: object): number | un
 
 export function clearMeetingSessionProbeJoinDeadline(session: object): void {
   runtimeProbeJoinDeadlines.delete(session);
-}
-
-export async function withMeetingProbeDeadline<TSession extends object, TResult>(
-  session: TSession,
-  deadline: number | undefined,
-  operation: (session: TSession) => Promise<TResult>,
-): Promise<TResult> {
-  if (deadline === undefined) {
-    return await operation(session);
-  }
-  setMeetingSessionProbeJoinDeadline(session, deadline);
-  try {
-    const result = await operation(session);
-    remainingMeetingBrowserDeadlineMs(deadline);
-    return result;
-  } finally {
-    clearMeetingSessionProbeJoinDeadline(session);
-  }
 }
 
 export function registerMeetingSessionRuntimeHealthRefresh<TSession>(

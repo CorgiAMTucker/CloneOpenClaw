@@ -6,7 +6,7 @@ import type {
 } from "../transcripts/provider-types.js";
 import {
   remainingMeetingBrowserDeadlineMs,
-  waitForMeetingBrowserDeadline,
+  waitForMeetingBrowserDeadline as waitForDeadline,
 } from "./browser-deadline.js";
 import {
   inheritMeetingBrowserTabOwnership,
@@ -17,26 +17,28 @@ import {
 import { MeetingSessionCleanupTracker } from "./session-cleanup-tracker.js";
 import { MeetingSessionDurableTranscripts } from "./session-durable-transcripts.js";
 import { MeetingSessionJoinLock } from "./session-join-lock.js";
+import { withProbeDeadline } from "./session-runtime-probe-deadline.js";
 import {
   getMeetingSessionRuntimeHealthRefresh,
   normalizeMeetingBrowserHealthRefreshOutcome,
   registerMeetingSessionRuntimeProbeAccess,
-  withMeetingProbeDeadline,
   type MeetingBrowserHealthRefreshOutcome,
   type MeetingSessionProbeJoinResult,
   type MeetingSessionRuntimeHealthRefreshOptions,
 } from "./session-runtime-probes.js";
 import type {
-  MeetingBrowserHealth,
-  MeetingBrowserTab,
-  MeetingResolvedJoin,
   MeetingSessionLeaveResult,
-  MeetingSessionRecord,
   MeetingSessionRuntimeHandles,
   MeetingSessionRuntimeOptions,
 } from "./session-runtime-types.js";
 import { evaluateMeetingSpeechReadiness } from "./session-speech-readiness.js";
 import { MeetingSessionTranscriptStore } from "./session-transcript-store.js";
+import type {
+  MeetingBrowserHealth,
+  MeetingBrowserTab,
+  MeetingResolvedJoin,
+  MeetingSessionRecord,
+} from "./session-types.js";
 export type {
   MeetingBrowserSessionView,
   MeetingSessionLeaveResult,
@@ -191,7 +193,7 @@ export class MeetingSessionRuntime<
     const resolved = this.options.resolveJoin(request);
     // Session publication follows async transport setup. Serialize every transport so
     // concurrent identical joins cannot both create an external participant.
-    return await waitForMeetingBrowserDeadline(
+    return await waitForDeadline(
       async () =>
         await this.#meetingLock.run(
           this.#meetingKey(resolved.transport, resolved.url),
@@ -472,9 +474,9 @@ export class MeetingSessionRuntime<
         this.#noteSession(session, this.options.messages.reassignedSessionNote);
       }
     }
-    let reusable = activeSessions.find((session) => this.isReusableSession(session, resolved));
+    const reusable = activeSessions.find((session) => this.isReusableSession(session, resolved));
     if (reusable) {
-      const refreshResult = await withMeetingProbeDeadline(reusable, deadline, (session) =>
+      const refreshResult = await withProbeDeadline(reusable, deadline, (session) =>
         this.options.refreshReusableSession(session, request, resolved),
       );
       if (reusable.state !== "active") {
@@ -483,12 +485,11 @@ export class MeetingSessionRuntime<
         await this.#leaveSessionAfterBrowserRefreshes(reusable, {
           keepBrowserTab: refreshResult?.keepBrowserTab ?? true,
         });
-        reusable = undefined;
       }
     }
     const speechInstructions = this.options.resolveSpeechInstructions(request);
-    if (reusable) {
-      await this.#durableTranscripts.start(reusable, deadline);
+    if (reusable?.state === "active") {
+      await waitForDeadline(() => this.#durableTranscripts.start(reusable), deadline);
       const refreshOutcome = await this.#refreshBrowserHealth(reusable, { deadline });
       remainingMeetingBrowserDeadlineMs(deadline);
       if (this.isReusableSession(reusable, resolved)) {
@@ -505,7 +506,7 @@ export class MeetingSessionRuntime<
 
     const session = this.options.createSession({ request, resolved, createdAt: nowIso() });
     try {
-      const result = await withMeetingProbeDeadline(
+      const result = await withProbeDeadline(
         session,
         deadline,
         async (pendingSession) =>
