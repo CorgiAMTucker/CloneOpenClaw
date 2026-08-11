@@ -116,7 +116,7 @@ describe("Control UI assistant media e2e", () => {
     );
   });
 
-  test("serves the same bytes whatever case the file URL scheme uses", async () => {
+  test("serves the same bytes for every canonical file URL form", async () => {
     const stateDir = process.env.OPENCLAW_STATE_DIR;
     if (!stateDir) {
       throw new Error("OPENCLAW_STATE_DIR is required for gateway e2e media fixtures");
@@ -140,15 +140,44 @@ describe("Control UI assistant media e2e", () => {
         expect(lowercase.status).toBe(200);
         const served = await lowercase.text();
 
-        for (const scheme of ["FILE:", "File:"]) {
-          const response = await get(lowercaseUrl.replace(/^file:/u, scheme));
+        // Every form below denotes the same file under RFC 3986/8089: the scheme is
+        // case-insensitive and the empty authority is optional.
+        const equivalentUrls = [
+          lowercaseUrl.replace(/^file:/u, "FILE:"),
+          lowercaseUrl.replace(/^file:/u, "File:"),
+          lowercaseUrl.replace(/^file:\/\//u, "file:"),
+          lowercaseUrl.replace(/^file:\/\//u, "FILE:"),
+        ];
+        for (const url of equivalentUrls) {
+          const response = await get(url);
           expect(response.status).toBe(200);
           expect(await response.text()).toBe(served);
         }
 
-        // Matching the scheme case-insensitively must not widen what
-        // safeFileURLToPath refuses; remote hosts stay rejected in either case.
-        for (const remote of ["file://evil-host/etc/hostname", "FILE://evil-host/etc/hostname"]) {
+        // Tickets are signed over the normalized path, so one minted for the
+        // canonical spelling has to satisfy a ticket-only fetch that names the
+        // same file another way. Before the scheme test recognized that spelling
+        // the second request never reached the same normalized path.
+        const metadata = await fetch(`${route}?meta=1&source=${encodeURIComponent(lowercaseUrl)}`, {
+          headers,
+        });
+        expect(metadata.status).toBe(200);
+        const ticket = ((await metadata.json()) as { mediaTicket?: string }).mediaTicket ?? "";
+        expect(ticket).toMatch(/^v1\./);
+        const ticketed = await fetch(
+          `${route}?source=${encodeURIComponent(lowercaseUrl.replace(/^file:\/\//u, "FILE:"))}` +
+            `&mediaTicket=${encodeURIComponent(ticket)}`,
+        );
+        expect(ticketed.status).toBe(200);
+        expect(await ticketed.text()).toBe(served);
+
+        // Recognizing more spellings must not widen what safeFileURLToPath refuses;
+        // remote hosts stay rejected in every casing and authority form.
+        for (const remote of [
+          "file://evil-host/etc/hostname",
+          "FILE://evil-host/etc/hostname",
+          "File://evil-host/etc/hostname",
+        ]) {
           expect((await get(remote)).status).toBe(404);
         }
       },
