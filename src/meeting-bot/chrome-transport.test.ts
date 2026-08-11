@@ -150,6 +150,88 @@ describe("meeting Chrome transport public contract", () => {
   });
 });
 
+describe("meeting Chrome-node probe deadlines", () => {
+  it.each(["setup", "start"] as const)(
+    "bounds a never-settling node %s RPC by the private probe deadline",
+    async (stalledAction) => {
+      vi.clearAllMocks();
+      browserMocks.resolveNode.mockResolvedValue("node-1");
+      browserMocks.open.mockResolvedValue({
+        launched: true,
+        browser: { inCall: true },
+        tab: { targetId: "tracked-tab", openedByPlugin: false },
+      });
+      browserMocks.leave.mockResolvedValue({ left: true, note: "Left meeting." });
+      const invoke = vi.fn(async (request: Parameters<PluginRuntime["nodes"]["invoke"]>[0]) => {
+        const action =
+          request.params && typeof request.params === "object"
+            ? (request.params as { action?: string }).action
+            : undefined;
+        if (action === stalledAction) {
+          return await new Promise<never>(() => {});
+        }
+        if (action === "setup") {
+          return { payload: { audioBackend: "auto" } };
+        }
+        return { payload: { ok: true } };
+      });
+      const transport = createMeetingChromeTransportForProbe<
+        TestConfig,
+        TestMode,
+        MeetingBrowserHealth,
+        MeetingTranscriptSnapshot
+      >({
+        browserNodeAdapter: platform,
+        isRealtimeRouteReady: () => true,
+        isTalkBackMode: () => true,
+        meetingLabel: "Test meeting",
+        nodeCommandName: platform.nodeCommandName,
+        platform,
+        preserveTrackedBrowserOnEngineFailure: false,
+        runtime: {
+          createBindings: vi.fn() as unknown as typeof createMeetingRealtimeEngineBindings,
+          createLocalAudioTransport:
+            vi.fn() as unknown as typeof createLocalMeetingRealtimeAudioTransport,
+          createNodeAudioTransport:
+            vi.fn() as unknown as typeof createNodeMeetingRealtimeAudioTransport,
+          startAgentRealtimeEngine: vi.fn() as unknown as typeof startMeetingAgentRealtimeEngine,
+          startRealtimeEngine: vi.fn() as unknown as typeof startMeetingRealtimeEngine,
+        },
+      });
+      const deadline = Date.now() + 30;
+      const attempt = transport.launchOnNode({
+        config,
+        deadline,
+        fullConfig: { transcripts: { enabled: false } } as OpenClawConfig,
+        logger,
+        meetingSessionId: "deadline-node-session",
+        mode: "agent",
+        runtime: { nodes: { invoke } } as unknown as PluginRuntime,
+        url: "https://example.test/meeting",
+      });
+      const outcome = await Promise.race([
+        attempt.then(
+          () => "completed",
+          (error: unknown) => String(error),
+        ),
+        new Promise<string>((resolve) =>
+          setTimeout(() => resolve("watchdog: node RPC outlived deadline"), 100),
+        ),
+      ]);
+
+      expect(outcome).toContain("Meeting browser recovery timed out.");
+      const stalledCall = invoke.mock.calls.find(
+        ([request]) =>
+          request.params &&
+          typeof request.params === "object" &&
+          (request.params as { action?: string }).action === stalledAction,
+      )?.[0];
+      expect(stalledCall?.timeoutMs).toBeGreaterThan(0);
+      expect(stalledCall?.timeoutMs).toBeLessThanOrEqual(30);
+    },
+  );
+});
+
 describe.each(cases)("$name Chrome transport parity", (testCase) => {
   beforeEach(() => {
     vi.clearAllMocks();

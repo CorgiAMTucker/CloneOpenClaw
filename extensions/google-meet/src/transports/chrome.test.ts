@@ -672,4 +672,58 @@ describe("google meet chrome transport", () => {
     expect(startRequest.timeoutMs).toBeGreaterThan(0);
     expect(startRequest.timeoutMs).toBeLessThanOrEqual(5_000);
   });
+
+  it("bounds node setup by the remaining probe deadline", async () => {
+    const setupCalls: Array<Record<string, unknown>> = [];
+    const invoke = vi.fn(async (request: Record<string, unknown>) => {
+      const requestParams = request.params as Record<string, unknown> | undefined;
+      if (requestParams?.action === "setup") {
+        setupCalls.push(request);
+        return await new Promise<never>(() => {});
+      }
+      return { payload: { ok: true } };
+    });
+    const runtime = {
+      nodes: {
+        list: vi.fn(async () => ({
+          nodes: [
+            {
+              nodeId: "meet-node",
+              connected: true,
+              commands: ["googlemeet.chrome", "browser.proxy"],
+            },
+          ],
+        })),
+        invoke,
+      },
+    } as unknown as PluginRuntime;
+    const deadline = Date.now() + 30;
+    const attempt = launchChromeMeetOnNode({
+      runtime,
+      config: {
+        ...resolveGoogleMeetConfig({}),
+        chrome: { ...resolveGoogleMeetConfig({}).chrome, joinTimeoutMs: 30_000 },
+      },
+      fullConfig: {},
+      meetingSessionId: "deadline-setup-session",
+      mode: "agent",
+      url: "https://meet.google.com/abc-defg-hij",
+      logger,
+      deadline,
+    });
+    const outcome = await Promise.race([
+      attempt.then(
+        () => "completed",
+        (error: unknown) => String(error),
+      ),
+      new Promise<string>((resolve) =>
+        setTimeout(() => resolve("watchdog: node setup outlived deadline"), 100),
+      ),
+    ]);
+
+    expect(outcome).toContain("Meeting browser recovery timed out.");
+    expect(setupCalls).toHaveLength(1);
+    expect(setupCalls[0]?.timeoutMs).toBeGreaterThan(0);
+    expect(setupCalls[0]?.timeoutMs).toBeLessThanOrEqual(30);
+  });
 });

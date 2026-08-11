@@ -354,27 +354,35 @@ export async function launchChromeMeetOnNode(params: {
       }`,
     );
   }
-  const setup = MeetingPlatformAdapter.isTalkBackMode(params.mode)
-    ? parseNodeStartResult(
-        await params.runtime.nodes.invoke({
-          nodeId,
-          command: GOOGLE_MEET_NODE_COMMAND,
-          params: {
-            action: "setup",
-            audioBackend: params.config.chrome.audioBackend,
-            audioFormat: params.config.chrome.audioFormat,
-            audioBufferBytes: params.config.chrome.audioBufferBytes,
-            ...(params.config.chrome.audioInputCommandOverride
-              ? { audioInputCommand: params.config.chrome.audioInputCommandOverride }
-              : {}),
-            ...(params.config.chrome.audioOutputCommandOverride
-              ? { audioOutputCommand: params.config.chrome.audioOutputCommandOverride }
-              : {}),
-          },
-          timeoutMs: 12_000,
-        }),
-      )
+  const setupTimeoutMs = MeetingPlatformAdapter.isTalkBackMode(params.mode)
+    ? Math.min(12_000, remainingMeetingBrowserDeadlineMs(params.deadline) ?? 12_000)
     : undefined;
+  const setup =
+    setupTimeoutMs === undefined
+      ? undefined
+      : parseNodeStartResult(
+          await waitForMeetingBrowserDeadline(
+            async () =>
+              await params.runtime.nodes.invoke({
+                nodeId,
+                command: GOOGLE_MEET_NODE_COMMAND,
+                params: {
+                  action: "setup",
+                  audioBackend: params.config.chrome.audioBackend,
+                  audioFormat: params.config.chrome.audioFormat,
+                  audioBufferBytes: params.config.chrome.audioBufferBytes,
+                  ...(params.config.chrome.audioInputCommandOverride
+                    ? { audioInputCommand: params.config.chrome.audioInputCommandOverride }
+                    : {}),
+                  ...(params.config.chrome.audioOutputCommandOverride
+                    ? { audioOutputCommand: params.config.chrome.audioOutputCommandOverride }
+                    : {}),
+                },
+                timeoutMs: setupTimeoutMs,
+              }),
+            params.deadline,
+          ),
+        );
   const browserControl = await openMeetWithBrowserProxy({
     runtime: params.runtime,
     nodeId,
