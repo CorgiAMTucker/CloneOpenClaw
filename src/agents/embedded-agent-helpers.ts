@@ -21,7 +21,6 @@ export {
   formatAssistantErrorText,
   formatUserFacingAssistantErrorText,
   GENERIC_ASSISTANT_ERROR_TEXT,
-  SYNTHESIZED_TIMEOUT_ERROR_TEXT,
 } from "./embedded-agent-helpers/error-text.js";
 export {
   parseImageDimensionError,

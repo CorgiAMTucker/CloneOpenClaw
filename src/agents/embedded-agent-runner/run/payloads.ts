@@ -42,8 +42,8 @@ import {
   isRawApiErrorPayload,
   isTimeoutErrorMessage,
   normalizeTextForComparison,
-  SYNTHESIZED_TIMEOUT_ERROR_TEXT,
 } from "../../embedded-agent-helpers.js";
+import { SYNTHESIZED_TIMEOUT_ERROR_TEXT } from "../../embedded-agent-helpers/error-text.js";
 import type {
   MessagingToolSend,
   MessagingToolSourceReplyPayload,
