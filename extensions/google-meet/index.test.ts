@@ -5564,12 +5564,13 @@ describe("google-meet plugin", () => {
     try {
       const startedAt = Date.now();
       await runtime.testListen({ url: MEET_URL, mode: "transcribe", timeoutMs: 100 });
+      const finishedAt = Date.now();
 
       expect(joinForProbe).toHaveBeenCalled();
       expect(publicJoin).not.toHaveBeenCalled();
       const forwardedDeadline = refreshForProbe.mock.calls[0]?.[2];
-      expect(forwardedDeadline).toBeGreaterThanOrEqual(startedAt);
-      expect(forwardedDeadline).toBeLessThanOrEqual(startedAt + 100);
+      expect(forwardedDeadline).toBeGreaterThanOrEqual(startedAt + 100);
+      expect(forwardedDeadline).toBeLessThanOrEqual(finishedAt + 100);
     } finally {
       refreshForProbe.mockRestore();
       joinForProbe.mockRestore();
