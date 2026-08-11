@@ -257,6 +257,45 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
     expect(mocks.createBundleLspToolRuntime).not.toHaveBeenCalled();
   });
 
+  it.each([
+    {
+      name: "disableTools",
+      mutate: (input: Parameters<typeof prepareEmbeddedAttemptBundleTools>[0]) => {
+        input.attempt.disableTools = true;
+      },
+    },
+    {
+      name: "raw-model runs",
+      mutate: (input: Parameters<typeof prepareEmbeddedAttemptBundleTools>[0]) => {
+        input.isRawModelRun = true;
+      },
+    },
+    {
+      name: "toolsEnabled=false",
+      mutate: (input: Parameters<typeof prepareEmbeddedAttemptBundleTools>[0]) => {
+        input.preparedToolBase.toolsEnabled = false;
+      },
+    },
+  ])("skips session MCP discovery for $name attempts", async (testCase) => {
+    const input = createInput([], []);
+    input.attempt.config = {
+      mcp: {
+        servers: {
+          "hzr-oa": {
+            transport: "streamable-http",
+            url: "https://mcp.example/hzr-oa",
+          },
+        },
+      },
+    };
+    testCase.mutate(input);
+
+    await prepareEmbeddedAttemptBundleTools(input);
+
+    expect(mocks.loadSessionMcpConfig).not.toHaveBeenCalled();
+    expect(mocks.getOrCreateSessionMcpRuntime).not.toHaveBeenCalled();
+  });
+
   it("refreshes spawned-child inheritance after authorized MCP tools materialize", async () => {
     const inheritedToolAllowlist = ["sessions_spawn"];
     mocks.getOrCreateSessionMcpRuntime.mockResolvedValue({});

@@ -95,10 +95,19 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     bundleMetadataSnapshot?.pluginIds === undefined
       ? bundleMetadataSnapshot?.manifestRegistry
       : undefined;
+  // Match shouldCreateBundleMcpRuntimeForAttempt's no-tools exits before any
+  // session MCP discovery. Discovery merges configured + bundled servers and
+  // must not run for toolsEnabled=false, disableTools, or raw-model attempts.
+  const mcpDiscoveryAllowed =
+    toolsEnabled &&
+    !params.attempt.disableTools &&
+    !params.isRawModelRun &&
+    !params.attempt.forceRestartSafeTools &&
+    !params.attempt.forceCodeModeReconciliationTools;
   // Safe-name assignment must match getOrCreateSessionMcpRuntime: the merged
   // enabled bundle + configured server map (declaration order), not user keys alone.
   const mergedMcpServerNames =
-    !params.attempt.forceRestartSafeTools && configuredMcpServerNames.length > 0
+    mcpDiscoveryAllowed && configuredMcpServerNames.length > 0
       ? Object.keys(
           loadSessionMcpConfig({
             workspaceDir: params.effectiveWorkspace,
@@ -110,8 +119,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
         )
       : Object.keys(configuredMcpServers ?? {});
   const bundleMcpEnabled =
-    !params.attempt.forceRestartSafeTools &&
-    !params.attempt.forceCodeModeReconciliationTools &&
+    mcpDiscoveryAllowed &&
     shouldCreateBundleMcpRuntimeForAttempt({
       toolsEnabled,
       disableTools: params.attempt.disableTools || params.isRawModelRun,
