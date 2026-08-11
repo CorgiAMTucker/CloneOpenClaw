@@ -81,8 +81,12 @@ describe("preseeded workspace bootstrap", () => {
       name: DEFAULT_IDENTITY_FILENAME,
       content: "# IDENTITY.md\n\n- **Name:** Skills\n",
     });
-    await fs.mkdir(path.join(tempDir, "skills"), { recursive: true });
-    await fs.writeFile(path.join(tempDir, "skills", "example.md"), "# Example Skill\n");
+    // The production predicate (hasWorkspaceSkillEvidence) only recognizes a
+    // skill directory that contains SKILL.md; a flat skills/example.md would
+    // never be treated as evidence, so this fixture must use skills/<name>/SKILL.md
+    // to genuinely exercise the includeSkills:false completion gate.
+    await fs.mkdir(path.join(tempDir, "skills", "example"), { recursive: true });
+    await fs.writeFile(path.join(tempDir, "skills", "example", "SKILL.md"), "# Example Skill\n");
     mergeWorkspaceSetupState(tempDir, { bootstrapSeededAt: new Date().toISOString() }, 1_000);
 
     await ensureAgentWorkspace({ dir: tempDir, ensureBootstrapFiles: true });
