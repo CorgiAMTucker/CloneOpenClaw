@@ -1,10 +1,10 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withTestTimeout } from "../../../test/helpers/promise.js";
+import { cleanupTempDirs, makeTempDir } from "../../../test/helpers/temp-dir.js";
 import type { MsgContext } from "../../auto-reply/templating.js";
 import {
   onInternalSessionTranscriptUpdate,
@@ -17,6 +17,10 @@ import {
   openOpenClawAgentDatabase,
   resolveOpenClawAgentSqlitePath,
 } from "../../state/openclaw-agent-db.js";
+import {
+  closeOpenClawStateDatabaseForTest,
+  isOpenClawStateDatabaseOpen,
+} from "../../state/openclaw-state-db.js";
 import { appendSqliteTrajectoryRuntimeEvents } from "../../trajectory/runtime-store.sqlite.js";
 import type { TrajectoryEvent } from "../../trajectory/types.js";
 import {
@@ -61,7 +65,6 @@ import {
   resolveSessionEntryCandidateTarget,
   resolveSessionEntrySelection,
   resolveSessionTranscriptReadTarget,
-  resolveSessionTranscriptRuntimeReadTarget,
   resolveSessionTranscriptRuntimeTarget,
   trimSessionTranscriptForManualCompact,
   updateSessionEntry,
@@ -69,25 +72,26 @@ import {
   upsertSessionEntry,
 } from "./session-accessor.js";
 import {
-  readSqliteSessionEntryCount,
-  readSqliteSessionEntryKeys,
+  readSessionEntryCount,
+  readSessionEntryKeys,
 } from "./session-accessor.sqlite-entry-store.js";
-import { applySqliteSessionEntryCanonicalReplacements } from "./session-accessor.sqlite-replacement-projection.js";
+import { loadExactSessionEntry, replaceSessionEntrySync } from "./session-accessor.sqlite-entry.js";
+import { importSqliteSessionRows } from "./session-accessor.sqlite-import.js";
+import { applySessionEntryCanonicalReplacements } from "./session-accessor.sqlite-replacement-projection.js";
 import {
-  applySqliteSessionEntryLifecycleMutation,
-  appendSqliteTranscriptEventSync,
-  deleteSqliteSessionEntryLifecycle,
-  importSqliteSessionRows,
-  loadExactSqliteSessionEntry,
-  replaceSqliteSessionEntrySync,
-  replaceSqliteTranscriptEvents,
-  trimSqliteTranscriptForManualCompact,
-} from "./session-accessor.sqlite.js";
+  appendTranscriptEventSync,
+  replaceTranscriptEvents,
+  trimTranscriptForManualCompact,
+} from "./session-accessor.sqlite-transcript-write.js";
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
-import { withOwnedSessionTranscriptWrites } from "./transcript-write-context.js";
+import {
+  SessionTranscriptWriterClaimReboundError,
+  withOwnedSessionTranscriptWrites,
+} from "./transcript-write-context.js";
 import type { InternalSessionEntry, SessionEntry } from "./types.js";
 
 const cleanupArchivedSessionTranscriptsMock = vi.hoisted(() => vi.fn(async () => {}));
+const tempDirs: string[] = [];
 
 vi.mock("../../gateway/session-archive.runtime.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../gateway/session-archive.runtime.js")>();
@@ -127,6 +131,8 @@ describe("session accessor seam", () => {
   let tempDir: string;
   let storePath: string;
   let transcriptPath: string;
+  let cleanupProbeDatabasePath = "";
+  let cleanupProbeRoot = "";
 
   function loadMainInitializationSnapshot(sessionKey: string) {
     return loadReplySessionInitializationSnapshot({ agentId: "main", sessionKey, storePath });
@@ -134,18 +140,38 @@ describe("session accessor seam", () => {
 
   beforeEach(() => {
     cleanupArchivedSessionTranscriptsMock.mockReset();
-    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-session-accessor-"));
+    tempDir = makeTempDir(tempDirs, "openclaw-session-accessor-");
     storePath = path.join(tempDir, "sessions.json");
     transcriptPath = path.join(tempDir, "session.jsonl");
   });
 
   afterEach(() => {
-    fs.rmSync(tempDir, { recursive: true, force: true });
+    closeOpenClawAgentDatabasesForTest();
+    closeOpenClawStateDatabaseForTest();
+    cleanupTempDirs(tempDirs);
   });
 
-  it("exposes the canonical SQLite session lifecycle owners", () => {
-    expect(applySessionEntryLifecycleMutation).toBe(applySqliteSessionEntryLifecycleMutation);
-    expect(deleteSessionEntryLifecycle).toBe(deleteSqliteSessionEntryLifecycle);
+  describe.sequential("session database teardown boundary", () => {
+    it("opens cached agent and shared-state handles", async () => {
+      await replaceSessionEntry(
+        { agentId: "main", sessionKey: "agent:main:cleanup-probe", storePath },
+        { sessionId: "cleanup-probe", updatedAt: 1 },
+      );
+      cleanupProbeDatabasePath = expectDefined(
+        resolveSqliteTargetFromSessionStorePath(storePath, { agentId: "main" }).path,
+        "cleanup probe database path",
+      );
+      cleanupProbeRoot = tempDir;
+
+      expect(isOpenClawAgentDatabaseOpen(cleanupProbeDatabasePath)).toBe(true);
+      expect(isOpenClawStateDatabaseOpen()).toBe(true);
+    });
+
+    it("releases both cache owners before the next test", () => {
+      expect(isOpenClawAgentDatabaseOpen(cleanupProbeDatabasePath)).toBe(false);
+      expect(isOpenClawStateDatabaseOpen()).toBe(false);
+      expect(fs.existsSync(cleanupProbeRoot)).toBe(false);
+    });
   });
 
   it("returns typed sync event append outcomes for missing, rebound, and duplicate rows", async () => {
@@ -157,7 +183,7 @@ describe("session accessor seam", () => {
     };
     const event = { type: "custom", id: "typed-event", timestamp: 1 };
 
-    expect(appendSqliteTranscriptEventSync(scope, event)).toEqual({
+    expect(appendTranscriptEventSync(scope, event)).toEqual({
       ok: false,
       error: {
         code: "session-entry-missing",
@@ -167,7 +193,7 @@ describe("session accessor seam", () => {
     });
 
     await upsertSessionEntry(scope, { sessionId: "replacement-session", updatedAt: 1 });
-    expect(appendSqliteTranscriptEventSync(scope, event)).toEqual({
+    expect(appendTranscriptEventSync(scope, event)).toEqual({
       ok: false,
       error: {
         actualSessionId: "replacement-session",
@@ -178,8 +204,8 @@ describe("session accessor seam", () => {
     });
 
     await upsertSessionEntry(scope, { sessionId: scope.sessionId, updatedAt: 2 });
-    expect(appendSqliteTranscriptEventSync(scope, event)).toEqual({ ok: true, value: true });
-    expect(appendSqliteTranscriptEventSync(scope, event)).toEqual({ ok: true, value: false });
+    expect(appendTranscriptEventSync(scope, event)).toEqual({ ok: true, value: true });
+    expect(appendTranscriptEventSync(scope, event)).toEqual({ ok: true, value: false });
   });
 
   it("loads, lists, and patches session entries without exposing the file store shape", async () => {
@@ -253,7 +279,7 @@ describe("session accessor seam", () => {
       { sessionKey: "agent:main:logical-entry", storePath },
       { sessionId: "logical-entry-session", updatedAt: 10 },
     );
-    await replaceSqliteTranscriptEvents(
+    await replaceTranscriptEvents(
       {
         agentId: "main",
         sessionId: "transcript-only-session",
@@ -268,8 +294,8 @@ describe("session accessor seam", () => {
     );
     const database = openOpenClawAgentDatabase({ agentId: "main", path: databasePath });
 
-    expect(readSqliteSessionEntryCount(database)).toBe(1);
-    expect(readSqliteSessionEntryKeys(database)).toEqual(["agent:main:logical-entry"]);
+    expect(readSessionEntryCount(database)).toBe(1);
+    expect(readSessionEntryKeys(database)).toEqual(["agent:main:logical-entry"]);
     expect(countSessionEntryRowsReadOnly({ agentId: "main", storePath })).toBe(2);
   });
 
@@ -534,7 +560,7 @@ describe("session accessor seam", () => {
       { sessionKey: "agent:main:main", storePath },
       { sessionId: "session-events", updatedAt: 10 },
     );
-    await replaceSqliteTranscriptEvents(
+    await replaceTranscriptEvents(
       { agentId: "main", sessionId: "session-events", sessionKey: "agent:main:main", storePath },
       [header, message],
     );
@@ -561,7 +587,7 @@ describe("session accessor seam", () => {
       { sessionKey: "agent:main:main", storePath },
       { sessionId: "session-find", updatedAt: 10 },
     );
-    await replaceSqliteTranscriptEvents(
+    await replaceTranscriptEvents(
       { agentId: "main", sessionId: "session-find", sessionKey: "agent:main:main", storePath },
       [header, older, newer],
     );
@@ -578,7 +604,7 @@ describe("session accessor seam", () => {
     expect(found).toEqual({ event: newer });
     expect(seen).toEqual([newer]);
 
-    await replaceSqliteTranscriptEvents(
+    await replaceTranscriptEvents(
       { agentId: "main", sessionId: "session-falsy", sessionKey: "agent:main:falsy", storePath },
       [false],
     );
@@ -1352,7 +1378,7 @@ describe("session accessor seam", () => {
       sessionKey: "agent:main:telegram:group:1:topic:4",
       storePath,
     };
-    await replaceSqliteTranscriptEvents(scope, [
+    await replaceTranscriptEvents(scope, [
       { type: "session", version: 3, id: scope.sessionId },
       {
         type: "message",
@@ -2175,7 +2201,7 @@ describe("session accessor seam", () => {
 
   it("inserts and canonically rekeys through the bulk replacement owner", async () => {
     const insertedKey = "agent:main:replacement-insert";
-    await applySqliteSessionEntryCanonicalReplacements({
+    await applySessionEntryCanonicalReplacements({
       sessionKeys: [insertedKey],
       storePath,
       update: () => ({
@@ -2214,7 +2240,7 @@ describe("session accessor seam", () => {
       .run(previousKey, "member-1", "test", 1);
     const identityListener = vi.fn();
     const unsubscribe = onSessionIdentityMutation(identityListener);
-    await applySqliteSessionEntryCanonicalReplacements({
+    await applySessionEntryCanonicalReplacements({
       sessionKeys: [canonicalKey, previousKey],
       storePath,
       update: (entries) => ({
@@ -2263,7 +2289,7 @@ describe("session accessor seam", () => {
     );
     const snapshot = () =>
       [visibleKey, internalKey].map((sessionKey) =>
-        loadExactSqliteSessionEntry({ sessionKey, storePath }),
+        loadExactSessionEntry({ sessionKey, storePath }),
       );
     const before = snapshot();
     const identityListener = vi.fn();
@@ -2283,7 +2309,7 @@ describe("session accessor seam", () => {
         },
       ]) {
         await expect(
-          applySqliteSessionEntryCanonicalReplacements({
+          applySessionEntryCanonicalReplacements({
             sessionKeys: [visibleKey, internalKey],
             storePath,
             update: () => ({ replacements: [replacement], result: undefined }),
@@ -2341,7 +2367,7 @@ describe("session accessor seam", () => {
 
     try {
       await expect(
-        applySqliteSessionEntryCanonicalReplacements({
+        applySessionEntryCanonicalReplacements({
           sessionKeys: [exactKey, canonicalKey, previousKey],
           storePath,
           update: (entries) => ({
@@ -2415,7 +2441,7 @@ describe("session accessor seam", () => {
     await plannerStarted;
     let replacementError: unknown;
     try {
-      replaceSqliteSessionEntrySync(scope, {
+      replaceSessionEntrySync(scope, {
         model: "newer",
         sessionId: "replacement-prepare",
         updatedAt: 20,
@@ -2516,7 +2542,7 @@ describe("session accessor seam", () => {
     await builderStarted;
     let replacementError: unknown;
     try {
-      replaceSqliteSessionEntrySync(scope, {
+      replaceSessionEntrySync(scope, {
         model: "newer",
         sessionId: "lifecycle-stale",
         updatedAt: 20,
@@ -2553,7 +2579,7 @@ describe("session accessor seam", () => {
       sessionId: scope.sessionId,
       updatedAt: 10,
     });
-    await replaceSqliteTranscriptEvents(scope, [
+    await replaceTranscriptEvents(scope, [
       {
         id: "event-1",
         message: { role: "user", content: "keep me" },
@@ -2731,9 +2757,9 @@ describe("session accessor seam", () => {
         message: { role: "user", content: `message ${index}`, timestamp: index },
       })),
     ];
-    await replaceSqliteTranscriptEvents(
+    await replaceTranscriptEvents(
       scope,
-      transcriptRecords as Parameters<typeof replaceSqliteTranscriptEvents>[1],
+      transcriptRecords as Parameters<typeof replaceTranscriptEvents>[1],
     );
     const updates: unknown[] = [];
     const unsubscribe = onSessionTranscriptUpdate((update) => updates.push(update));
@@ -2786,10 +2812,7 @@ describe("session accessor seam", () => {
     };
     const records = createManualCompactRecords(sessionId);
     await upsertSessionEntry(scope, { sessionId, updatedAt: 1 });
-    await replaceSqliteTranscriptEvents(
-      scope,
-      records as Parameters<typeof replaceSqliteTranscriptEvents>[1],
-    );
+    await replaceTranscriptEvents(scope, records as Parameters<typeof replaceTranscriptEvents>[1]);
     const archiveDirPath = path.join(stateDir, "agents", "main", "sessions");
     fs.writeFileSync(archiveDirPath, "not a directory");
 
@@ -2801,7 +2824,7 @@ describe("session accessor seam", () => {
 
   it("keeps no-op manual compaction tolerant of a missing current session entry", async () => {
     await expect(
-      trimSqliteTranscriptForManualCompact(
+      trimTranscriptForManualCompact(
         {
           agentId: "main",
           sessionId: "99999999-9999-4999-8999-999999999999",
@@ -2831,10 +2854,7 @@ describe("session accessor seam", () => {
       totalTokensFresh: true,
       updatedAt: 100,
     });
-    await replaceSqliteTranscriptEvents(
-      scope,
-      records as Parameters<typeof replaceSqliteTranscriptEvents>[1],
-    );
+    await replaceTranscriptEvents(scope, records as Parameters<typeof replaceTranscriptEvents>[1]);
     const entryBeforeCompact = loadSessionEntry(scope);
     const databasePath = expectDefined(
       resolveSqliteTargetFromSessionStorePath(storePath, { agentId: "main" }).path,
@@ -2895,10 +2915,7 @@ describe("session accessor seam", () => {
         ? { sessionId, totalTokens: 30, totalTokensFresh: true, updatedAt: 100 }
         : { sessionId, updatedAt: 1 },
     );
-    await replaceSqliteTranscriptEvents(
-      scope,
-      records as Parameters<typeof replaceSqliteTranscriptEvents>[1],
-    );
+    await replaceTranscriptEvents(scope, records as Parameters<typeof replaceTranscriptEvents>[1]);
     const existingArchive = path.join(tempDir, `${sessionId}.jsonl.bak.preexisting`);
     if (reuseArchive) {
       fs.writeFileSync(existingArchive, archiveContent);
@@ -2909,11 +2926,11 @@ describe("session accessor seam", () => {
         ? "SQLite session state changed while preparing session.transcript.manual-compact"
         : `SQLite transcript changed while preparing rewrite for ${sessionId}`;
     await expect(
-      trimSqliteTranscriptForManualCompact(
+      trimTranscriptForManualCompact(
         scope,
         (lines) => {
           if (conflict === "metadata") {
-            replaceSqliteSessionEntrySync(scope, {
+            replaceSessionEntrySync(scope, {
               label: "concurrent metadata",
               sessionId,
               totalTokens: 40,
@@ -2921,7 +2938,7 @@ describe("session accessor seam", () => {
               updatedAt: 200,
             });
           } else {
-            appendSqliteTranscriptEventSync(scope, {
+            appendTranscriptEventSync(scope, {
               type: "custom",
               id: "late-append",
               timestamp: "2026-06-19T12:00:09.000Z",
@@ -3019,10 +3036,7 @@ describe("session accessor seam", () => {
       },
     ];
     await upsertSessionEntry(scope, { sessionFile, sessionId, updatedAt: 1 });
-    await replaceSqliteTranscriptEvents(
-      scope,
-      records as Parameters<typeof replaceSqliteTranscriptEvents>[1],
-    );
+    await replaceTranscriptEvents(scope, records as Parameters<typeof replaceTranscriptEvents>[1]);
 
     await expect(
       trimSessionTranscriptForManualCompact(scope, { maxLines: 5 }),
@@ -3125,7 +3139,7 @@ describe("session accessor seam", () => {
         sessionId: scope.sessionId,
         updatedAt: 10,
       });
-      await replaceSqliteTranscriptEvents(scope, [
+      await replaceTranscriptEvents(scope, [
         { type: "session", version: 3, id: scope.sessionId },
         {
           type: "message",
@@ -3912,7 +3926,7 @@ describe("session accessor seam", () => {
     await predicateStarted;
     let replacementError: unknown;
     try {
-      replaceSqliteSessionEntrySync(scope, {
+      replaceSessionEntrySync(scope, {
         lifecycleRevision: "replacement-revision",
         sessionId: "session-predicate-replacement",
         updatedAt: 20,
@@ -4023,7 +4037,7 @@ describe("session accessor seam", () => {
     });
 
     await predicateStarted;
-    replaceSqliteSessionEntrySync(scope, {
+    replaceSessionEntrySync(scope, {
       abortedLastRun: false,
       restartRecoveryDeliveryRunId: "new-run",
       restartRecoveryDeliverySourceRunId: "new-run",
@@ -4085,7 +4099,7 @@ describe("session accessor seam", () => {
     await expect(loadTranscriptEvents(scope)).resolves.toEqual([]);
   });
 
-  it("routes SQLite transcript turn appends through an active owned target lock", async () => {
+  it("routes SQLite transcript turn appends through an active owned write context", async () => {
     const scope = {
       agentId: "main",
       sessionFile: transcriptPath,
@@ -4093,20 +4107,16 @@ describe("session accessor seam", () => {
       sessionKey: "agent:main:owned-publish",
       storePath,
     };
-    const publishOptions: Array<boolean | undefined> = [];
-    const publishedEntryBatches: unknown[][] = [];
+    let ownedWriteCount = 0;
 
     await withOwnedSessionTranscriptWrites(
       {
         sessionFile: scope.sessionKey,
         sessionKey: scope.sessionKey,
         sessionTarget: scope,
-        assertOwned: () => undefined,
-        withSessionWriteLock: async (run, options) => {
-          publishOptions.push(options?.publishOwnedWrite);
-          const result = await run();
-          publishedEntryBatches.push([...(options?.resolvePublishedEntries?.(result) ?? [])]);
-          return result;
+        withTranscriptWrite: async (run) => {
+          ownedWriteCount += 1;
+          return await run();
         },
       },
       async () =>
@@ -4127,39 +4137,44 @@ describe("session accessor seam", () => {
         }),
     );
 
-    expect(publishOptions).toEqual([undefined]);
-    expect(publishedEntryBatches).toEqual([[]]);
+    expect(ownedWriteCount).toBe(1);
     await expect(loadTranscriptEvents(scope)).resolves.toHaveLength(2);
   });
 
-  it("fences matching sync transcript and entry writes before SQLite mutation", async () => {
+  it("fences matching sync transcript mutations with the admitted writer claim", async () => {
     const scope = {
       agentId: "main",
       sessionId: "session-owned-fence",
       sessionKey: "agent:main:owned-fence",
       storePath,
     };
-    const stale = new Error("lease lost");
+    replaceSessionEntrySync(scope, {
+      activeWriterRunId: "current-run",
+      sessionId: scope.sessionId,
+      updatedAt: 1,
+    } as InternalSessionEntry);
 
     await withOwnedSessionTranscriptWrites(
       {
         sessionFile: scope.sessionKey,
         sessionKey: scope.sessionKey,
-        sessionTarget: scope,
-        assertOwned: () => {
-          throw stale;
+        sessionTarget: {
+          ...scope,
+          expectedWriterRunId: "superseded-run",
         },
-        withSessionWriteLock: async (run) => await run(),
+        withTranscriptWrite: async (run) => await run(),
       },
       async () => {
-        expect(() =>
-          ensureSessionEntrySync(scope, { sessionId: scope.sessionId, updatedAt: 1 }),
-        ).toThrow(stale);
-        expect(() => replaceTranscriptEventsSync(scope, [])).toThrow(stale);
+        expect(ensureSessionEntrySync(scope, { sessionId: scope.sessionId, updatedAt: 2 })).toBe(
+          true,
+        );
+        expect(() => replaceTranscriptEventsSync(scope, [])).toThrow(
+          SessionTranscriptWriterClaimReboundError,
+        );
       },
     );
 
-    expect(loadSessionEntry(scope)).toBeUndefined();
+    expect(loadSessionEntry(scope)?.updatedAt).toBe(1);
     await expect(loadTranscriptEvents(scope)).resolves.toEqual([]);
   });
 
@@ -4178,7 +4193,7 @@ describe("session accessor seam", () => {
       updatedAt: 10,
     });
 
-    const readTarget = await resolveSessionTranscriptRuntimeReadTarget(scope);
+    const readTarget = await resolveSessionTranscriptRuntimeTarget(scope);
     const writeTarget = await resolveSessionTranscriptRuntimeTarget(scope);
 
     expect(readTarget).toEqual(scope);
@@ -4200,7 +4215,7 @@ describe("session accessor seam", () => {
     });
 
     expect(
-      loadExactSqliteSessionEntry({
+      loadExactSessionEntry({
         agentId: "main",
         sessionKey,
         storePath,
@@ -4220,7 +4235,7 @@ describe("session accessor seam", () => {
       sessionId: scope.sessionId,
       updatedAt: 10,
     });
-    await replaceSqliteTranscriptEvents(scope, [
+    await replaceTranscriptEvents(scope, [
       { sessionId: scope.sessionId, type: "session" },
       { timestamp: "1970-01-01T00:00:00.001Z", type: "custom" },
     ]);
@@ -4246,7 +4261,7 @@ describe("session accessor seam", () => {
     expect(imported.lastMutationAtMs).toBe(replaced.lastMutationAtMs);
     expect(imported.lastObservedMutationAtMs).toBe(replaced.lastMutationAtMs);
 
-    await replaceSqliteTranscriptEvents(scope, []);
+    await replaceTranscriptEvents(scope, []);
 
     const cleared = readTranscriptStatsSync(scope);
     dateNow.mockRestore();
@@ -4284,7 +4299,7 @@ describe("session accessor seam", () => {
     });
     expect(readGeneration()?.generation).toBe(first);
 
-    await replaceSqliteTranscriptEvents(scope, [
+    await replaceTranscriptEvents(scope, [
       { sessionId: scope.sessionId, type: "session" },
       { id: "replacement", parentId: null, type: "custom" },
     ]);
@@ -4292,7 +4307,7 @@ describe("session accessor seam", () => {
     expect(replaced).toMatch(/^[0-9a-f]{32}$/);
     expect(replaced).not.toBe(first);
 
-    await replaceSqliteTranscriptEvents(scope, []);
+    await replaceTranscriptEvents(scope, []);
     expect(readGeneration()?.generation).not.toBe(replaced);
   });
 
