@@ -297,7 +297,7 @@ function matchesConfiguredMcpServerAllowlist(
     if (!safeRaw) {
       continue;
     }
-    const safeName = normalizeToolName(safeRaw);
+    const safeName = normalizeToolPolicyName(safeRaw);
     if (!safeName) {
       continue;
     }
