@@ -9,8 +9,10 @@ export function resolveMemorySearchAbortError(signal: AbortSignal): Error {
 
 // The deadline owner is the only place that knows a failure is this tool's own
 // timeout: a provider is free to emit the same text, and the catch path has
-// flattened both to a string before recovery guidance is chosen.
-const MEMORY_SEARCH_DEADLINE = Symbol.for("openclaw.memory-core.search-deadline");
+// flattened both to a string before recovery guidance is chosen. The brand is
+// module-private and deliberately not in the global symbol registry, so no
+// other code in the process can mark its own failure as this deadline.
+const MEMORY_SEARCH_DEADLINE = Symbol("openclaw.memory-core.search-deadline");
 
 function createMemorySearchTimeoutError(timeoutMs: number): Error {
   const error = new Error(`memory_search timed out after ${Math.round(timeoutMs / 1000)}s`);
