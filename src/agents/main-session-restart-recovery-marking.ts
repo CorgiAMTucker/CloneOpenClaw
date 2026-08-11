@@ -96,12 +96,12 @@ export async function markRestartAbortedMainSessions(params: {
   const sessionKeys = normalizeStringSet(params.sessionKeys);
   const sessionIds = normalizeStringSet(params.sessionIds);
   const preferSessionIdMatch = sessionIds.size > 0;
-  const activeSessionRefs = new Set(
-    [...(params.activeSessionRefs ?? [])].flatMap(({ sessionKey, sessionId }) => {
+  const activeSessionRefs = [...(params.activeSessionRefs ?? [])].flatMap(
+    ({ sessionKey, sessionId }) => {
       const normalizedKey = sessionKey.trim();
       const normalizedId = sessionId.trim();
-      return normalizedKey && normalizedId ? [`${normalizedKey}\u0000${normalizedId}`] : [];
-    }),
+      return normalizedKey && normalizedId ? [[normalizedKey, normalizedId] as const] : [];
+    },
   );
   const activeRuns = [...(params.activeRuns ?? [])]
     .map((run) => ({
@@ -186,8 +186,12 @@ export async function markRestartAbortedMainSessions(params: {
           return undefined;
         }
         const matches =
-          activeSessionRefs.has(`${sessionKey}\u0000${entry.sessionId}`) ||
-          (typeof entry.sessionId === "string" && sessionIds.has(entry.sessionId))
+          activeSessionRefs.some(
+            ([activeKey, activeId]) => activeKey === sessionKey && activeId === entry.sessionId,
+          ) ||
+          (typeof entry.sessionId === "string" &&
+            !activeSessionRefs.some(([, activeId]) => activeId === entry.sessionId) &&
+            sessionIds.has(entry.sessionId))
             ? true
             : !preferSessionIdMatch && sessionKeys.has(sessionKey);
         if (!matches) {
