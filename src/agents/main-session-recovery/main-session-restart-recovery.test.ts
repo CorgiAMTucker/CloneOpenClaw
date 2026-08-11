@@ -590,6 +590,34 @@ describe("main-session-restart-recovery", () => {
     expect(staleStore[staleWhatsappKey]?.abortedLastRun).toBeUndefined();
   });
 
+  it.each([
+    { name: "with aggregate session keys", includeSessionKeys: true },
+    { name: "as the only active-session input", includeSessionKeys: false },
+  ])("treats paired refs as authoritative $name", async ({ includeSessionKeys }) => {
+    const staleSessionsDir = await makeSessionsDir();
+    const activeStorePath = path.join(tmpDir, "custom-active", "sessions.json");
+    const activeKey = "agent:main:telegram:direct:test";
+    await writeStorePath(activeStorePath, {
+      [activeKey]: runningSessionEntry("active-session"),
+    });
+    await writeStore(staleSessionsDir, {
+      [activeKey]: runningSessionEntry("stale-session"),
+    });
+
+    const result = await markRestartAbortedMainSessions({
+      cfg: { session: { store: activeStorePath } },
+      stateDir: tmpDir,
+      sessionKeys: includeSessionKeys ? [activeKey] : undefined,
+      activeSessionRefs: [{ sessionKey: activeKey, sessionId: "active-session" }],
+    });
+
+    const activeStore = readStore(activeStorePath);
+    const staleStore = readStore(path.join(staleSessionsDir, "sessions.json"));
+    expect(result).toEqual({ marked: 1, skipped: 0 });
+    expect(activeStore[activeKey]?.abortedLastRun).toBe(true);
+    expect(staleStore[activeKey]?.abortedLastRun).toBeUndefined();
+  });
+
   it("does not scan stale stores for agents absent from the configured roster", async () => {
     const configuredSessionsDir = await makeSessionsDir("main");
     await writeMainSession({ sessionsDir: configuredSessionsDir });

@@ -95,7 +95,6 @@ export async function markRestartAbortedMainSessions(params: {
 }): Promise<{ marked: number; skipped: number }> {
   const sessionKeys = normalizeStringSet(params.sessionKeys);
   const sessionIds = normalizeStringSet(params.sessionIds);
-  const preferSessionIdMatch = sessionIds.size > 0;
   const explicitActiveSessionRefs = [...(params.activeSessionRefs ?? [])].flatMap(
     ({ sessionKey, sessionId }) => {
       const normalizedKey = sessionKey.trim();
@@ -118,9 +117,10 @@ export async function markRestartAbortedMainSessions(params: {
       sessionKey && sessionId ? ([[sessionKey, sessionId]] as const) : [],
     ),
   ];
+  const allowSessionKeyFallback = activeSessionRefs.length === 0 && sessionIds.size === 0;
   const currentLifecycleGeneration = getAgentEventLifecycleGeneration();
   const result = { marked: 0, skipped: 0 };
-  if (sessionKeys.size === 0 && sessionIds.size === 0) {
+  if (sessionKeys.size === 0 && sessionIds.size === 0 && activeSessionRefs.length === 0) {
     return result;
   }
 
@@ -199,7 +199,7 @@ export async function markRestartAbortedMainSessions(params: {
             !activeSessionRefs.some(([, activeId]) => activeId === entry.sessionId) &&
             sessionIds.has(entry.sessionId))
             ? true
-            : !preferSessionIdMatch && sessionKeys.has(sessionKey);
+            : allowSessionKeyFallback && sessionKeys.has(sessionKey);
         if (!matches) {
           return undefined;
         }
