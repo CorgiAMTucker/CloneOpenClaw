@@ -4,7 +4,6 @@
  */
 
 import { readFile } from "node:fs/promises";
-import { resolveAgentDir, resolveSessionAgentIds } from "openclaw/plugin-sdk/agent-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { describeImageFile as DescribeImageFileFn } from "openclaw/plugin-sdk/media-understanding-runtime";
 import type { saveMediaBuffer as SaveMediaBufferFn } from "../sdk-setup-tools.js";
@@ -90,11 +89,18 @@ async function resolveImageUnderstandingFilePath(
  * Callers that do not thread an explicit agentDir (e.g. the gateway-proxied
  * browser tool) previously passed undefined here, which made every screenshot
  * description fail with "Image understanding requires agentDir".
+ *
+ * The agent-runtime import stays dynamic so this module adds nothing to the
+ * startup bundle (the startup JS size budget is exact).
  */
-function resolveScreenshotAgentDir(ctx: BrowserScreenshotDescriptionContext): string {
+async function resolveScreenshotAgentDir(
+  ctx: BrowserScreenshotDescriptionContext,
+): Promise<string> {
   if (ctx.agentDir) {
     return ctx.agentDir;
   }
+  const { resolveAgentDir, resolveSessionAgentIds } =
+    await import("openclaw/plugin-sdk/agent-runtime");
   const { sessionAgentId } = resolveSessionAgentIds({
     sessionKey: ctx.mediaScope?.sessionKey,
     config: ctx.cfg,
@@ -113,7 +119,7 @@ export async function describeBrowserScreenshot(
     filePath,
     cfg: ctx.cfg,
     prompt: DEFAULT_BROWSER_SCREENSHOT_DESCRIPTION_PROMPT,
-    agentDir: resolveScreenshotAgentDir(ctx),
+    agentDir: await resolveScreenshotAgentDir(ctx),
     workspaceDir: ctx.workspaceDir,
     activeModel: normalizeActiveModel(ctx.activeModel),
     scopeContext: ctx.mediaScope,
