@@ -4,6 +4,7 @@
  */
 
 import { readFile } from "node:fs/promises";
+import { resolveAgentDir, resolveSessionAgentIds } from "openclaw/plugin-sdk/agent-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { describeImageFile as DescribeImageFileFn } from "openclaw/plugin-sdk/media-understanding-runtime";
 import type { saveMediaBuffer as SaveMediaBufferFn } from "../sdk-setup-tools.js";
@@ -84,6 +85,24 @@ async function resolveImageUnderstandingFilePath(
   return saved.path;
 }
 
+/**
+ * Resolves the agent dir used for image understanding auth/model resolution.
+ * Callers that do not thread an explicit agentDir (e.g. the gateway-proxied
+ * browser tool) previously passed undefined here, which made every screenshot
+ * description fail with "Image understanding requires agentDir".
+ */
+function resolveScreenshotAgentDir(ctx: BrowserScreenshotDescriptionContext): string {
+  if (ctx.agentDir) {
+    return ctx.agentDir;
+  }
+  const { sessionAgentId } = resolveSessionAgentIds({
+    sessionKey: ctx.mediaScope?.sessionKey,
+    config: ctx.cfg,
+    ...(ctx.agentId ? { agentId: ctx.agentId } : {}),
+  });
+  return resolveAgentDir(ctx.cfg, sessionAgentId);
+}
+
 /** Produces a text description for a browser screenshot, or null when no text was produced. */
 export async function describeBrowserScreenshot(
   ctx: BrowserScreenshotDescriptionContext,
@@ -94,7 +113,7 @@ export async function describeBrowserScreenshot(
     filePath,
     cfg: ctx.cfg,
     prompt: DEFAULT_BROWSER_SCREENSHOT_DESCRIPTION_PROMPT,
-    agentDir: ctx.agentDir,
+    agentDir: resolveScreenshotAgentDir(ctx),
     workspaceDir: ctx.workspaceDir,
     activeModel: normalizeActiveModel(ctx.activeModel),
     scopeContext: ctx.mediaScope,

@@ -55,7 +55,13 @@ describe("describeBrowserScreenshot", () => {
           cfg: {
             tools: {
               media: {
-                models: [{ provider: "openai", model: "gpt-vision", capabilities: ["image"] }],
+                models: [
+                  {
+                    provider: "openai",
+                    model: "gpt-vision",
+                    capabilities: ["image"],
+                  },
+                ],
               },
             },
           },
@@ -63,7 +69,10 @@ describe("describeBrowserScreenshot", () => {
           agentDir: "/tmp/agent",
           workspaceDir: "/tmp/workspace",
           activeModel: { provider: "anthropic", model: "claude-sonnet-4.6" },
-          mediaScope: { sessionKey: "agent:main:telegram:dm:123", channel: "telegram" },
+          mediaScope: {
+            sessionKey: "agent:main:telegram:dm:123",
+            channel: "telegram",
+          },
         },
         makeDeps(describeEntry),
       );
@@ -79,7 +88,13 @@ describe("describeBrowserScreenshot", () => {
         cfg: {
           tools: {
             media: {
-              models: [{ provider: "openai", model: "gpt-vision", capabilities: ["image"] }],
+              models: [
+                {
+                  provider: "openai",
+                  model: "gpt-vision",
+                  capabilities: ["image"],
+                },
+              ],
             },
           },
         },
@@ -87,9 +102,33 @@ describe("describeBrowserScreenshot", () => {
         agentDir: "/tmp/agent",
         workspaceDir: "/tmp/workspace",
         activeModel: { provider: "anthropic", model: "claude-sonnet-4.6" },
-        scopeContext: { sessionKey: "agent:main:telegram:dm:123", channel: "telegram" },
+        scopeContext: {
+          sessionKey: "agent:main:telegram:dm:123",
+          channel: "telegram",
+        },
       });
     });
+  });
+
+  it("falls back to the session agent dir when no agentDir is provided", async () => {
+    const describeEntry = vi.fn().mockResolvedValue({ text: "A dashboard." });
+
+    await withTempImage(async (filePath) => {
+      await describeBrowserScreenshot(
+        {
+          cfg: {},
+          filePath,
+          mediaScope: {
+            sessionKey: "agent:main:telegram:dm:123",
+            channel: "telegram",
+          },
+        },
+        makeDeps(describeEntry),
+      );
+    });
+
+    const request = expectDefined(describeEntry.mock.calls[0]?.[0], "browser vision request");
+    expect(request.agentDir).toEqual(expect.stringContaining(path.join("agents", "main", "agent")));
   });
 
   it("resizes screenshots before image understanding when image sanitization is configured", async () => {
@@ -107,7 +146,10 @@ describe("describeBrowserScreenshot", () => {
           filePath,
           imageSanitization: { maxDimensionPx: 800 },
         },
-        makeDeps(describeResult, { normalizeBrowserScreenshot, saveMediaBuffer }),
+        makeDeps(describeResult, {
+          normalizeBrowserScreenshot,
+          saveMediaBuffer,
+        }),
       );
     });
 
@@ -142,7 +184,13 @@ describe("describeBrowserScreenshot", () => {
         cfg: {
           tools: {
             media: {
-              models: [{ provider: "openai", model: "gpt-vision", capabilities: ["image"] }],
+              models: [
+                {
+                  provider: "openai",
+                  model: "gpt-vision",
+                  capabilities: ["image"],
+                },
+              ],
             },
           },
         },
