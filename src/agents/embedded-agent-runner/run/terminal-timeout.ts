@@ -1,4 +1,4 @@
-import { copyReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
+import { getReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import { hasMessagingToolDeliveryEvidence } from "../delivery-evidence.js";
 import type { EmbeddedAgentMeta, EmbeddedAgentRunResult } from "../types.js";
@@ -69,21 +69,9 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
     ...(typeof providerStarted === "boolean" ? { providerStarted } : {}),
   };
   input.setTerminalLifecycleMeta({ replayInvalid, livenessState, ...timeoutAttribution });
-  const retainedPayloads = (input.payloadsWithToolMedia ?? []).flatMap((payload) => {
-    if (payload.isError !== true || payload.text?.trim() !== "LLM request timed out.") {
-      return [payload];
-    }
-    if (!payload.mediaUrl && !payload.mediaUrls?.length) {
-      return [];
-    }
-    return [
-      copyReplyPayloadMetadata(payload, {
-        ...payload,
-        text: undefined,
-        isError: undefined,
-      }),
-    ];
-  });
+  const retainedPayloads = (input.payloadsWithToolMedia ?? []).filter(
+    (payload) => getReplyPayloadMetadata(payload)?.synthesizedTimeoutError !== true,
+  );
   return {
     payloads: [
       ...(input.hasPartialAssistantTextAfterPromptTimeout ? [] : retainedPayloads),

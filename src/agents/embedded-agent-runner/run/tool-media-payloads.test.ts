@@ -48,6 +48,28 @@ describe("mergeAttemptToolMediaPayloads", () => {
     ]);
   });
 
+  it("keeps tool media separate from a synthesized timeout payload", () => {
+    const timeoutPayload = setReplyPayloadMetadata(
+      { text: "LLM request timed out.", isError: true },
+      { synthesizedTimeoutError: true },
+    );
+
+    expect(
+      mergeAttemptToolMediaPayloads({
+        payloads: [timeoutPayload],
+        toolMediaUrls: ["/tmp/reply.png"],
+      }),
+    ).toEqual([
+      timeoutPayload,
+      {
+        mediaUrls: ["/tmp/reply.png"],
+        mediaUrl: "/tmp/reply.png",
+        audioAsVoice: undefined,
+        trustedLocalMedia: undefined,
+      },
+    ]);
+  });
+
   it("marks harness-owned media when source replies require the message tool", () => {
     const [mediaReply] =
       mergeAttemptToolMediaPayloads({

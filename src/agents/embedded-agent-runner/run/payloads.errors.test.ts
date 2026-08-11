@@ -349,6 +349,7 @@ describe("buildEmbeddedRunPayloads", () => {
       text: "LLM request timed out.",
       isError: true,
     });
+    expect(getReplyPayloadMetadata(payloads[0] as object)?.synthesizedTimeoutError).toBe(true);
     expectNoPayloadTextContaining(payloads, "Need answer concise");
     expectNoPayloadTextContaining(payloads, "[[reply_to_current]]");
   });

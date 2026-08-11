@@ -88,6 +88,13 @@ export function mergeAttemptToolMediaPayloads(params: {
     ];
   };
 
+  // Terminal timeout finalization replaces synthesized timeout payloads. Keep
+  // tool media separate so replacing that copy cannot discard attachments.
+  const payloadIndex = payloads.findIndex(
+    (payload) =>
+      !payload.isReasoning &&
+      getReplyPayloadMetadata(payload)?.synthesizedTimeoutError !== true,
+  );
   if (payloadIndex >= 0) {
     const payload = payloads.at(payloadIndex);
     if (!payload) {

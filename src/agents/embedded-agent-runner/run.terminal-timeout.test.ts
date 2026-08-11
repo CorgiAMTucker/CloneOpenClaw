@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { resolveEmbeddedRunAttemptTerminalState } from "./run/terminal-outcome.js";
 import { resolveEmbeddedRunTerminalTimeout } from "./run/terminal-timeout.js";
 import type { EmbeddedRunAttemptResult } from "./run/types.js";
@@ -165,13 +166,15 @@ describe("resolveEmbeddedRunTerminalTimeout", () => {
     ]);
   });
 
-  it("replaces an earlier generic timeout error while preserving tool media", () => {
-    const genericTimeoutPayload = {
-      text: "LLM request timed out.",
-      isError: true,
-      mediaUrl: "https://example.test/generic-timeout-tool-output.png",
-      mediaUrls: ["https://example.test/generic-timeout-tool-output.png"],
-    };
+  it("replaces only the producer-tagged timeout error while preserving tool media", () => {
+    const genericTimeoutPayload = setReplyPayloadMetadata(
+      {
+        text: "LLM request timed out.",
+        isError: true,
+      },
+      { synthesizedTimeoutError: true },
+    );
+    const independentSameTextError = { text: "LLM request timed out.", isError: true };
     const toolErrorPayload = { text: "The tool failed before timeout.", isError: true };
     const visiblePayload = { text: "A tool completed before the provider timed out." };
     const mediaPayload = {
@@ -180,24 +183,31 @@ describe("resolveEmbeddedRunTerminalTimeout", () => {
     };
     const result = resolveEmbeddedRunTerminalTimeout(
       makeTimeoutInput(makeTimedOutAttempt(), {
-        payloads: [genericTimeoutPayload, toolErrorPayload, visiblePayload, mediaPayload],
-        payloadsWithToolMedia: [
+        payloads: [
           genericTimeoutPayload,
+          independentSameTextError,
           toolErrorPayload,
           visiblePayload,
           mediaPayload,
+        ],
+        payloadsWithToolMedia: [
+          genericTimeoutPayload,
+          mediaPayload,
+          independentSameTextError,
+          toolErrorPayload,
+          visiblePayload,
         ],
       }),
     );
 
     expect(result?.payloads).toEqual([
       {
-        mediaUrl: "https://example.test/generic-timeout-tool-output.png",
-        mediaUrls: ["https://example.test/generic-timeout-tool-output.png"],
+        mediaUrl: "https://example.test/tool-output.png",
+        mediaUrls: ["https://example.test/tool-output.png"],
       },
+      independentSameTextError,
       toolErrorPayload,
       visiblePayload,
-      mediaPayload,
       { text: expect.stringContaining("timed out"), isError: true },
     ]);
   });

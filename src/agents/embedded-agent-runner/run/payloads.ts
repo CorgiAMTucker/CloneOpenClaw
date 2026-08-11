@@ -40,7 +40,9 @@ import {
   formatUserFacingAssistantErrorText,
   getApiErrorPayloadFingerprint,
   isRawApiErrorPayload,
+  isTimeoutErrorMessage,
   normalizeTextForComparison,
+  SYNTHESIZED_TIMEOUT_ERROR_TEXT,
 } from "../../embedded-agent-helpers.js";
 import type {
   MessagingToolSend,
@@ -253,8 +255,12 @@ export function buildEmbeddedRunPayloads(params: {
   const normalizedErrorText = errorText ? normalizeTextForComparison(errorText) : null;
   const normalizedGenericBillingErrorText = normalizeTextForComparison(BILLING_ERROR_USER_MESSAGE);
   const genericErrorText = "The AI service returned an error. Please try again.";
-  if (errorText) {
-    replyItems.push({ text: errorText, isError: true });
+  const assistantErrorReplyItem = errorText ? { text: errorText, isError: true } : undefined;
+  const synthesizedTimeoutError =
+    errorText === SYNTHESIZED_TIMEOUT_ERROR_TEXT &&
+    Boolean(rawErrorMessage && isTimeoutErrorMessage(rawErrorMessage));
+  if (assistantErrorReplyItem) {
+    replyItems.push(assistantErrorReplyItem);
   }
   const reasoningText =
     suppressAssistantArtifacts || runAborted || lastAssistantNeedsErrorSurface
@@ -463,6 +469,11 @@ export function buildEmbeddedRunPayloads(params: {
       if (item.nonTerminalToolErrorWarning) {
         setReplyPayloadMetadata(payload, {
           nonTerminalToolErrorWarning: true,
+        });
+      }
+      if (item === assistantErrorReplyItem && synthesizedTimeoutError) {
+        setReplyPayloadMetadata(payload, {
+          synthesizedTimeoutError: true,
         });
       }
       if (heartbeatTerminalToolFailure) {
