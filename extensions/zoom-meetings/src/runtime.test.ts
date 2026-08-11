@@ -30,7 +30,7 @@ function runtimeHarness(options?: RuntimeHarnessOptions) {
     meetingEndedOnce: false,
     sessionConflict: false,
     tabListFailures: 0,
-    tabListOutcomes: [] as Array<"success" | "failure" | "pending">,
+    tabListOutcomes: [] as Array<"success" | "failure" | "pending" | "blocked">,
     targetId: "zoom-tab",
     tabUrl: URL,
   };
@@ -47,6 +47,9 @@ function runtimeHarness(options?: RuntimeHarnessOptions) {
         await new Promise<void>((resolve) => {
           setTimeout(resolve, 50);
         });
+      }
+      if (outcome === "blocked") {
+        await new Promise<void>(() => {});
       }
       if (state.tabListFailures > 0) {
         state.tabListFailures -= 1;
@@ -339,6 +342,24 @@ describe("Zoom meeting session flow", () => {
       },
     });
     expect(harness.state.tabListOutcomes).toEqual(["pending"]);
+  });
+
+  it("releases the same-meeting lock when reusable browser recovery reaches the probe deadline", async () => {
+    const { harness, runtime } = runtimeFixture();
+    const first = await joinMeeting(runtime);
+    harness.gatewayRequest.mockClear();
+    harness.state.tabListOutcomes.push("blocked");
+
+    await expect(
+      runtime.testListen({ url: URL, mode: "transcribe", timeoutMs: 20 }),
+    ).rejects.toThrow("Meeting browser recovery timed out.");
+
+    const retry = joinMeeting(runtime);
+    await vi.waitFor(
+      () => expect(browserRequests(harness, "/tabs").length).toBeGreaterThanOrEqual(2),
+      { timeout: 250 },
+    );
+    await expect(retry).resolves.toMatchObject({ session: { id: first.session.id } });
   });
 
   it("refreshes a recovered browser tab target", async () => {

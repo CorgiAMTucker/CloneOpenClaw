@@ -8,6 +8,7 @@ import type {
 import {
   isMeetingBrowserDeadlinePast,
   remainingMeetingBrowserDeadlineMs,
+  waitForMeetingBrowserDeadline,
 } from "./browser-deadline.js";
 import { isMeetingRealtimeRouteReady } from "./meeting-modes.js";
 import type { MeetingPluginConfig } from "./plugin-config.js";
@@ -159,7 +160,11 @@ function createMeetingRuntimeFacadeWithProbeContract<
         },
         refreshStatus: async (session) => await this.#refreshStatus(session),
         refreshReusableSession: async (session, request) =>
-          await options.hooks?.refreshReusableSession?.(session, request, this.#hookContext()),
+          await options.hooks?.refreshReusableSession?.(
+            session,
+            request,
+            this.#hookContext(getMeetingSessionProbeJoinDeadline(session)),
+          ),
         ensureRealtimeBridge: async (session) => await this.#ensureRealtimeBridge(session),
         captureTranscript: async (session, captureOptions) =>
           await this.#captureTranscript(session, captureOptions),
@@ -277,7 +282,9 @@ function createMeetingRuntimeFacadeWithProbeContract<
       };
     }
 
-    #hookContext(): MeetingRuntimeHookContext<Session, Request, Transport, Mode, Health> {
+    #hookContext(
+      deadline?: number,
+    ): MeetingRuntimeHookContext<Session, Request, Transport, Mode, Health> {
       return {
         deleteRequesterSessionKey: (sessionId) => this.#requesterSessionKeys.delete(sessionId),
         endSession: async (sessionId, leaveOptions) => {
@@ -285,8 +292,13 @@ function createMeetingRuntimeFacadeWithProbeContract<
           this.#requesterSessionKeys.delete(sessionId);
         },
         noteSession: (session, note) => this.#noteSession(session, note),
-        refreshBrowserHealth: async (session, refreshOptions) =>
-          await this.#sessions.refreshBrowserHealth(session, refreshOptions),
+        refreshBrowserHealth: async (session, refreshOptions) => {
+          const internalRefreshOptions: MeetingSessionRuntimeHealthRefreshOptions = {
+            ...refreshOptions,
+            ...(deadline === undefined ? {} : { deadline }),
+          };
+          await this.#sessions.refreshBrowserHealth(session, internalRefreshOptions);
+        },
         resolvedJoin: (request) => this.#resolveJoin(request),
       };
     }
@@ -494,21 +506,26 @@ function createMeetingRuntimeFacadeWithProbeContract<
       refreshOptions: MeetingSessionRuntimeHealthRefreshOptions = {},
     ): Promise<MeetingBrowserHealthRefreshOutcome> {
       try {
-        const result = await options.transport.recoverCurrentTab({
-          runtime: this.params.runtime,
-          config: this.params.config,
-          fullConfig: this.params.fullConfig,
-          meetingSessionId: session.id,
-          mode: session.mode,
-          nodeId: session.chrome?.nodeId,
-          readOnly: refreshOptions.readOnly,
-          trackedMeetingUrl: session.url,
-          trackedTargetId: session.chrome?.browserTab?.targetId,
-          transport: session.transport,
-          timeoutMs:
-            remainingMeetingBrowserDeadlineMs(refreshOptions.deadline) ?? refreshOptions.timeoutMs,
-          url: session.url,
-        });
+        const result = await waitForMeetingBrowserDeadline(
+          async () =>
+            await options.transport.recoverCurrentTab({
+              runtime: this.params.runtime,
+              config: this.params.config,
+              fullConfig: this.params.fullConfig,
+              meetingSessionId: session.id,
+              mode: session.mode,
+              nodeId: session.chrome?.nodeId,
+              readOnly: refreshOptions.readOnly,
+              trackedMeetingUrl: session.url,
+              trackedTargetId: session.chrome?.browserTab?.targetId,
+              transport: session.transport,
+              timeoutMs:
+                remainingMeetingBrowserDeadlineMs(refreshOptions.deadline) ??
+                refreshOptions.timeoutMs,
+              url: session.url,
+            }),
+          refreshOptions.deadline,
+        );
         if (session.state !== "active" || isMeetingBrowserDeadlinePast(refreshOptions.deadline)) {
           return { browserHealthChecked: false, manualActionIsAuthoritative: false };
         }

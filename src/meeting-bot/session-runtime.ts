@@ -18,28 +18,25 @@ import { MeetingSessionCleanupTracker } from "./session-cleanup-tracker.js";
 import { MeetingSessionDurableTranscripts } from "./session-durable-transcripts.js";
 import { MeetingSessionJoinLock } from "./session-join-lock.js";
 import {
-  clearMeetingSessionProbeJoinDeadline,
   getMeetingSessionRuntimeHealthRefresh,
   normalizeMeetingBrowserHealthRefreshOutcome,
   registerMeetingSessionRuntimeProbeAccess,
-  setMeetingSessionProbeJoinDeadline,
+  withMeetingProbeDeadline,
   type MeetingBrowserHealthRefreshOutcome,
   type MeetingSessionProbeJoinResult,
   type MeetingSessionRuntimeHealthRefreshOptions,
 } from "./session-runtime-probes.js";
 import type {
+  MeetingBrowserHealth,
+  MeetingBrowserTab,
+  MeetingResolvedJoin,
   MeetingSessionLeaveResult,
+  MeetingSessionRecord,
   MeetingSessionRuntimeHandles,
   MeetingSessionRuntimeOptions,
 } from "./session-runtime-types.js";
 import { evaluateMeetingSpeechReadiness } from "./session-speech-readiness.js";
 import { MeetingSessionTranscriptStore } from "./session-transcript-store.js";
-import type {
-  MeetingBrowserHealth,
-  MeetingBrowserTab,
-  MeetingResolvedJoin,
-  MeetingSessionRecord,
-} from "./session-types.js";
 export type {
   MeetingBrowserSessionView,
   MeetingSessionLeaveResult,
@@ -477,8 +474,9 @@ export class MeetingSessionRuntime<
     }
     let reusable = activeSessions.find((session) => this.isReusableSession(session, resolved));
     if (reusable) {
-      const refreshResult = await this.options.refreshReusableSession(reusable, request, resolved);
-      remainingMeetingBrowserDeadlineMs(deadline);
+      const refreshResult = await withMeetingProbeDeadline(reusable, deadline, (session) =>
+        this.options.refreshReusableSession(session, request, resolved),
+      );
       if (reusable.state !== "active") {
         // The refresh hook runs inside the join lock, so it marks stale sessions
         // ended and lets this owner perform cleanup without recursive lock entry.
@@ -490,7 +488,7 @@ export class MeetingSessionRuntime<
     }
     const speechInstructions = this.options.resolveSpeechInstructions(request);
     if (reusable) {
-      await this.#durableTranscripts.start(reusable);
+      await this.#durableTranscripts.start(reusable, deadline);
       const refreshOutcome = await this.#refreshBrowserHealth(reusable, { deadline });
       remainingMeetingBrowserDeadlineMs(deadline);
       if (this.isReusableSession(reusable, resolved)) {
@@ -507,28 +505,29 @@ export class MeetingSessionRuntime<
 
     const session = this.options.createSession({ request, resolved, createdAt: nowIso() });
     try {
-      if (deadline !== undefined) {
-        setMeetingSessionProbeJoinDeadline(session, deadline);
-      }
-      const result = await this.options
-        .joinTransport({
-          request,
-          session,
-          context: {
-            attachRuntimeHandles: (target, handles) => this.#attachRuntimeHandles(target, handles),
-            inheritedBrowserTab: (params) =>
-              inheritMeetingBrowserTabOwnership({
-                getBrowser: (candidate) => this.options.getBrowser(candidate),
-                meetingUrl: params.meetingUrl,
-                nodeId: params.nodeId,
-                sameMeetingUrl: (left, right) => this.options.sameMeetingUrl(left, right),
-                sessions: this.#sessions.values(),
-                tab: params.tab,
-                transport: params.transport,
-              }),
-          },
-        })
-        .finally(() => clearMeetingSessionProbeJoinDeadline(session));
+      const result = await withMeetingProbeDeadline(
+        session,
+        deadline,
+        async (pendingSession) =>
+          await this.options.joinTransport({
+            request,
+            session: pendingSession,
+            context: {
+              attachRuntimeHandles: (target, handles) =>
+                this.#attachRuntimeHandles(target, handles),
+              inheritedBrowserTab: (params) =>
+                inheritMeetingBrowserTabOwnership({
+                  getBrowser: (candidate) => this.options.getBrowser(candidate),
+                  meetingUrl: params.meetingUrl,
+                  nodeId: params.nodeId,
+                  sameMeetingUrl: (left, right) => this.options.sameMeetingUrl(left, right),
+                  sessions: this.#sessions.values(),
+                  tab: params.tab,
+                  transport: params.transport,
+                }),
+            },
+          }),
+      );
       const browser = this.options.getBrowser(session);
       if (
         !(await this.#settleRetainedBrowserTabs(
