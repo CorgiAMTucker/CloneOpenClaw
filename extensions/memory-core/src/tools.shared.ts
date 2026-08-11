@@ -124,6 +124,7 @@ export function buildMemorySearchUnavailableResult(
   overrides?: {
     warning?: string;
     action?: string;
+    deadline?: boolean;
   },
 ) {
   const reason = (error ?? "memory search unavailable").trim() || "memory search unavailable";
@@ -132,12 +133,12 @@ export function buildMemorySearchUnavailableResult(
   const isMissingNodeSqlite = /missing node:sqlite|no such built-?in module: node:sqlite/.test(
     normalizedReason,
   );
-  // Only this tool's own deadline error, never a provider error that happens to
-  // mention a timeout: those are still provider failures and must read as such.
-  // The guidance below stays scoped to the memory corpus because this same
-  // deadline reaches here from a supplement search too, where neither the
-  // cooldown nor a memory reindex applies.
-  const isSearchDeadline = normalizedReason.startsWith("memory_search timed out after");
+  // Provenance from the deadline owner, never the message text: a provider
+  // error can read exactly like this tool's timeout. The guidance below stays
+  // scoped to the memory corpus because the deadline reaches here from a
+  // supplement search too, where neither the cooldown nor a memory reindex
+  // applies.
+  const isSearchDeadline = overrides?.deadline === true;
   const warning =
     overrides?.warning ??
     (isQuotaError

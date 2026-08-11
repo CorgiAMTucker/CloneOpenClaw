@@ -7,8 +7,23 @@ export function resolveMemorySearchAbortError(signal: AbortSignal): Error {
   return new Error(typeof reason === "string" ? reason : "memory search aborted");
 }
 
+// The deadline owner is the only place that knows a failure is this tool's own
+// timeout: a provider is free to emit the same text, and the catch path has
+// flattened both to a string before recovery guidance is chosen.
+const MEMORY_SEARCH_DEADLINE = Symbol.for("openclaw.memory-core.search-deadline");
+
 function createMemorySearchTimeoutError(timeoutMs: number): Error {
-  return new Error(`memory_search timed out after ${Math.round(timeoutMs / 1000)}s`);
+  const error = new Error(`memory_search timed out after ${Math.round(timeoutMs / 1000)}s`);
+  Object.defineProperty(error, MEMORY_SEARCH_DEADLINE, { value: true });
+  return error;
+}
+
+export function isMemorySearchDeadlineError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    (error as Record<symbol, unknown>)[MEMORY_SEARCH_DEADLINE] === true
+  );
 }
 
 export async function runMemorySearchWithDeadline<T>(params: {
