@@ -541,7 +541,7 @@ export class MeetingSessionRuntime<
       ) {
         throw new Error(this.options.messages.replacementBrowserLeaveFailed);
       }
-      await this.#durableTranscripts.start(session);
+      await withProbeDeadline(session, deadline, (s) => this.#durableTranscripts.start(s));
       remainingMeetingBrowserDeadlineMs(deadline);
       this.#sessions.set(session.id, session);
       const spoken =

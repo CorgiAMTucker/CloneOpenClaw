@@ -1,3 +1,4 @@
+import { waitForAbortSignal } from "../infra/abort-signal.js";
 import { KeyedAsyncQueue } from "../plugin-sdk/keyed-async-queue.js";
 import type {
   MeetingSessionRecord,
@@ -147,7 +148,10 @@ export class MeetingSessionTranscriptStore<TSession extends MeetingSessionRecord
     }
   }
 
-  async captureNotes(session: TSession, options: { finalize?: boolean } = {}): Promise<void> {
+  async captureNotes(
+    session: TSession,
+    options: { finalize?: boolean; signal?: AbortSignal } = {},
+  ): Promise<void> {
     await this.#capture(session, options, false);
   }
 
@@ -157,20 +161,30 @@ export class MeetingSessionTranscriptStore<TSession extends MeetingSessionRecord
 
   async #capture(
     session: TSession,
-    options: { finalize?: boolean },
+    options: { finalize?: boolean; signal?: AbortSignal },
     requireTranscribeMode: boolean,
     pendingOnly = false,
   ): Promise<void> {
     // Live reads, periodic notes, and finalization share this per-session chain.
     // Keep cursor reads inside it so overlapping snapshots cannot deliver twice.
     await this.#captures.enqueue(session.id, async () => {
-      await this.#captureTask(session, options, requireTranscribeMode, pendingOnly);
+      options.signal?.throwIfAborted();
+      const task = this.#captureTask(session, options, requireTranscribeMode, pendingOnly);
+      if (!options.signal) {
+        await task;
+        return;
+      }
+      const aborted = waitForAbortSignal(options.signal).then(() => {
+        options.signal?.throwIfAborted();
+        throw new Error("meeting transcript capture aborted");
+      });
+      await Promise.race([task, aborted]);
     });
   }
 
   async #captureTask(
     session: TSession,
-    options: { finalize?: boolean },
+    options: { finalize?: boolean; signal?: AbortSignal },
     requireTranscribeMode: boolean,
     pendingOnly: boolean,
   ): Promise<void> {
@@ -183,6 +197,7 @@ export class MeetingSessionTranscriptStore<TSession extends MeetingSessionRecord
       }
       pendingError = error as MeetingTranscriptDeliveryError;
     }
+    options.signal?.throwIfAborted();
     if (pendingOnly) {
       return;
     }
@@ -198,7 +213,11 @@ export class MeetingSessionTranscriptStore<TSession extends MeetingSessionRecord
     }
     let snapshot: MeetingTranscriptSnapshot | undefined;
     try {
-      snapshot = await this.options.capture(session, options);
+      snapshot = await this.options.capture(
+        session,
+        options.finalize === undefined ? {} : { finalize: options.finalize },
+      );
+      options.signal?.throwIfAborted();
     } catch (error) {
       if (pendingError) {
         throw new MeetingTranscriptDeliveryError(pendingError.cause ?? pendingError, error);

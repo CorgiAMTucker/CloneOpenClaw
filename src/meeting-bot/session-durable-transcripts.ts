@@ -6,6 +6,11 @@ import type {
   TranscriptStopRequest,
   TranscriptsStopResult,
 } from "../transcripts/provider-types.js";
+import {
+  MEETING_BROWSER_RECOVERY_TIMEOUT_MESSAGE,
+  waitForMeetingBrowserDeadline,
+} from "./browser-deadline.js";
+import { getMeetingSessionProbeJoinDeadline } from "./session-runtime-probes.js";
 import { MeetingSessionTranscriptStore } from "./session-transcript-store.js";
 import type { MeetingSessionRecord, MeetingTranscriptLine } from "./session-types.js";
 import type {
@@ -42,11 +47,44 @@ export class MeetingSessionDurableTranscripts<TSession extends MeetingSessionRec
     if (!this.options.isBrowserSession(session)) {
       return;
     }
-    const bridge = await this.#getBridge();
-    await bridge?.start(
-      session,
-      async () => await this.options.transcriptStore.captureNotes(session),
-    );
+    const deadline = getMeetingSessionProbeJoinDeadline(session);
+    if (deadline === undefined) {
+      const bridge = await this.#getBridge();
+      await bridge?.start(
+        session,
+        async () => await this.options.transcriptStore.captureNotes(session),
+      );
+      return;
+    }
+    const abortController = new AbortController();
+    let startupCapturePending = true;
+    let startupFailed = false;
+    let startupFailure: unknown;
+    try {
+      await waitForMeetingBrowserDeadline(async () => {
+        const bridge = await this.#getBridge();
+        await bridge?.start(session, async () => {
+          if (startupFailed) {
+            throw startupFailure;
+          }
+          await this.options.transcriptStore.captureNotes(
+            session,
+            startupCapturePending ? { signal: abortController.signal } : {},
+          );
+        });
+      }, deadline);
+    } catch (error) {
+      startupFailed = true;
+      startupFailure = error;
+      throw error;
+    } finally {
+      startupCapturePending = false;
+      abortController.abort(
+        startupFailure instanceof Error
+          ? startupFailure
+          : new Error(MEETING_BROWSER_RECOVERY_TIMEOUT_MESSAGE),
+      );
+    }
   }
 
   async stop(session: TSession, options: { allowFallback: boolean }): Promise<boolean> {

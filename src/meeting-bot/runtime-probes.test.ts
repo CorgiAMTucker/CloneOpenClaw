@@ -113,13 +113,18 @@ describe("MeetingSessionRuntime probe join deadline", () => {
     const browserReleased = new Promise<void>((resolve) => {
       markBrowserReleased = resolve;
     });
+    let captureCalls = 0;
+    let retry: Promise<unknown> | undefined;
     const stateDir = await mkdtemp(path.join(os.tmpdir(), "openclaw-probe-deadline-"));
     try {
       const { createdSessions, runtime } = createTestRuntime({
         durableTranscripts: { stateDir },
         captureTranscript: async () => {
+          captureCalls += 1;
           markCaptureStarted();
-          await captureAllowed;
+          if (captureCalls === 1) {
+            await captureAllowed;
+          }
           return { droppedLines: 0, lines: [] };
         },
         releaseBrowserTab: async (session) => {
@@ -141,14 +146,19 @@ describe("MeetingSessionRuntime probe join deadline", () => {
         runtime,
       ).joinForProbe(
         { url: "https://meeting.example/durable-deadline", agentId: "main" },
-        Date.now() + 250,
+        Date.now() + 1_000,
       );
       const timedOut = expect(probe).rejects.toThrow("Meeting browser recovery timed out.");
 
       await captureStarted;
       await timedOut;
       expect(runtime.getSession("session-1")).toBeUndefined();
-      releaseCapture();
+      retry = runtime.join({
+        url: "https://meeting.example/durable-deadline",
+        agentId: "main",
+      });
+      await vi.waitFor(() => expect(createdSessions).toHaveLength(2), { timeout: 5_000 });
+      await expect(retry).resolves.toMatchObject({ session: { id: "session-2" } });
       await browserReleased;
 
       expect(runtime.getSession("session-1")).toBeUndefined();
@@ -158,6 +168,7 @@ describe("MeetingSessionRuntime probe join deadline", () => {
       });
     } finally {
       releaseCapture();
+      await retry?.catch(() => {});
       await rm(stateDir, { force: true, recursive: true });
     }
   });
