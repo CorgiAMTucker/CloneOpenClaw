@@ -131,6 +131,30 @@ describe("describeBrowserScreenshot", () => {
     expect(request.agentDir).toEqual(expect.stringContaining(path.join("agents", "main", "agent")));
   });
 
+  it("prefers the effective agent id over the session key when resolving the agent dir", async () => {
+    const describeEntry = vi.fn().mockResolvedValue({ text: "A dashboard." });
+
+    await withTempImage(async (filePath) => {
+      await describeBrowserScreenshot(
+        {
+          cfg: {},
+          filePath,
+          agentId: "worker",
+          mediaScope: {
+            sessionKey: "agent:main:telegram:dm:123",
+            channel: "telegram",
+          },
+        },
+        makeDeps(describeEntry),
+      );
+    });
+
+    const request = expectDefined(describeEntry.mock.calls[0]?.[0], "browser vision request");
+    expect(request.agentDir).toEqual(
+      expect.stringContaining(path.join("agents", "worker", "agent")),
+    );
+  });
+
   it("resizes screenshots before image understanding when image sanitization is configured", async () => {
     const describeResult = vi.fn().mockResolvedValue({ text: "Small screenshot." });
     const normalizeBrowserScreenshot = vi.fn(async () => ({
