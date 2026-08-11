@@ -4,7 +4,6 @@ import {
   createLocalMeetingRealtimeAudioTransport,
   openMeetingWithBrowser,
   recoverMeetingBrowserTab,
-  resolveLocalMeetingBrowserRequest,
   MeetingPlatformAdapter,
   startMeetingAgentRealtimeEngine,
   startMeetingRealtimeEngine,
@@ -12,6 +11,7 @@ import {
 } from "openclaw/plugin-sdk/meeting-runtime";
 import {
   remainingMeetingBrowserDeadlineMs,
+  resolveLocalMeetingBrowserRequestForProbe,
   waitForMeetingBrowserDeadline,
 } from "openclaw/plugin-sdk/meeting-runtime-probes";
 import type { PluginRuntime, RuntimeLogger } from "openclaw/plugin-sdk/plugin-runtime";
@@ -195,7 +195,7 @@ export async function launchChromeMeet(params: {
 
   if (!params.config.chrome.launch) {
     const callBrowser = await waitForMeetingBrowserDeadline(
-      async () => await resolveLocalMeetingBrowserRequest(params.runtime),
+      async () => await resolveLocalMeetingBrowserRequestForProbe(params.runtime, params.deadline),
       params.deadline,
     );
     const recovered = await waitForMeetingBrowserDeadline(
@@ -231,7 +231,7 @@ export async function launchChromeMeet(params: {
   }
 
   const callBrowser = await waitForMeetingBrowserDeadline(
-    async () => await resolveLocalMeetingBrowserRequest(params.runtime),
+    async () => await resolveLocalMeetingBrowserRequestForProbe(params.runtime, params.deadline),
     params.deadline,
   );
   const result = await openMeetingWithBrowser({

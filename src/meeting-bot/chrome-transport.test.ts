@@ -19,6 +19,7 @@ const browserMocks = vi.hoisted(() => ({
 vi.mock("./browser-node.js", () => ({
   callMeetingBrowserProxyOnNode: browserMocks.callNode,
   resolveMeetingBrowserNode: browserMocks.resolveNode,
+  resolveMeetingBrowserNodeForProbe: browserMocks.resolveNode,
 }));
 vi.mock("./browser-controller.js", () => ({
   openMeetingWithBrowser: browserMocks.open,
@@ -26,6 +27,7 @@ vi.mock("./browser-controller.js", () => ({
 }));
 vi.mock("./browser-request.js", () => ({
   resolveLocalMeetingBrowserRequest: browserMocks.resolveLocal,
+  resolveLocalMeetingBrowserRequestForProbe: browserMocks.resolveLocal,
 }));
 vi.mock("./browser-session-control.js", () => ({
   leaveMeetingWithBrowser: browserMocks.leave,

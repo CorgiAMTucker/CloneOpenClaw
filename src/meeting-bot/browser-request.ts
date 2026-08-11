@@ -1,6 +1,7 @@
 import { addTimerTimeoutGraceMs } from "@openclaw/normalization-core/number-coercion";
 import { callGatewayFromCli } from "../cli/gateway-rpc.js";
 import type { PluginRuntime } from "../plugins/runtime/types.js";
+import { waitForMeetingBrowserDeadline } from "./browser-deadline.js";
 import type {
   MeetingBrowserRequestCaller,
   MeetingBrowserRequestParams,
@@ -37,12 +38,17 @@ async function callLocalBrowserRequest(params: MeetingBrowserRequestParams) {
   );
 }
 
-export async function resolveLocalMeetingBrowserRequest(
+async function resolveLocalMeetingBrowserRequestWithDeadline(
   runtime: PluginRuntime,
+  deadline: number | undefined,
 ): Promise<MeetingBrowserRequestCaller> {
   // Gateway-hosted plugin work stays in-process; otherwise agent tools would
   // need an external operator.admin token just to reach the local browser.
-  if (!(await runtime.gateway.isAvailable())) {
+  const gatewayAvailable = await waitForMeetingBrowserDeadline(
+    async () => await runtime.gateway.isAvailable(),
+    deadline,
+  );
+  if (!gatewayAvailable) {
     return callLocalBrowserRequest;
   }
   return async (params) =>
@@ -59,4 +65,17 @@ export async function resolveLocalMeetingBrowserRequest(
         scopes: ["operator.admin"],
       },
     );
+}
+
+export async function resolveLocalMeetingBrowserRequest(
+  runtime: PluginRuntime,
+): Promise<MeetingBrowserRequestCaller> {
+  return await resolveLocalMeetingBrowserRequestWithDeadline(runtime, undefined);
+}
+
+export async function resolveLocalMeetingBrowserRequestForProbe(
+  runtime: PluginRuntime,
+  deadline: number | undefined,
+): Promise<MeetingBrowserRequestCaller> {
+  return await resolveLocalMeetingBrowserRequestWithDeadline(runtime, deadline);
 }

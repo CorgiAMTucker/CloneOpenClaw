@@ -13,8 +13,14 @@ import {
   remainingMeetingBrowserDeadlineMs,
   waitForMeetingBrowserDeadline,
 } from "./browser-deadline.js";
-import { callMeetingBrowserProxyOnNode, resolveMeetingBrowserNode } from "./browser-node.js";
-import { resolveLocalMeetingBrowserRequest } from "./browser-request.js";
+import {
+  callMeetingBrowserProxyOnNode,
+  resolveMeetingBrowserNodeForProbe,
+} from "./browser-node.js";
+import {
+  resolveLocalMeetingBrowserRequest,
+  resolveLocalMeetingBrowserRequestForProbe,
+} from "./browser-request.js";
 import {
   leaveMeetingWithBrowser,
   readMeetingTranscriptWithBrowser,
@@ -257,7 +263,7 @@ export function createMeetingChromeTransportForProbe<
       : undefined;
     remainingMeetingBrowserDeadlineMs(params.deadline);
     const callBrowser = await waitForMeetingBrowserDeadline(
-      async () => await resolveLocalMeetingBrowserRequest(params.runtime),
+      async () => await resolveLocalMeetingBrowserRequestForProbe(params.runtime, params.deadline),
       params.deadline,
     );
     const result = await openOrRecoverMeeting({
@@ -296,15 +302,13 @@ export function createMeetingChromeTransportForProbe<
     }
   }
 
-  async function resolveChromeNode(params: {
-    runtime: PluginRuntime;
-    requestedNode?: string;
-  }): Promise<string> {
-    return await resolveMeetingBrowserNode({
+  const resolveChromeNode = (
+    params: Omit<Parameters<typeof resolveMeetingBrowserNodeForProbe>[0], "adapter">,
+  ) =>
+    resolveMeetingBrowserNodeForProbe({
       ...params,
       adapter: options.browserNodeAdapter,
     });
-  }
 
   async function callNodeBrowser(params: {
     runtime: PluginRuntime;
@@ -350,6 +354,7 @@ export function createMeetingChromeTransportForProbe<
         await resolveChromeNode({
           runtime: params.runtime,
           requestedNode: params.config.chromeNode.node,
+          deadline: params.deadline,
         }),
       params.deadline,
     );
@@ -570,6 +575,7 @@ export function createMeetingChromeTransportForProbe<
               await resolveChromeNode({
                 runtime: params.runtime,
                 requestedNode: params.config.chromeNode.node,
+                deadline,
               }),
             deadline,
           )))
@@ -585,7 +591,7 @@ export function createMeetingChromeTransportForProbe<
             timeoutMs: request.timeoutMs,
           })
       : await waitForMeetingBrowserDeadline(
-          async () => await resolveLocalMeetingBrowserRequest(params.runtime),
+          async () => await resolveLocalMeetingBrowserRequestForProbe(params.runtime, deadline),
           deadline,
         );
     return {

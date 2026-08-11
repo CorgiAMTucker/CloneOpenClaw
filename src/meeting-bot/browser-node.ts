@@ -1,5 +1,6 @@
 import { addTimerTimeoutGraceMs } from "@openclaw/normalization-core/number-coercion";
 import type { PluginRuntime } from "../plugins/runtime/types.js";
+import { waitForMeetingBrowserDeadline } from "./browser-deadline.js";
 import type {
   MeetingBrowserRequestCaller,
   MeetingBrowserRequestParams,
@@ -62,22 +63,27 @@ async function listMeetingNodes(
   runtime: PluginRuntime,
   adapter: NodeAdapter,
   params?: { connected?: boolean },
+  deadline?: number,
 ): Promise<{ nodes: MeetingBrowserNodeInfo[] }> {
   try {
-    return params ? await runtime.nodes.list(params) : await runtime.nodes.list();
+    return await waitForMeetingBrowserDeadline(
+      async () => (params ? await runtime.nodes.list(params) : await runtime.nodes.list()),
+      deadline,
+    );
   } catch (error) {
     throw new Error(`${adapter.displayName} node inventory unavailable`, { cause: error });
   }
 }
 
-export async function resolveMeetingBrowserNodeInfo(params: {
+async function resolveMeetingBrowserNodeInfoWithDeadline(params: {
   runtime: PluginRuntime;
   adapter: NodeAdapter;
   requestedNode?: string;
+  deadline?: number;
 }): Promise<MeetingBrowserNodeInfo> {
   const requested = params.requestedNode?.trim();
   if (requested) {
-    const list = await listMeetingNodes(params.runtime, params.adapter);
+    const list = await listMeetingNodes(params.runtime, params.adapter, undefined, params.deadline);
     const matches = list.nodes.filter((node) => matchesRequestedNode(node, requested));
     if (matches.length > 1) {
       throw new Error(
@@ -98,7 +104,12 @@ export async function resolveMeetingBrowserNodeInfo(params: {
     );
   }
 
-  const list = await listMeetingNodes(params.runtime, params.adapter, { connected: true });
+  const list = await listMeetingNodes(
+    params.runtime,
+    params.adapter,
+    { connected: true },
+    params.deadline,
+  );
   const nodes = list.nodes.filter((node) => isMeetingBrowserNode(node, params.adapter));
   const [node] = nodes;
   if (!node) {
@@ -114,12 +125,42 @@ export async function resolveMeetingBrowserNodeInfo(params: {
   );
 }
 
+export async function resolveMeetingBrowserNodeInfo(params: {
+  runtime: PluginRuntime;
+  adapter: NodeAdapter;
+  requestedNode?: string;
+}): Promise<MeetingBrowserNodeInfo> {
+  return await resolveMeetingBrowserNodeInfoWithDeadline(params);
+}
+
+export async function resolveMeetingBrowserNodeInfoForProbe(params: {
+  runtime: PluginRuntime;
+  adapter: NodeAdapter;
+  requestedNode?: string;
+  deadline?: number;
+}): Promise<MeetingBrowserNodeInfo> {
+  return await resolveMeetingBrowserNodeInfoWithDeadline(params);
+}
+
 export async function resolveMeetingBrowserNode(params: {
   runtime: PluginRuntime;
   adapter: NodeAdapter;
   requestedNode?: string;
 }): Promise<string> {
   const node = await resolveMeetingBrowserNodeInfo(params);
+  if (!node.nodeId) {
+    throw new Error(`${params.adapter.displayName} node did not include a node id.`);
+  }
+  return node.nodeId;
+}
+
+export async function resolveMeetingBrowserNodeForProbe(params: {
+  runtime: PluginRuntime;
+  adapter: NodeAdapter;
+  requestedNode?: string;
+  deadline?: number;
+}): Promise<string> {
+  const node = await resolveMeetingBrowserNodeInfoWithDeadline(params);
   if (!node.nodeId) {
     throw new Error(`${params.adapter.displayName} node did not include a node id.`);
   }

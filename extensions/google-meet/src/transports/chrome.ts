@@ -16,6 +16,7 @@ import {
 } from "openclaw/plugin-sdk/meeting-runtime";
 import {
   remainingMeetingBrowserDeadlineMs,
+  resolveLocalMeetingBrowserRequestForProbe,
   waitForMeetingBrowserDeadline,
 } from "openclaw/plugin-sdk/meeting-runtime-probes";
 import { addTimerTimeoutGraceMs } from "openclaw/plugin-sdk/number-runtime";
@@ -238,7 +239,7 @@ export async function recoverCurrentMeetTab(params: {
     ...(await recoverMeetingBrowserTab({
       adapter: GOOGLE_MEET_PLATFORM_ADAPTER,
       callBrowser: await waitForMeetingBrowserDeadline(
-        async () => await resolveLocalMeetingBrowserRequest(params.runtime),
+        async () => await resolveLocalMeetingBrowserRequestForProbe(params.runtime, deadline),
         deadline,
       ),
       captureCaptions: shouldCaptureGoogleMeetCaptions(params.mode ?? "bidi", params.fullConfig),

@@ -2,12 +2,17 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import type { PluginRuntime } from "../plugins/runtime/types.js";
+import { resolveLocalMeetingBrowserRequestForProbe } from "./browser-request.js";
 import { MeetingPlatformAdapter } from "./platform-adapter.js";
 import {
   createMeetingRuntimeProbes,
   createMeetingRuntimeProbesForProbe,
 } from "./runtime-probes.js";
-import { getMeetingSessionRuntimeProbeAccess } from "./session-runtime-probes.js";
+import {
+  getMeetingSessionProbeJoinDeadline,
+  getMeetingSessionRuntimeProbeAccess,
+} from "./session-runtime-probes.js";
 import {
   createTestRuntime,
   type TestRequest,
@@ -155,6 +160,47 @@ describe("MeetingSessionRuntime probe join deadline", () => {
       releaseCapture();
       await rm(stateDir, { force: true, recursive: true });
     }
+  });
+
+  it("releases the same-meeting lock after Gateway discovery reaches the deadline", async () => {
+    const gatewayAvailability = vi.fn(async () => {
+      if (gatewayAvailability.mock.calls.length === 1) {
+        return await new Promise<boolean>(() => {});
+      }
+      return false;
+    });
+    const pluginRuntime = {
+      gateway: { isAvailable: gatewayAvailability },
+    } as unknown as PluginRuntime;
+    const { runtime } = createTestRuntime({
+      joinTransport: async ({ session }) => {
+        await resolveLocalMeetingBrowserRequestForProbe(
+          pluginRuntime,
+          getMeetingSessionProbeJoinDeadline(session),
+        );
+        session.browser = {
+          launched: true,
+          tab: { targetId: session.id, openedByPlugin: true },
+        };
+        return {};
+      },
+      releaseBrowserTab: async () => true,
+    });
+    const probeAccess = getMeetingSessionRuntimeProbeAccess<TestSession, TestRequest>(runtime);
+
+    await expect(
+      probeAccess.joinForProbe(
+        { url: "https://meeting.example/discovery-deadline", agentId: "main" },
+        Date.now() + 50,
+      ),
+    ).rejects.toThrow("Meeting browser recovery timed out.");
+
+    const retry = runtime.join({
+      url: "https://meeting.example/discovery-deadline",
+      agentId: "main",
+    });
+    await vi.waitFor(() => expect(gatewayAvailability).toHaveBeenCalledTimes(2));
+    await expect(retry).resolves.toMatchObject({ session: { id: "session-2" } });
   });
 });
 
