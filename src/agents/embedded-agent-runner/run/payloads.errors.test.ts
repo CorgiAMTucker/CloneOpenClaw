@@ -2,7 +2,6 @@
 // concise user-facing replies without leaking raw provider bodies or secrets.
 import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it } from "vitest";
-import { getReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
 import { formatBillingErrorMessage } from "../../embedded-agent-helpers.js";
 import { makeAssistantMessageFixture } from "../../test-helpers/assistant-message-fixtures.js";
 import {
@@ -10,6 +9,7 @@ import {
   expectSinglePayloadText,
   expectSingleToolErrorPayload,
 } from "./payloads.test-helpers.js";
+import { isReplyPayloadSynthesizedTimeoutError } from "./timeout-payload-provenance.js";
 
 describe("buildEmbeddedRunPayloads", () => {
   const OVERLOADED_FALLBACK_TEXT =
@@ -349,7 +349,7 @@ describe("buildEmbeddedRunPayloads", () => {
       text: "LLM request timed out.",
       isError: true,
     });
-    expect(getReplyPayloadMetadata(payloads[0] as object)?.synthesizedTimeoutError).toBe(true);
+    expect(isReplyPayloadSynthesizedTimeoutError(payloads[0] as object)).toBe(true);
     expectNoPayloadTextContaining(payloads, "Need answer concise");
     expectNoPayloadTextContaining(payloads, "[[reply_to_current]]");
   });

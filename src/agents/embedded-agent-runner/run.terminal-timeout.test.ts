@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { resolveEmbeddedRunAttemptTerminalState } from "./run/terminal-outcome.js";
 import { resolveEmbeddedRunTerminalTimeout } from "./run/terminal-timeout.js";
+import { markReplyPayloadAsSynthesizedTimeoutError } from "./run/timeout-payload-provenance.js";
 import type { EmbeddedRunAttemptResult } from "./run/types.js";
 
 function makeTimedOutAttempt(
@@ -167,13 +167,10 @@ describe("resolveEmbeddedRunTerminalTimeout", () => {
   });
 
   it("replaces only the producer-tagged timeout error while preserving tool media", () => {
-    const genericTimeoutPayload = setReplyPayloadMetadata(
-      {
-        text: "LLM request timed out.",
-        isError: true,
-      },
-      { synthesizedTimeoutError: true },
-    );
+    const genericTimeoutPayload = markReplyPayloadAsSynthesizedTimeoutError({
+      text: "LLM request timed out.",
+      isError: true,
+    });
     const independentSameTextError = { text: "LLM request timed out.", isError: true };
     const toolErrorPayload = { text: "The tool failed before timeout.", isError: true };
     const visiblePayload = { text: "A tool completed before the provider timed out." };

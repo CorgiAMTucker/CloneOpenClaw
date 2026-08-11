@@ -5,6 +5,7 @@ import {
   getReplyPayloadMetadata,
   setReplyPayloadMetadata,
 } from "../../../auto-reply/reply-payload.js";
+import { markReplyPayloadAsSynthesizedTimeoutError } from "./timeout-payload-provenance.js";
 import { mergeAttemptToolMediaPayloads } from "./tool-media-payloads.js";
 
 describe("mergeAttemptToolMediaPayloads", () => {
@@ -49,10 +50,10 @@ describe("mergeAttemptToolMediaPayloads", () => {
   });
 
   it("keeps tool media separate from a synthesized timeout payload", () => {
-    const timeoutPayload = setReplyPayloadMetadata(
-      { text: "LLM request timed out.", isError: true },
-      { synthesizedTimeoutError: true },
-    );
+    const timeoutPayload = markReplyPayloadAsSynthesizedTimeoutError({
+      text: "LLM request timed out.",
+      isError: true,
+    });
 
     expect(
       mergeAttemptToolMediaPayloads({

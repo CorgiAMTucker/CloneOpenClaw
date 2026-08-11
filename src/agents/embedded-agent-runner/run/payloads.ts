@@ -57,6 +57,7 @@ import {
 import type { PreparedProviderFailoverOwner } from "../../failover/provider-patterns.js";
 import type { ToolErrorSummary } from "../../tool-error-summary.js";
 import { buildSourceReplyPayloadState } from "./source-reply-payloads.js";
+import { markReplyPayloadAsSynthesizedTimeoutError } from "./timeout-payload-provenance.js";
 import { buildFailureWarning } from "./tool-error-warning.js";
 
 function isAssistantTextContentBlockType(value: unknown): boolean {
@@ -472,9 +473,7 @@ export function buildEmbeddedRunPayloads(params: {
         });
       }
       if (item === assistantErrorReplyItem && synthesizedTimeoutError) {
-        setReplyPayloadMetadata(payload, {
-          synthesizedTimeoutError: true,
-        });
+        markReplyPayloadAsSynthesizedTimeoutError(payload);
       }
       if (heartbeatTerminalToolFailure) {
         setReplyPayloadMetadata(payload, {

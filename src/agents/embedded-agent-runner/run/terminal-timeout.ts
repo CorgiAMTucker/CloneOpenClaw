@@ -1,4 +1,3 @@
-import { getReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import { hasMessagingToolDeliveryEvidence } from "../delivery-evidence.js";
 import type { EmbeddedAgentMeta, EmbeddedAgentRunResult } from "../types.js";
@@ -9,6 +8,7 @@ import {
   type EmbeddedRunTerminalState,
 } from "./terminal-outcome.js";
 import { copyAttemptDeliveryState } from "./terminal-resolution.js";
+import { isReplyPayloadSynthesizedTimeoutError } from "./timeout-payload-provenance.js";
 import type { EmbeddedRunAttemptResult } from "./types.js";
 
 export function resolveEmbeddedRunTerminalTimeout(input: {
@@ -70,7 +70,7 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
   };
   input.setTerminalLifecycleMeta({ replayInvalid, livenessState, ...timeoutAttribution });
   const retainedPayloads = (input.payloadsWithToolMedia ?? []).filter(
-    (payload) => getReplyPayloadMetadata(payload)?.synthesizedTimeoutError !== true,
+    (payload) => !isReplyPayloadSynthesizedTimeoutError(payload),
   );
   return {
     payloads: [
