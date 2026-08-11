@@ -104,7 +104,7 @@ Skills own workflows; root owns hard policy and routing. Product direction and m
 - Plugins cross into core only via `openclaw/plugin-sdk/*`, manifest metadata, injected runtime helpers, documented barrels (`api.ts`, `runtime-api.ts`).
 - Plugin prod code: no core `src/**`, `src/plugin-sdk-internal/**`, other plugin `src/**`, or relative outside package.
 - Core/tests: no deep plugin internals (`extensions/*/src/**`, `onboard.js`). Use public barrels, SDK facade, generic contracts.
-- Respect project ownership boundaries when applying blanket policies or linters. For example, workspace templates (`src/agents/templates/**` and `docs/reference/templates/**`) are shipped into user workspaces as prompts/state. Applying a public-doc style policy (like `config/markdownlint-cli2.jsonc`) to them inappropriately forces docs house style rules onto user-facing template wording. Always use domain-specific, structurally appropriate validations instead of crossing these boundaries.
+
 - Owner boundary: owner-specific repair/detection/onboarding/auth/defaults/provider behavior lives in owner plugin. Shared/core gets generic seams only.
 - Dependency ownership follows runtime ownership: plugin-only deps stay plugin-local; root deps only for core imports or intentionally internalized bundled plugin runtime.
 - Internal bundled plugins ship in core dist; bundled-only facade loader ok only for them.
