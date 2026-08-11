@@ -72,6 +72,7 @@ export class MeetingTranscriptDeliveryError extends Error {
 export class MeetingSessionTranscriptStore<TSession extends MeetingSessionRecord> {
   readonly #transcripts = new Map<string, RetainedTranscriptSnapshot>();
   readonly #captures = new KeyedAsyncQueue();
+  readonly #deliveries = new KeyedAsyncQueue();
   readonly #finalizing = new Set<string>();
   readonly #pendingLines = new Map<string, PendingTranscriptLine[]>();
   readonly #retired = new Set<string>();
@@ -165,8 +166,8 @@ export class MeetingSessionTranscriptStore<TSession extends MeetingSessionRecord
     requireTranscribeMode: boolean,
     pendingOnly = false,
   ): Promise<void> {
-    // Live reads, periodic notes, and finalization share this per-session chain.
-    // Keep cursor reads inside it so overlapping snapshots cannot deliver twice.
+    // Live reads, periodic notes, and finalization share provider capture until
+    // abort releases it; #deliveries keeps their transcript state serialized.
     await this.#captures.enqueue(session.id, async () => {
       options.signal?.throwIfAborted();
       const task = this.#captureTask(session, options, requireTranscribeMode, pendingOnly);
@@ -190,7 +191,10 @@ export class MeetingSessionTranscriptStore<TSession extends MeetingSessionRecord
   ): Promise<void> {
     let pendingError: MeetingTranscriptDeliveryError | undefined;
     try {
-      await this.#flushPending(session);
+      await this.#deliveries.enqueue(session.id, async () => {
+        options.signal?.throwIfAborted();
+        await this.#flushPending(session);
+      });
     } catch (error) {
       if (pendingOnly) {
         throw error;
@@ -225,46 +229,51 @@ export class MeetingSessionTranscriptStore<TSession extends MeetingSessionRecord
       throw error;
     }
     if (snapshot) {
-      if (this.options.isTranscribeSession(session)) {
-        this.#merge(session.id, snapshot);
-      }
-      const pending = this.#pendingLines.get(session.id);
-      const cursor = pending?.at(-1)?.cursor ?? this.#streamCursors.get(session.id);
-      const delta = this.#snapshotDelta(cursor, snapshot);
-      if (pendingError) {
-        if (delta.lines.length > 0) {
-          this.#queuePending(session.id, snapshot, delta, 0, delta.prefixKeys, true);
-        } else if (delta.commitEmpty) {
-          this.#queuePendingCursor(session.id, {
+      await this.#deliveries.enqueue(session.id, async () => {
+        // Abort may release provider capture, but an admitted delivery owns the
+        // cursor until it settles so final capture cannot redeliver its rows.
+        options.signal?.throwIfAborted();
+        if (this.options.isTranscribeSession(session)) {
+          this.#merge(session.id, snapshot);
+        }
+        const pending = this.#pendingLines.get(session.id);
+        const cursor = pending?.at(-1)?.cursor ?? this.#streamCursors.get(session.id);
+        const delta = this.#snapshotDelta(cursor, snapshot);
+        if (pendingError) {
+          if (delta.lines.length > 0) {
+            this.#queuePending(session.id, snapshot, delta, 0, delta.prefixKeys, true);
+          } else if (delta.commitEmpty) {
+            this.#queuePendingCursor(session.id, {
+              pageEpoch: snapshot.epoch,
+              pageNextIndex: snapshot.droppedLines + snapshot.lines.length,
+              tailKeys: delta.prefixKeys,
+            });
+          }
+          throw pendingError;
+        }
+        let tailKeys = [...delta.prefixKeys];
+        for (const [index, line] of delta.lines.entries()) {
+          try {
+            await this.options.onLines?.(session, [line]);
+          } catch (error) {
+            this.#queuePending(session.id, snapshot, delta, index, tailKeys);
+            throw new MeetingTranscriptDeliveryError(error);
+          }
+          tailKeys = [...tailKeys, transcriptLineKey(line)].slice(-TRANSCRIPT_CURSOR_TAIL);
+          this.#streamCursors.set(session.id, {
+            pageEpoch: snapshot.epoch,
+            pageNextIndex: delta.startIndex + index + 1,
+            tailKeys,
+          });
+        }
+        if (delta.lines.length === 0 && delta.commitEmpty) {
+          this.#streamCursors.set(session.id, {
             pageEpoch: snapshot.epoch,
             pageNextIndex: snapshot.droppedLines + snapshot.lines.length,
             tailKeys: delta.prefixKeys,
           });
         }
-        throw pendingError;
-      }
-      let tailKeys = [...delta.prefixKeys];
-      for (const [index, line] of delta.lines.entries()) {
-        try {
-          await this.options.onLines?.(session, [line]);
-        } catch (error) {
-          this.#queuePending(session.id, snapshot, delta, index, tailKeys);
-          throw new MeetingTranscriptDeliveryError(error);
-        }
-        tailKeys = [...tailKeys, transcriptLineKey(line)].slice(-TRANSCRIPT_CURSOR_TAIL);
-        this.#streamCursors.set(session.id, {
-          pageEpoch: snapshot.epoch,
-          pageNextIndex: delta.startIndex + index + 1,
-          tailKeys,
-        });
-      }
-      if (delta.lines.length === 0 && delta.commitEmpty) {
-        this.#streamCursors.set(session.id, {
-          pageEpoch: snapshot.epoch,
-          pageNextIndex: snapshot.droppedLines + snapshot.lines.length,
-          tailKeys: delta.prefixKeys,
-        });
-      }
+      });
     } else if (pendingError) {
       throw pendingError;
     }

@@ -158,6 +158,62 @@ describe("MeetingSessionTranscriptStore", () => {
     expect(delivered).toEqual(["first", "second"]);
   });
 
+  it("serializes final delivery behind an aborted capture still delivering", async () => {
+    const session = createSession();
+    const snapshot = {
+      droppedLines: 0,
+      epoch: "page-1",
+      lines: [{ text: "deliver once" }],
+    };
+    let captureCount = 0;
+    let markFirstDeliveryStarted!: () => void;
+    const firstDeliveryStarted = new Promise<void>((resolve) => {
+      markFirstDeliveryStarted = resolve;
+    });
+    let releaseFirstDelivery!: () => void;
+    const firstDeliveryAllowed = new Promise<void>((resolve) => {
+      releaseFirstDelivery = resolve;
+    });
+    let deliveryCount = 0;
+    const store = new MeetingSessionTranscriptStore({
+      getSession: () => session,
+      isBrowserSession: () => true,
+      isTranscribeSession: () => true,
+      hasBrowserTab: () => true,
+      capture: async () => {
+        captureCount += 1;
+        return snapshot;
+      },
+      onLines: async () => {
+        deliveryCount += 1;
+        if (deliveryCount === 1) {
+          markFirstDeliveryStarted();
+          await firstDeliveryAllowed;
+        }
+      },
+    });
+    const abortController = new AbortController();
+    const startupCapture = store.captureNotes(session, { signal: abortController.signal });
+
+    await firstDeliveryStarted;
+    abortController.abort(new Error("probe deadline reached"));
+    await expect(startupCapture).rejects.toThrow("probe deadline reached");
+    const finalCapture = store.captureNotes(session, { finalize: true });
+    try {
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      expect(deliveryCount).toBe(1);
+    } finally {
+      releaseFirstDelivery();
+      await Promise.allSettled([startupCapture, finalCapture]);
+    }
+
+    await expect(finalCapture).resolves.toBeUndefined();
+    expect(captureCount).toBe(2);
+    expect(deliveryCount).toBe(1);
+  });
+
   it("treats a backward cursor without an epoch as a reset stream", async () => {
     const session = createSession();
     const delivered: string[] = [];
