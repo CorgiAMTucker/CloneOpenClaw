@@ -2300,6 +2300,49 @@ describe("tryDispatchAcpReplyCore", () => {
     ]);
   });
 
+  it("dispatches text only when media understanding describes the sole current image", async () => {
+    setReadyAcpResolution();
+    const describedPath = "/tmp/openclaw-described-only.png";
+    acpAttachmentBuffers.set(describedPath, ACP_PNG_IMAGE_BYTES);
+    mediaUnderstandingMocks.applyMediaUnderstanding.mockImplementationOnce(async (params) => {
+      const ctx = (
+        params as {
+          ctx: { MediaUnderstanding?: unknown[]; agentText: string };
+        }
+      ).ctx;
+      const description = {
+        kind: "image.description" as const,
+        attachmentIndex: 0,
+        text: "A described image.",
+        provider: "imageModel",
+      };
+      ctx.MediaUnderstanding = [description];
+      ctx.agentText = `${ctx.agentText}\n\n[Image 1]\n${description.text}`;
+      return {
+        outputs: [description],
+        decisions: [],
+        extractedFileImages: [],
+        appliedImage: true,
+        appliedAudio: false,
+        appliedVideo: false,
+        appliedFile: false,
+      };
+    });
+
+    await runDispatch({
+      bodyForAgent: "describe the image",
+      ctxOverrides: {
+        media: [{ path: describedPath, contentType: "image/png", kind: "image" }],
+      },
+    });
+
+    expect(mediaUnderstandingMocks.applyMediaUnderstanding).toHaveBeenCalledWith(
+      expect.objectContaining({ deliveredImageIndexes: new Set([0]) }),
+    );
+    expect(runTurnCall().text).toContain("[Image 1]\nA described image.");
+    expect(runTurnCall().attachments).toBeUndefined();
+  });
+
   it("preserves chat.send inline image attachments over recent history images", async () => {
     setReadyAcpResolution();
     const image = {
