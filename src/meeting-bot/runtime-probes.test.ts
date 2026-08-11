@@ -417,10 +417,14 @@ describe("MeetingSessionRuntime probe join deadline", () => {
     expect(runtime.getSession("session-1")).toBeUndefined();
   });
 
-  it("releases a stalled probe refresh so leave can settle the session", async () => {
+  it("keeps leave behind a stalled probe refresh", async () => {
     let markRefreshStarted!: () => void;
     const refreshStarted = new Promise<void>((resolve) => {
       markRefreshStarted = resolve;
+    });
+    let releaseRefresh!: () => void;
+    const refreshReleased = new Promise<void>((resolve) => {
+      releaseRefresh = resolve;
     });
     const releaseBrowserTab = vi.fn(async (session: TestSession) => {
       if (session.browser) {
@@ -432,7 +436,8 @@ describe("MeetingSessionRuntime probe join deadline", () => {
       transcribe: true,
       refreshBrowserHealth: async () => {
         markRefreshStarted();
-        return await new Promise<never>(() => {});
+        await refreshReleased;
+        return { browserHealthChecked: true, manualActionIsAuthoritative: true } as const;
       },
       releaseBrowserTab,
       joinTransport: async ({ session }) => {
@@ -460,17 +465,17 @@ describe("MeetingSessionRuntime probe join deadline", () => {
         }),
       ]),
     ).rejects.toThrow("Meeting browser recovery timed out.");
+    const leave = runtime.leave(session.id);
     await expect(
       Promise.race([
-        runtime.leave(session.id),
-        new Promise<never>((_resolve, reject) => {
-          setTimeout(
-            () => reject(new Error("leave remained behind the expired refresh lock")),
-            250,
-          );
+        leave.then(() => "resolved" as const),
+        new Promise<"pending">((resolve) => {
+          setTimeout(() => resolve("pending"), 75);
         }),
       ]),
-    ).resolves.toMatchObject({
+    ).resolves.toBe("pending");
+    releaseRefresh();
+    await expect(leave).resolves.toMatchObject({
       browserLeft: true,
       session: { state: "ended" },
     });
