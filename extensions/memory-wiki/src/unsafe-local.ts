@@ -15,11 +15,12 @@ import {
   slugifyWikiSegment,
 } from "./markdown.js";
 import { writeImportedSourcePage } from "./source-page-shared.js";
-import { resolveArtifactKey } from "./source-path-shared.js";
+import { isPathWithinOrEqual } from "./source-path-shared.js";
 import {
   assertMemoryWikiSourceSyncStateCapacity,
   pruneImportedSourceEntries,
   readMemoryWikiSourceSyncState,
+  scopeImportedSourceSyncKey,
   writeMemoryWikiSourceSyncState,
 } from "./source-sync-state.js";
 import { initializeMemoryWikiVault } from "./vault.js";
@@ -84,7 +85,12 @@ async function collectUnsafeLocalArtifacts(
         const files = await listAllowedFilesRecursive(absoluteConfiguredPath);
         for (const absolutePath of files) {
           scopedArtifacts.push({
-            syncKey: await resolveArtifactKey(absolutePath),
+            // The binding mirrors page identity (configured root + raw source
+            // path) so every generated page keeps exactly one ownership row.
+            syncKey: scopeImportedSourceSyncKey(
+              "unsafe-local",
+              `${absoluteConfiguredPath}\0${absolutePath}`,
+            ),
             configuredPath: absoluteConfiguredPath,
             absolutePath,
             relativePath: path.relative(absoluteConfiguredPath, absolutePath).replace(/\\/g, "/"),
@@ -92,7 +98,10 @@ async function collectUnsafeLocalArtifacts(
         }
       } else if (stat.isFile()) {
         scopedArtifacts.push({
-          syncKey: await resolveArtifactKey(absoluteConfiguredPath),
+          syncKey: scopeImportedSourceSyncKey(
+            "unsafe-local",
+            `${absoluteConfiguredPath}\0${absoluteConfiguredPath}`,
+          ),
           configuredPath: absoluteConfiguredPath,
           absolutePath: absoluteConfiguredPath,
           relativePath: path.basename(absoluteConfiguredPath),
@@ -110,14 +119,6 @@ async function collectUnsafeLocalArtifacts(
     deduped.set(artifact.syncKey, artifact);
   }
   return { artifacts: [...deduped.values()], unavailableConfiguredPaths };
-}
-
-function isSourceWithinConfiguredPath(sourcePath: string, configuredPath: string): boolean {
-  const relative = path.relative(configuredPath, sourcePath);
-  return (
-    relative === "" ||
-    (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
-  );
 }
 
 function resolveUnsafeLocalPagePath(params: { configuredPath: string; absolutePath: string }): {
@@ -240,7 +241,7 @@ export async function syncMemoryWikiUnsafeLocalSources(
     if (
       entry.group === "unsafe-local" &&
       unavailableConfiguredPaths.some((configuredPath) =>
-        isSourceWithinConfiguredPath(entry.sourcePath, configuredPath),
+        isPathWithinOrEqual(configuredPath, entry.sourcePath),
       )
     ) {
       // A configured source scope remains authoritative until it is readable again or removed
