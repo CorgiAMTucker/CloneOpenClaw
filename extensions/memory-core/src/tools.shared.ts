@@ -121,6 +121,7 @@ export function buildMemorySearchUnavailableResult(
     warning?: string;
     action?: string;
     deadline?: boolean;
+    phase?: "memory" | "supplement";
   },
 ) {
   const reason = (error ?? "memory search unavailable").trim() || "memory search unavailable";
@@ -130,11 +131,11 @@ export function buildMemorySearchUnavailableResult(
     normalizedReason,
   );
   // Provenance from the deadline owner, never the message text: a provider
-  // error can read exactly like this tool's timeout. The guidance below stays
-  // scoped to the memory corpus because the deadline reaches here from a
-  // supplement search too, where neither the cooldown nor a memory reindex
-  // applies.
+  // error can read exactly like this tool's timeout. The phase decides the
+  // recovery advice, because a supplement timeout records no cooldown and
+  // cannot be repaired by reindexing primary memory.
   const isSearchDeadline = overrides?.deadline === true;
+  const isSupplementPhase = overrides?.phase === "supplement";
   const warning =
     overrides?.warning ??
     (isQuotaError
@@ -151,7 +152,9 @@ export function buildMemorySearchUnavailableResult(
       : isMissingNodeSqlite
         ? "Run OpenClaw with a Node runtime that includes node:sqlite, then retry memory_search."
         : isSearchDeadline
-          ? "Retry memory_search after a short wait: a memory-corpus timeout pauses retries for up to a minute. If memory-corpus timeouts persist, run: openclaw memory status --index"
+          ? isSupplementPhase
+            ? "Retry memory_search: a supplemental corpus timed out, and that path sets no retry pause. If it persists, check the plugin that registers that corpus."
+            : "Retry memory_search after a short wait: a memory-corpus timeout pauses retries for up to a minute. If memory-corpus timeouts persist, run: openclaw memory status --index"
           : "Check embedding provider configuration and retry memory_search.");
   return {
     results: [],

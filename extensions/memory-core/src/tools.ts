@@ -482,7 +482,12 @@ export function createMemorySearchTool(options: {
           const shouldQueryMemory = requestedCorpus !== "wiki" && !cooldown;
           if (cooldown && !shouldQuerySupplements) {
             return jsonResult(
-              buildMemorySearchUnavailableResult(cooldown.error, { deadline: cooldown.deadline }),
+              // A cooldown is only recorded for a primary-memory failure, so the
+              // replay is always memory-phase guidance.
+              buildMemorySearchUnavailableResult(cooldown.error, {
+                deadline: cooldown.deadline,
+                phase: "memory",
+              }),
             );
           }
           const memoryManagerPurpose = options.oneShotCliRun ? "cli" : undefined;
@@ -773,7 +778,12 @@ export function createMemorySearchTool(options: {
           if (shouldRecordCooldown) {
             recordMemorySearchToolCooldown(cooldownKey, message, deadline);
           }
-          return jsonResult(buildMemorySearchUnavailableResult(message, { deadline }));
+          return jsonResult(
+            buildMemorySearchUnavailableResult(message, {
+              deadline,
+              ...(unavailablePhase ? { phase: unavailablePhase } : {}),
+            }),
+          );
         }
       },
   });
