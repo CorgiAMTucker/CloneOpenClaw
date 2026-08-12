@@ -5,6 +5,7 @@ import OpenClawKit
 @MainActor
 enum GatewayDiscoverySelectionSupport {
     private static let defaultSshTunnelGatewayUrl = "ws://127.0.0.1:18789"
+    private static let tailscaleServeStableIDPrefix = "tailscale-serve|"
 
     static func applyRemoteSelection(
         gateway: GatewayDiscoveryModel.DiscoveredGateway,
@@ -67,8 +68,11 @@ enum GatewayDiscoverySelectionSupport {
     static func shouldPreferDirectTransport(
         for gateway: GatewayDiscoveryModel.DiscoveredGateway) -> Bool
     {
-        // Bonjour supplies no peer-authenticated proof for Direct transport.
-        // Keep discovery on SSH until a separately verified Direct contract exists.
-        false
+        // Bonjour TXT never decides routing. Only Tailscale Serve's dedicated
+        // discovery source can establish the secure direct-route contract.
+        guard gateway.stableID.hasPrefix(self.tailscaleServeStableIDPrefix),
+              let url = GatewayDiscoveryHelpers.directUrl(for: gateway)
+        else { return false }
+        return url.hasPrefix("wss://")
     }
 }

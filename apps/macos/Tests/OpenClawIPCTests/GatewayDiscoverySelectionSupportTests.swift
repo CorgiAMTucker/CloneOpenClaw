@@ -31,7 +31,7 @@ struct GatewayDiscoverySelectionSupportTests {
             isLocal: false)
     }
 
-    @Test func `selecting tailscale serve gateway keeps SSH transport`() async {
+    @Test func `selecting tailscale serve gateway uses secure direct transport`() async {
         let tailnetHost = "gateway-host.tailnet-example.ts.net"
         let configPath = TestIsolation.tempConfigPath()
         await TestIsolation.withEnvValues(["OPENCLAW_CONFIG_PATH": configPath]) {
@@ -48,13 +48,13 @@ struct GatewayDiscoverySelectionSupportTests {
                     stableID: "tailscale-serve|\(tailnetHost)"),
                 state: state)
 
-            #expect(state.remoteTransport == .ssh)
-            #expect(state.remoteUrl == "ws://127.0.0.1:18789")
+            #expect(state.remoteTransport == .direct)
+            #expect(state.remoteUrl == "wss://\(tailnetHost)")
             #expect(CommandResolver.parseSSHTarget(state.remoteTarget)?.host == tailnetHost)
         }
     }
 
-    @Test func `selecting merged tailnet gateway keeps SSH transport`() async {
+    @Test func `selecting wide area tailnet gateway keeps SSH transport`() async {
         let tailnetHost = "gateway-host.tailnet-example.ts.net"
         let configPath = TestIsolation.tempConfigPath()
         await TestIsolation.withEnvValues(["OPENCLAW_CONFIG_PATH": configPath]) {
@@ -133,6 +133,25 @@ struct GatewayDiscoverySelectionSupportTests {
 
             #expect(state.remoteTransport == .ssh)
             #expect(state.remoteUrl == "ws://127.0.0.1:29876")
+        }
+    }
+
+    @Test func `Bonjour TLS flag keeps SSH`() async {
+        let configPath = TestIsolation.tempConfigPath()
+        await TestIsolation.withEnvValues(["OPENCLAW_CONFIG_PATH": configPath]) {
+            let state = AppState(preview: true)
+            state.remoteTransport = .ssh
+
+            GatewayDiscoverySelectionSupport.applyRemoteSelection(
+                gateway: self.makeGateway(
+                    serviceHost: "nearby-gateway.local",
+                    servicePort: 443,
+                    gatewayTls: true,
+                    stableID: "bonjour|nearby-gateway-tls"),
+                state: state)
+
+            #expect(state.remoteTransport == .ssh)
+            #expect(state.remoteUrl == "ws://127.0.0.1:18789")
         }
     }
 
