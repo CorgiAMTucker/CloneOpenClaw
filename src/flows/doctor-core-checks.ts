@@ -16,6 +16,15 @@ import {
   shellCompletionStatusToRepairEffects,
 } from "../commands/doctor-completion.js";
 import {
+  detectLegacyBootSessionEntries,
+  repairLegacyBootSessionEntries,
+} from "../commands/doctor-session-legacy-boot.js";
+import {
+  detectStaleSessionLocks,
+  sessionLockToHealthFinding,
+  sessionLockToRepairEffect,
+} from "../commands/doctor-session-locks.js";
+import {
   disableUnavailableSkillsInConfig,
   formatMissingSkillSummary,
 } from "../commands/doctor-skills-core.js";
@@ -60,6 +69,7 @@ const GATEWAY_HEALTH_CHECK_ID = "core/doctor/gateway-health";
 const GATEWAY_SERVICES_EXTRA_CHECK_ID = "core/doctor/gateway-services/extra";
 const TELEGRAM_GENERAL_TOPIC_CONVERSATIONS_CHECK_ID =
   "core/doctor/telegram-general-topic-conversations";
+const SESSION_LOCKS_CHECK_ID = "core/doctor/session-locks";
 const SKILL_WORKSHOP_TOOL_POLICY_CHECK_ID = "core/doctor/skill-workshop-tool-policy";
 type CoreHealthCheckContext = HealthCheckContext & {
   readonly deep?: boolean;
@@ -870,53 +880,6 @@ const codexSessionRoutesCheck: HealthCheck = {
   },
 };
 
-const telegramGeneralTopicConversationsCheck: HealthCheck = {
-  id: TELEGRAM_GENERAL_TOPIC_CONVERSATIONS_CHECK_ID,
-  kind: "core",
-  description: "Telegram General-topic conversation bindings use the canonical chat target.",
-  source: "doctor",
-  async detect(ctx) {
-    const { detectTelegramGeneralTopicConversationRepairs } =
-      await import("../commands/doctor-telegram-general-topic-conversations.js");
-    const repairs = detectTelegramGeneralTopicConversationRepairs({
-      cfg: ctx.cfg,
-      ...(ctx.env ? { env: ctx.env } : {}),
-    });
-    return repairs.map((repair) => ({
-      checkId: TELEGRAM_GENERAL_TOPIC_CONVERSATIONS_CHECK_ID,
-      severity: "warning" as const,
-      message: `Agent ${repair.agentId} has a stale Telegram General-topic conversation identity.`,
-      target: repair.agentId,
-      requirement: "One canonical chat-scoped conversation binding for Telegram General topic.",
-      fixHint: "Run `openclaw doctor --fix` to merge the stale topic-qualified identity.",
-    }));
-  },
-  async repair(ctx) {
-    const { repairTelegramGeneralTopicConversations } =
-      await import("../commands/doctor-telegram-general-topic-conversations.js");
-    const effect = {
-      kind: "state" as const,
-      action: ctx.dryRun ? "would-merge-stale-bindings" : "merge-stale-bindings",
-      target: "Telegram General topic conversations",
-      dryRunSafe: false,
-    };
-    if (ctx.dryRun) {
-      return {
-        changes: ["Would merge stale Telegram General-topic identities."],
-        effects: [effect],
-      };
-    }
-    const repaired = await repairTelegramGeneralTopicConversations({
-      cfg: ctx.cfg,
-      ...(ctx.env ? { env: ctx.env } : {}),
-    });
-    return {
-      changes: [`Merged ${repaired} stale Telegram General-topic conversation identity row(s).`],
-      effects: repaired > 0 ? [effect] : [],
-    };
-  },
-};
-
 const gatewayServicesExtraCheck: HealthCheck = {
   id: GATEWAY_SERVICES_EXTRA_CHECK_ID,
   kind: "core",
@@ -955,9 +918,6 @@ const gatewayPlatformNotesCheck: HealthCheck = {
   description: "Gateway platform notes are captured as structured findings.",
   source: "doctor",
   async detect(ctx) {
-    if (!isDefaultInstallIdentity(process.env)) {
-      return [];
-    }
     const { collectMacGatewayPlatformWarnings } =
       await import("../commands/doctor-platform-notes.js");
     const warnings = await collectMacGatewayPlatformWarnings(ctx.cfg);
@@ -996,6 +956,47 @@ function createGatewayDaemonCheck(deps: CoreHealthCheckDeps): SplitHealthCheckIn
     },
   };
 }
+
+const sessionLocksCheck: SplitHealthCheckInput = {
+  id: SESSION_LOCKS_CHECK_ID,
+  kind: "core",
+  description: "Stale session lock files are represented as structured findings.",
+  source: "doctor",
+  defaultEnabled: false,
+  async detect(ctx) {
+    return (await detectStaleSessionLocks({ config: ctx.cfg, env: process.env })).map(
+      sessionLockToHealthFinding,
+    );
+  },
+  async repair(ctx) {
+    const effects = (await detectStaleSessionLocks({ config: ctx.cfg, env: process.env })).map(
+      sessionLockToRepairEffect,
+    );
+    if (ctx.dryRun === true) {
+      return { status: "repaired", changes: [], effects };
+    }
+    return {
+      status: "skipped",
+      reason: "legacy doctor session lock contribution owns cleanup",
+      changes: [],
+      effects,
+    };
+  },
+};
+
+const legacyBootSessionStateCheck: SplitHealthCheckInput = {
+  id: "core/doctor/legacy-boot-session-state",
+  kind: "core",
+  description: "Legacy pre-7.1 boot session entries are removed before startup.",
+  source: "doctor",
+  defaultEnabled: false,
+  async detect(ctx) {
+    return detectLegacyBootSessionEntries({ cfg: ctx.cfg, env: process.env });
+  },
+  async repair(ctx) {
+    return repairLegacyBootSessionEntries({ cfg: ctx.cfg, env: process.env, dryRun: ctx.dryRun });
+  },
+};
 
 const browserCheck: HealthCheck = {
   id: "core/doctor/browser",
@@ -1306,6 +1307,8 @@ function createConvertedWorkflowChecks(
     legacyCronStoreCheck,
     codexSessionRoutesCheck,
     telegramGeneralTopicConversationsCheck,
+    sessionLocksCheck,
+    legacyBootSessionStateCheck,
     shellCompletionCheck,
     uiProtocolFreshnessCheck,
     gatewayServicesExtraCheck,
