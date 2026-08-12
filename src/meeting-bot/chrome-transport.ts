@@ -359,12 +359,16 @@ export function createMeetingChromeTransportForProbe<
       params.deadline,
     );
     try {
-      await params.runtime.nodes.invoke({
-        nodeId,
-        command: options.nodeCommandName,
-        params: { action: "stopByUrl", url: params.url, mode: params.mode },
-        timeoutMs: Math.min(5_000, remainingMeetingBrowserDeadlineMs(params.deadline) ?? 5_000),
-      });
+      await waitForMeetingBrowserDeadline(
+        async () =>
+          await params.runtime.nodes.invoke({
+            nodeId,
+            command: options.nodeCommandName,
+            params: { action: "stopByUrl", url: params.url, mode: params.mode },
+            timeoutMs: Math.min(5_000, remainingMeetingBrowserDeadlineMs(params.deadline) ?? 5_000),
+          }),
+        params.deadline,
+      );
     } catch (error) {
       remainingMeetingBrowserDeadlineMs(params.deadline);
       params.logger.debug?.(
@@ -548,14 +552,16 @@ export function createMeetingChromeTransportForProbe<
         tab: browser.tab,
       };
     } catch (error) {
-      await params.runtime.nodes
-        .invoke({
-          nodeId,
-          command: options.nodeCommandName,
-          params: { action: "stopByUrl", url: params.url, mode: params.mode },
-          timeoutMs: 5_000,
-        })
-        .catch(() => {});
+      await waitForMeetingBrowserDeadline(
+        async () =>
+          await params.runtime.nodes.invoke({
+            nodeId,
+            command: options.nodeCommandName,
+            params: { action: "stopByUrl", url: params.url, mode: params.mode },
+            timeoutMs: Math.min(5_000, remainingMeetingBrowserDeadlineMs(params.deadline) ?? 5_000),
+          }),
+        params.deadline,
+      ).catch(() => {});
       if (!options.preserveTrackedBrowserOnEngineFailure || !params.trackedTargetId) {
         await rollbackBrowserJoin({
           callBrowser,
@@ -581,11 +587,13 @@ export function createMeetingChromeTransportForProbe<
     trackedMeetingUrl?: string;
     trackedTargetId?: string;
     transport: "chrome" | "chrome-node";
+    deadline?: number;
     timeoutMs?: number;
     url?: string;
   }) {
     const deadline =
-      params.timeoutMs === undefined ? undefined : Date.now() + Math.max(1, params.timeoutMs);
+      params.deadline ??
+      (params.timeoutMs === undefined ? undefined : Date.now() + Math.max(1, params.timeoutMs));
     const nodeId =
       params.transport === "chrome-node"
         ? (params.nodeId ??
@@ -725,13 +733,16 @@ export function createMeetingChromeTransport<
   options: MeetingChromeTransportOptions<Mode, Health, Transcript>,
 ): Omit<
   MeetingChromeTransport<Config, Mode, Health, Transcript>,
-  "launchInChrome" | "launchOnNode"
+  "launchInChrome" | "launchOnNode" | "recoverCurrentTab"
 > & {
   launchInChrome: WithoutProbeDeadline<
     MeetingChromeTransport<Config, Mode, Health, Transcript>["launchInChrome"]
   >;
   launchOnNode: WithoutProbeDeadline<
     MeetingChromeTransport<Config, Mode, Health, Transcript>["launchOnNode"]
+  >;
+  recoverCurrentTab: WithoutProbeDeadline<
+    MeetingChromeTransport<Config, Mode, Health, Transcript>["recoverCurrentTab"]
   >;
 } {
   return createMeetingChromeTransportForProbe<Config, Mode, Health, Transcript>(options);

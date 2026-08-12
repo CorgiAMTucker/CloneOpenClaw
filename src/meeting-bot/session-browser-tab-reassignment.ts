@@ -1,3 +1,4 @@
+import { waitForMeetingBrowserDeadline } from "./browser-deadline.js";
 import type { MeetingBrowserTab } from "./session-types.js";
 
 export type MeetingRetainedBrowserTab<TSession, TTab> = {
@@ -40,6 +41,7 @@ export async function settleRetainedMeetingBrowserTabs<
   TTab extends MeetingBrowserTab,
 >(params: {
   adopted?: { transport: TTransport; nodeId?: string; tab: TTab };
+  deadline?: number;
   getBrowser(session: TSession): { nodeId?: string } | undefined;
   checkContinuation?: () => void;
   releaseBrowserTab(session: TSession): Promise<boolean | undefined>;
@@ -66,7 +68,12 @@ export async function settleRetainedMeetingBrowserTabs<
       continue;
     }
     params.checkContinuation?.();
-    if ((await params.releaseBrowserTab(session)) === false) {
+    if (
+      (await waitForMeetingBrowserDeadline(
+        async () => await params.releaseBrowserTab(session),
+        params.deadline,
+      )) === false
+    ) {
       settled = false;
       index += 1;
       params.checkContinuation?.();

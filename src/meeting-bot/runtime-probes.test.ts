@@ -100,6 +100,49 @@ describe("MeetingSessionRuntime probe join deadline", () => {
     });
   });
 
+  it("releases the same-meeting lock when retained tab release never settles", async () => {
+    let releaseCalls = 0;
+    const { runtime } = createTestRuntime({
+      releaseBrowserTab: async (session) => {
+        releaseCalls += 1;
+        if (releaseCalls === 1) {
+          return await new Promise<never>(() => {});
+        }
+        if (session.browser) {
+          session.browser.tab = undefined;
+        }
+        return true;
+      },
+      joinTransport: async ({ session }) => {
+        session.browser = {
+          launched: true,
+          tab: { targetId: session.id, openedByPlugin: true },
+        };
+        return {};
+      },
+    });
+    await runtime.join({ url: "https://meeting.example/retained-deadline", agentId: "support" });
+    const probe = getMeetingSessionRuntimeProbeAccess<TestSession, TestRequest>(
+      runtime,
+    ).joinForProbe(
+      { url: "https://meeting.example/retained-deadline", agentId: "main" },
+      Date.now() + 50,
+    );
+
+    await expect(probe).rejects.toThrow("Meeting browser recovery timed out.");
+    await expect(
+      Promise.race([
+        runtime.join({
+          url: "https://meeting.example/retained-deadline",
+          agentId: "main",
+        }),
+        new Promise<never>((_resolve, reject) => {
+          setTimeout(() => reject(new Error("retry remained behind retained tab release")), 250);
+        }),
+      ]),
+    ).resolves.toMatchObject({ session: { id: "session-3" } });
+  });
+
   it("does not publish a session when durable startup crosses its deadline", async () => {
     let releaseCapture!: () => void;
     let markCaptureStarted!: () => void;

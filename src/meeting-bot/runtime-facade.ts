@@ -5,11 +5,7 @@ import type {
   TranscriptStartRequest,
   TranscriptStopRequest,
 } from "../transcripts/provider-types.js";
-import {
-  isMeetingBrowserDeadlinePast,
-  remainingMeetingBrowserDeadlineMs,
-  waitForMeetingBrowserDeadline,
-} from "./browser-deadline.js";
+import { isMeetingBrowserDeadlinePast, waitForMeetingBrowserDeadline } from "./browser-deadline.js";
 import { isMeetingRealtimeRouteReady } from "./meeting-modes.js";
 import type { MeetingPluginConfig } from "./plugin-config.js";
 import type { MeetingRuntimeFacadeOptionsForProbe } from "./runtime-facade-probe-contract.js";
@@ -506,9 +502,16 @@ function createMeetingRuntimeFacadeWithProbeContract<
       refreshOptions: MeetingSessionRuntimeHealthRefreshOptions = {},
     ): Promise<MeetingBrowserHealthRefreshOutcome> {
       try {
+        const transport = options.transport as MeetingRuntimeFacadeOptionsForProbe<
+          Config,
+          Transport,
+          Mode,
+          Health,
+          Results
+        >["transport"];
         const result = await waitForMeetingBrowserDeadline(
           async () =>
-            await options.transport.recoverCurrentTab({
+            await transport.recoverCurrentTab({
               runtime: this.params.runtime,
               config: this.params.config,
               fullConfig: this.params.fullConfig,
@@ -519,9 +522,8 @@ function createMeetingRuntimeFacadeWithProbeContract<
               trackedMeetingUrl: session.url,
               trackedTargetId: session.chrome?.browserTab?.targetId,
               transport: session.transport,
-              timeoutMs:
-                remainingMeetingBrowserDeadlineMs(refreshOptions.deadline) ??
-                refreshOptions.timeoutMs,
+              deadline: refreshOptions.deadline,
+              timeoutMs: refreshOptions.timeoutMs,
               url: session.url,
             }),
           refreshOptions.deadline,

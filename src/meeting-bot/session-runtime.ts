@@ -467,7 +467,7 @@ export class MeetingSessionRuntime<
             throw new Error(this.options.messages.previousBrowserLeaveFailed);
           }
         } catch (error) {
-          await this.#settleRetainedBrowserTabsAfterFailure(retained);
+          await this.#cleanUpFailedJoin(undefined, retained, deadline);
           throw error;
         }
         this.#noteSession(session, this.options.messages.reassignedSessionNote);
@@ -558,8 +558,7 @@ export class MeetingSessionRuntime<
       };
     } catch (error) {
       // Failed or expired joins lose publication before normal participant cleanup.
-      await this.#rollbackFailedJoinSession(session);
-      await this.#settleRetainedBrowserTabsAfterFailure(retained);
+      await this.#cleanUpFailedJoin(session, retained, deadline);
       this.options.logger.warn(
         `${this.options.logScope} join failed: ${this.options.formatError(error)}`,
       );
@@ -679,6 +678,7 @@ export class MeetingSessionRuntime<
   ): Promise<boolean> {
     return await settleRetainedMeetingBrowserTabs({
       adopted,
+      deadline,
       retained,
       checkContinuation: () => remainingMeetingBrowserDeadlineMs(deadline),
       getBrowser: (session) => this.options.getBrowser(session),
@@ -711,6 +711,43 @@ export class MeetingSessionRuntime<
       formatError: (error) => this.options.formatError(error),
       warn: (message) => this.options.logger.warn(`${this.options.logScope} ${message}`),
     });
+  }
+
+  async #cleanUpFailedJoin(
+    session: TSession | undefined,
+    retained: Array<MeetingRetainedBrowserTab<TSession, TTab>>,
+    deadline?: number,
+  ): Promise<void> {
+    const cleanup = async () => {
+      if (session) {
+        await this.#rollbackFailedJoinSession(session);
+      }
+      await this.#settleRetainedBrowserTabsAfterFailure(retained);
+    };
+    const pending = cleanup();
+    if (deadline === undefined) {
+      await pending;
+      return;
+    }
+    try {
+      await waitForDeadline(() => pending, deadline);
+    } catch (error) {
+      if (Date.now() < deadline) {
+        this.options.logger.warn(
+          `${this.options.logScope} failed join cleanup failed: ${this.options.formatError(error)}`,
+        );
+        return;
+      }
+      // The probe caller and keyed join gate must settle at the deadline. Cleanup
+      // continues under its normal unbounded failure owner so a late tab release can
+      // still finish without retaining the same-meeting gate indefinitely. Preserve
+      // the original join failure if cleanup itself rejects first.
+      void pending.catch((cleanupError) =>
+        this.options.logger.warn(
+          `${this.options.logScope} failed join cleanup failed: ${this.options.formatError(cleanupError)}`,
+        ),
+      );
+    }
   }
 
   #attachRuntimeHandles(session: TSession, handles: MeetingSessionRuntimeHandles<THealth>): void {

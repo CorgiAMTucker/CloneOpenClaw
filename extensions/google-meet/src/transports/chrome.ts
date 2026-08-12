@@ -336,16 +336,20 @@ export async function launchChromeMeetOnNode(params: {
     deadline: params.deadline,
   });
   try {
-    await params.runtime.nodes.invoke({
-      nodeId,
-      command: GOOGLE_MEET_NODE_COMMAND,
-      params: {
-        action: "stopByUrl",
-        url: params.url,
-        mode: params.mode,
-      },
-      timeoutMs: Math.min(5_000, remainingMeetingBrowserDeadlineMs(params.deadline) ?? 5_000),
-    });
+    await waitForMeetingBrowserDeadline(
+      async () =>
+        await params.runtime.nodes.invoke({
+          nodeId,
+          command: GOOGLE_MEET_NODE_COMMAND,
+          params: {
+            action: "stopByUrl",
+            url: params.url,
+            mode: params.mode,
+          },
+          timeoutMs: Math.min(5_000, remainingMeetingBrowserDeadlineMs(params.deadline) ?? 5_000),
+        }),
+      params.deadline,
+    );
   } catch (error) {
     remainingMeetingBrowserDeadlineMs(params.deadline);
     params.logger.debug?.(

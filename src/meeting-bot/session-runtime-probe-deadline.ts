@@ -17,26 +17,28 @@ export async function withProbeDeadline<TSession extends object, TResult>(
     return await operation(session);
   }
   const lease = setMeetingSessionProbeJoinDeadline(session, deadline);
-  let settled = false;
-  const pending = operation(session);
-  const markSettled = () => {
-    settled = true;
-  };
-  void pending.then(markSettled, markSettled);
   try {
-    const result = await waitForMeetingBrowserDeadline(() => pending, deadline);
-    remainingMeetingBrowserDeadlineMs(deadline);
-    return result;
-  } catch (error) {
-    if (!settled && options.onExpiredSettlement) {
-      void pending
-        .then(
-          () => options.onExpiredSettlement?.(),
-          () => options.onExpiredSettlement?.(),
-        )
-        .catch(() => {});
+    let settled = false;
+    const pending = operation(session);
+    const markSettled = () => {
+      settled = true;
+    };
+    void pending.then(markSettled, markSettled);
+    try {
+      const result = await waitForMeetingBrowserDeadline(() => pending, deadline);
+      remainingMeetingBrowserDeadlineMs(deadline);
+      return result;
+    } catch (error) {
+      if (!settled && options.onExpiredSettlement) {
+        void pending
+          .then(
+            () => options.onExpiredSettlement?.(),
+            () => options.onExpiredSettlement?.(),
+          )
+          .catch(() => {});
+      }
+      throw error;
     }
-    throw error;
   } finally {
     clearMeetingSessionProbeJoinDeadline(session, lease);
   }

@@ -143,15 +143,25 @@ describe("meeting Chrome transport public contract", () => {
     >;
     type RecoveryOptions = Parameters<TestTransport["recoverCurrentTab"]>[0];
     type LaunchOptions = Parameters<TestTransport["launchInChrome"]>[0];
+    type ProbeTransport = ReturnType<
+      typeof createMeetingChromeTransportForProbe<
+        TestConfig,
+        TestMode,
+        MeetingBrowserHealth,
+        MeetingTranscriptSnapshot
+      >
+    >;
+    type ProbeRecoveryOptions = Parameters<ProbeTransport["recoverCurrentTab"]>[0];
 
     expectTypeOf<Extract<keyof RecoveryOptions, "deadline">>().toEqualTypeOf<never>();
     expectTypeOf<Extract<keyof LaunchOptions, "deadline">>().toEqualTypeOf<never>();
     expectTypeOf<RecoveryOptions["timeoutMs"]>().toEqualTypeOf<number | undefined>();
+    expectTypeOf<ProbeRecoveryOptions["deadline"]>().toEqualTypeOf<number | undefined>();
   });
 });
 
 describe("meeting Chrome-node probe deadlines", () => {
-  it.each(["setup", "start"] as const)(
+  it.each(["stopByUrl", "setup", "start"] as const)(
     "bounds a never-settling node %s RPC by the private probe deadline",
     async (stalledAction) => {
       vi.clearAllMocks();
@@ -294,6 +304,52 @@ describe.each(cases)("$name Chrome transport parity", (testCase) => {
         url: "https://example.test/meeting",
       }),
     ).rejects.toThrow("Meeting browser recovery timed out.");
+  });
+
+  it("prefers the absolute probe deadline over a relative recovery timeout", async () => {
+    const transport = createMeetingChromeTransportForProbe<
+      TestConfig,
+      TestMode,
+      MeetingBrowserHealth,
+      MeetingTranscriptSnapshot
+    >({
+      browserNodeAdapter: platform,
+      isRealtimeRouteReady: () => false,
+      isTalkBackMode: () => false,
+      meetingLabel: `${testCase.name} meeting`,
+      nodeCommandName: platform.nodeCommandName,
+      platform,
+      preserveTrackedBrowserOnEngineFailure: testCase.preserveTrackedBrowserOnEngineFailure,
+      runtime: {
+        createBindings: vi.fn() as unknown as typeof createMeetingRealtimeEngineBindings,
+        createLocalAudioTransport:
+          vi.fn() as unknown as typeof createLocalMeetingRealtimeAudioTransport,
+        createNodeAudioTransport:
+          vi.fn() as unknown as typeof createNodeMeetingRealtimeAudioTransport,
+        startAgentRealtimeEngine: vi.fn() as unknown as typeof startMeetingAgentRealtimeEngine,
+        startRealtimeEngine: vi.fn() as unknown as typeof startMeetingRealtimeEngine,
+      },
+    });
+    const deadline = Date.now() + 100;
+
+    await transport.recoverCurrentTab({
+      config: { ...config, chrome: { ...config.chrome, launch: false } },
+      deadline,
+      fullConfig: { transcripts: { enabled: false } } as OpenClawConfig,
+      mode: "transcribe",
+      runtime: {} as PluginRuntime,
+      timeoutMs: 10_000,
+      transport: "chrome",
+      url: "https://example.test/meeting",
+    });
+
+    expect(browserMocks.recover).toHaveBeenCalledWith(
+      expect.objectContaining({
+        timeoutMs: expect.any(Number),
+      }),
+    );
+    const recoveryTimeoutMs = browserMocks.recover.mock.calls.at(-1)?.[0]?.timeoutMs;
+    expect(recoveryTimeoutMs).toBeLessThanOrEqual(100);
   });
 
   it("forwards the private probe deadline to launch-enabled browser control", async () => {
