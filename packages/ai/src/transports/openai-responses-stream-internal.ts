@@ -38,6 +38,7 @@ import {
   appendResponsesPendingTextDelta,
   createResponsesOutputContentIndex,
   createResponsesOutputSlotTracker,
+  forgetResponsesTextAliases,
   readResponsesOutputIndex,
   type ResponsesStreamOutputSlot,
 } from "./openai-responses-stream-slots-internal.js";
@@ -205,21 +206,14 @@ export async function processResponsesStream<TApi extends Api>(
   const resolveOutputItemSlot = (
     event: object,
     item: ResponseOutputItem | ResponsesStreamOutputMessage,
-  ): ResponsesOutputSlot | undefined => {
-    if (item.type === "reasoning") {
-      return outputSlots.resolve(event, "thinking");
-    }
-    if (item.type === "message") {
-      return outputSlots.resolve(event, "text");
-    }
-    return readResponsesOutputIndex(event) === undefined ? undefined : outputSlots.get(event);
-  };
-  const getOrCreateOutputSlot = (
-    event: object,
-    item: ResponseOutputItem | ResponsesStreamOutputMessage,
-  ): ResponsesOutputSlot | undefined => {
-    return resolveOutputItemSlot(event, item) ?? createOutputSlot(event, item);
-  };
+  ) =>
+    item.type === "reasoning"
+      ? outputSlots.resolve(event, "thinking")
+      : item.type === "message"
+        ? outputSlots.resolve(event, "text")
+        : readResponsesOutputIndex(event) === undefined
+          ? undefined
+          : outputSlots.get(event);
   const materializeDeferredTextSlot = (
     slot: Extract<ResponsesOutputSlot, { type: "text" }>,
   ): void => {
@@ -331,7 +325,7 @@ export async function processResponsesStream<TApi extends Api>(
             outputSlots.register(event, { type: "toolCall", toolCall: toolCallState });
           }
           output.content.push(toolCallBlock);
-          outputItemContentIndexes.set(item, contentIndex, readResponsesOutputIndex(event));
+          outputItemContentIndexes.setEvent(item, contentIndex, event);
           stream.push({ type: "toolcall_start", contentIndex, partial: output });
         }
       } else if (event.type === "response.reasoning_summary_part.added") {
@@ -520,7 +514,7 @@ export async function processResponsesStream<TApi extends Api>(
 
         const existingOutputSlot = resolveOutputItemSlot(event, item);
         materializeDeferredTextSlots(existingOutputSlot);
-        const outputSlot = existingOutputSlot ?? getOrCreateOutputSlot(event, item);
+        const outputSlot = existingOutputSlot ?? createOutputSlot(event, item);
         compactionTracker.completed(item, blocks.length);
         if (item.type === "reasoning" && outputSlot?.type === "thinking") {
           const summaryText = item.summary?.map((s) => s.text).join("\n\n") || "";
@@ -581,11 +575,7 @@ export async function processResponsesStream<TApi extends Api>(
               partial: output,
             });
             lastTextBlock = outputSlot.collapseCandidate;
-            outputItemContentIndexes.set(
-              item,
-              outputSlot.collapseCandidate.index,
-              readResponsesOutputIndex(event),
-            );
+            outputItemContentIndexes.setEvent(item, outputSlot.collapseCandidate.index, event);
           } else {
             if (!outputSlot.block) {
               // Deferred distinct message: open its block now, balanced with the
@@ -610,7 +600,7 @@ export async function processResponsesStream<TApi extends Api>(
               throw new Error("Responses stream finalized text without a content index");
             }
             lastTextBlock = { block: outputSlot.block, index: contentIndex, phase };
-            outputItemContentIndexes.set(item, contentIndex, readResponsesOutputIndex(event));
+            outputItemContentIndexes.setEvent(item, contentIndex, event);
             stream.push({
               type: "text_end",
               contentIndex,
@@ -619,11 +609,7 @@ export async function processResponsesStream<TApi extends Api>(
             });
           }
           outputSlots.forget(outputSlot);
-          // Compatible providers can rotate item ids between added and done
-          // events. Clear both aliases so terminal recovery does not mistake a
-          // completed block for an unfinished one.
-          startedTextBlocksByItemId.delete(outputSlot.item.id);
-          startedTextBlocksByItemId.delete(item.id);
+          forgetResponsesTextAliases(startedTextBlocksByItemId, outputSlot.item.id, item.id);
         } else if (item.type === "function_call") {
           const streamingToolCall = streamingToolCalls.resolve(
             event,
@@ -697,7 +683,7 @@ export async function processResponsesStream<TApi extends Api>(
             toolCall,
             partial: output,
           });
-          outputItemContentIndexes.set(item, contentIndex, readResponsesOutputIndex(event));
+          outputItemContentIndexes.setEvent(item, contentIndex, event);
         }
       } else if (event.type === "response.completed" || event.type === "response.incomplete") {
         if (streamingToolCalls.hasActive()) {

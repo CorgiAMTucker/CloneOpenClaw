@@ -66,7 +66,19 @@ export function createResponsesOutputContentIndex() {
         indexes.set(key, contentIndex);
       }
     },
+    setEvent(item: ResponsesOutputIdentityItem, contentIndex: number, event: object): void {
+      this.set(item, contentIndex, readResponsesOutputIndex(event));
+    },
   };
+}
+
+export function forgetResponsesTextAliases(
+  started: Map<string, unknown>,
+  ...itemIds: string[]
+): void {
+  for (const itemId of itemIds) {
+    started.delete(itemId);
+  }
 }
 
 export function appendResponsesPendingTextDelta<TSlot extends DeferredTextSlot>(
