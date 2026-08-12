@@ -156,15 +156,15 @@ describe("control reply display projection", () => {
     });
   });
 
-  it("does not hold mixed-case natural-language leads like No (#122476)", () => {
-    // The uppercase guard aligns isSuppressedControlReplyLeadFragment with
-    // isSilentReplyPrefixText: "No"/"Not" render immediately instead of being
-    // held as lead fragments. A complete lowercase no_reply token is still
-    // suppressed upstream by isSuppressedControlReplyText.
+  it("holds a mixed-case No lead pending, but not text with spaces (#122476)", () => {
+    // A streamed "No" may still grow into NO_REPLY, so it is held pending
+    // (matching the embedded TUI backend) rather than flashed; the final
+    // payload renders "No" if the turn resolves to natural language. Text
+    // containing a space already disambiguates from the token and is not held.
     expect(projectLiveAssistantBufferedText("No")).toEqual({
       text: "No",
-      suppress: false,
-      pendingLeadFragment: false,
+      suppress: true,
+      pendingLeadFragment: true,
     });
     expect(projectLiveAssistantBufferedText("Not sure")).toEqual({
       text: "Not sure",

@@ -11,9 +11,11 @@ const SUPPRESSED_CONTROL_REPLY_TOKENS = [
 const MIN_BARE_PREFIX_LENGTH_BY_TOKEN: Readonly<
   Record<(typeof SUPPRESSED_CONTROL_REPLY_TOKENS)[number], number>
 > = {
-  // Hold a lone uppercase `N` (first NO_REPLY delta) as a pending lead fragment
-  // so it cannot flash on delta-rendering channels; the uppercase guard below
-  // rejects mixed-case "No"/"Not". Length-1 floor is safe for this token only.
+  // Hold a lone `N` (first NO_REPLY delta) as a pending lead fragment so it
+  // cannot flash on delta-rendering channels. SILENT_REPLY_TOKEN skips the
+  // case guard below so a mixed-case "No" lead is also held pending (it may
+  // still grow into NO_REPLY); the final payload renders "No" if the turn
+  // resolves to natural language. Length-1 floor is safe for this token only.
   [SILENT_REPLY_TOKEN]: 1,
   ANNOUNCE_SKIP: 3,
   REPLY_SKIP: 3,
@@ -74,10 +76,7 @@ export function isSuppressedControlReplyLeadFragment(text: string): boolean {
     if (normalized.includes("_")) {
       return true;
     }
-    // Require uppercase so natural-language "No"/"Not" leads are never held;
-    // matches isSilentReplyPrefixText's case guard. A full lowercase no_reply
-    // token is still suppressed upstream by isSuppressedControlReplyText.
-    if (trimmed !== trimmed.toUpperCase()) {
+    if (token !== SILENT_REPLY_TOKEN && trimmed !== trimmed.toUpperCase()) {
       return false;
     }
     // Bare fragments are common while streaming. Require a minimum prefix so
