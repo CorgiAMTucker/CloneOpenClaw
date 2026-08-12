@@ -393,8 +393,10 @@ export type AgentsUpdateParams = {
   name?: string;
   workspace?: string;
   model?: string | null;
-  emoji?: string;
-  avatar?: string;
+  /** Prefer `null` to clear; empty / whitespace strings preserve stored identity. */
+  emoji?: string | null;
+  /** Prefer `null` to clear; empty / whitespace strings preserve stored identity. */
+  avatar?: string | null;
 };
 
 export type AgentsDeleteParams = {
