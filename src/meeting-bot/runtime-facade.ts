@@ -502,6 +502,20 @@ function createMeetingRuntimeFacadeWithProbeContract<
       refreshOptions: MeetingSessionRuntimeHealthRefreshOptions = {},
     ): Promise<MeetingBrowserHealthRefreshOutcome> {
       try {
+        const recoverParams = {
+          runtime: this.params.runtime,
+          config: this.params.config,
+          fullConfig: this.params.fullConfig,
+          meetingSessionId: session.id,
+          mode: session.mode,
+          nodeId: session.chrome?.nodeId,
+          readOnly: refreshOptions.readOnly,
+          trackedMeetingUrl: session.url,
+          trackedTargetId: session.chrome?.browserTab?.targetId,
+          transport: session.transport,
+          timeoutMs: refreshOptions.timeoutMs,
+          url: session.url,
+        };
         const transport = options.transport as MeetingRuntimeFacadeOptionsForProbe<
           Config,
           Transport,
@@ -511,21 +525,12 @@ function createMeetingRuntimeFacadeWithProbeContract<
         >["transport"];
         const result = await waitForMeetingBrowserDeadline(
           async () =>
-            await transport.recoverCurrentTab({
-              runtime: this.params.runtime,
-              config: this.params.config,
-              fullConfig: this.params.fullConfig,
-              meetingSessionId: session.id,
-              mode: session.mode,
-              nodeId: session.chrome?.nodeId,
-              readOnly: refreshOptions.readOnly,
-              trackedMeetingUrl: session.url,
-              trackedTargetId: session.chrome?.browserTab?.targetId,
-              transport: session.transport,
-              deadline: refreshOptions.deadline,
-              timeoutMs: refreshOptions.timeoutMs,
-              url: session.url,
-            }),
+            probeContract === "private-local"
+              ? await transport.recoverCurrentTabForProbe({
+                  ...recoverParams,
+                  deadline: refreshOptions.deadline,
+                })
+              : await options.transport.recoverCurrentTab(recoverParams),
           refreshOptions.deadline,
         );
         if (session.state !== "active" || isMeetingBrowserDeadlinePast(refreshOptions.deadline)) {

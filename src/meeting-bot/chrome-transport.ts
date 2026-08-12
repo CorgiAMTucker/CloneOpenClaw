@@ -587,10 +587,15 @@ export function createMeetingChromeTransportForProbe<
     trackedMeetingUrl?: string;
     trackedTargetId?: string;
     transport: "chrome" | "chrome-node";
-    deadline?: number;
     timeoutMs?: number;
     url?: string;
   }) {
+    return await recoverCurrentTabForProbe(params);
+  }
+
+  async function recoverCurrentTabForProbe(
+    params: Parameters<typeof recoverCurrentTab>[0] & { deadline?: number },
+  ) {
     const deadline =
       params.deadline ??
       (params.timeoutMs === undefined ? undefined : Date.now() + Math.max(1, params.timeoutMs));
@@ -710,6 +715,7 @@ export function createMeetingChromeTransportForProbe<
     leaveInBrowser,
     readTranscript,
     recoverCurrentTab,
+    recoverCurrentTabForProbe,
   };
 }
 
@@ -733,16 +739,13 @@ export function createMeetingChromeTransport<
   options: MeetingChromeTransportOptions<Mode, Health, Transcript>,
 ): Omit<
   MeetingChromeTransport<Config, Mode, Health, Transcript>,
-  "launchInChrome" | "launchOnNode" | "recoverCurrentTab"
+  "launchInChrome" | "launchOnNode" | "recoverCurrentTabForProbe"
 > & {
   launchInChrome: WithoutProbeDeadline<
     MeetingChromeTransport<Config, Mode, Health, Transcript>["launchInChrome"]
   >;
   launchOnNode: WithoutProbeDeadline<
     MeetingChromeTransport<Config, Mode, Health, Transcript>["launchOnNode"]
-  >;
-  recoverCurrentTab: WithoutProbeDeadline<
-    MeetingChromeTransport<Config, Mode, Health, Transcript>["recoverCurrentTab"]
   >;
 } {
   return createMeetingChromeTransportForProbe<Config, Mode, Health, Transcript>(options);

@@ -143,20 +143,9 @@ describe("meeting Chrome transport public contract", () => {
     >;
     type RecoveryOptions = Parameters<TestTransport["recoverCurrentTab"]>[0];
     type LaunchOptions = Parameters<TestTransport["launchInChrome"]>[0];
-    type ProbeTransport = ReturnType<
-      typeof createMeetingChromeTransportForProbe<
-        TestConfig,
-        TestMode,
-        MeetingBrowserHealth,
-        MeetingTranscriptSnapshot
-      >
-    >;
-    type ProbeRecoveryOptions = Parameters<ProbeTransport["recoverCurrentTab"]>[0];
-
     expectTypeOf<Extract<keyof RecoveryOptions, "deadline">>().toEqualTypeOf<never>();
     expectTypeOf<Extract<keyof LaunchOptions, "deadline">>().toEqualTypeOf<never>();
     expectTypeOf<RecoveryOptions["timeoutMs"]>().toEqualTypeOf<number | undefined>();
-    expectTypeOf<ProbeRecoveryOptions["deadline"]>().toEqualTypeOf<number | undefined>();
   });
 });
 
@@ -332,7 +321,7 @@ describe.each(cases)("$name Chrome transport parity", (testCase) => {
     });
     const deadline = Date.now() + 100;
 
-    await transport.recoverCurrentTab({
+    await transport.recoverCurrentTabForProbe({
       config: { ...config, chrome: { ...config.chrome, launch: false } },
       deadline,
       fullConfig: { transcripts: { enabled: false } } as OpenClawConfig,

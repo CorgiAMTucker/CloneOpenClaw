@@ -14,14 +14,14 @@ type MeetingRuntimeTransportForProbe<
     launchOnNode: (...args: never[]) => unknown;
     recoverCurrentTab: (...args: never[]) => unknown;
   },
-> = Omit<RuntimeTransport, "launchInChrome" | "launchOnNode" | "recoverCurrentTab"> & {
+> = Omit<RuntimeTransport, "launchInChrome" | "launchOnNode"> & {
   launchInChrome(
     params: Parameters<RuntimeTransport["launchInChrome"]>[0] & { deadline?: number },
   ): ReturnType<RuntimeTransport["launchInChrome"]>;
   launchOnNode(
     params: Parameters<RuntimeTransport["launchOnNode"]>[0] & { deadline?: number },
   ): ReturnType<RuntimeTransport["launchOnNode"]>;
-  recoverCurrentTab(
+  recoverCurrentTabForProbe(
     params: Parameters<RuntimeTransport["recoverCurrentTab"]>[0] & { deadline?: number },
   ): ReturnType<RuntimeTransport["recoverCurrentTab"]>;
 };
