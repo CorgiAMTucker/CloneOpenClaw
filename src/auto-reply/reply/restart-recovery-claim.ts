@@ -242,8 +242,26 @@ export function createReplyRestartRecoveryClaimController(params: {
       entry.restartRecoveryDeliveryContext === undefined &&
       activeClaimRunId === admissionRunId;
     if (isTranscriptOnlyClaim) {
-      if (entry.status !== "running" || entry.abortedLastRun === true) {
+      // Abort guard: an explicit abort must never be adopted as a live run.
+      if (entry.abortedLastRun === true) {
         throw new Error("restart recovery claim changed before agent adoption");
+      }
+      // Drift tolerance: if the session drifted to a non-running status during a
+      // gateway event-loop stall (resume window starved), the transcript-only
+      // claim is stale. Retire it and return duplicate-source so the caller
+      // unwinds cleanly and the next user turn proceeds without a wedge.
+      // See: https://github.com/markr9805/openclaw/issues/122377
+      if (entry.status !== "running") {
+        const retired = await retireTerminalRestartRecoverySourceClaim({
+          sessionId,
+          sessionKey: params.sessionKey,
+          sourceTurnId: normalizeOptionalString(entry.restartRecoveryDeliverySourceRunId) ?? "",
+          storePath: params.storePath,
+        });
+        if (retired) {
+          params.setEntry(retired);
+        }
+        return "duplicate-source";
       }
       // Clear the retry verifier as the transcript-only claim crosses into execution.
       const adopted = await persistAdmissionPatch({
