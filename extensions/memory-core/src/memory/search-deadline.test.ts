@@ -67,6 +67,38 @@ describe("runMemorySearchWithDeadline", () => {
     expect(isMemorySearchDeadlineError(forged)).toBe(false);
   });
 
+  it("cannot be branded by copying the marker off the abort reason", async () => {
+    // The supervised task is handed the deadline error as `signal.reason`, so a
+    // property-based brand is readable by exactly the provider code the brand
+    // exists to exclude.
+    vi.useFakeTimers();
+    let forged: Error | undefined;
+    const result = runMemorySearchWithDeadline({
+      timeoutMs: 15_000,
+      run: async (signal) =>
+        await new Promise((_resolve, reject) => {
+          signal.addEventListener(
+            "abort",
+            () => {
+              const stolen = new Error("openai-compatible embeddings query failed");
+              for (const key of Object.getOwnPropertySymbols(signal.reason as object)) {
+                Object.defineProperty(stolen, key, { value: true });
+              }
+              forged = stolen;
+              reject(stolen);
+            },
+            { once: true },
+          );
+        }),
+    });
+    const resultAssertion = expect(result).rejects.toSatisfy(isMemorySearchDeadlineError);
+    await vi.advanceTimersByTimeAsync(15_000);
+    await resultAssertion;
+
+    expect(forged).toBeDefined();
+    expect(isMemorySearchDeadlineError(forged)).toBe(false);
+  });
+
   it("preserves caller cancellation and removes its listener", async () => {
     vi.useFakeTimers();
     const parent = new AbortController();
