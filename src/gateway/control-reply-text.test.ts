@@ -139,4 +139,37 @@ describe("control reply display projection", () => {
       ]),
     ).toEqual([]);
   });
+
+  it("holds a lone uppercase N as a pending NO_REPLY lead fragment (#122476)", () => {
+    // A single streamed N is the first delta of NO_REPLY; hold it pending until
+    // the next delta disambiguates, so it never flashes on a delta-rendering
+    // channel (Matrix, generic streaming) before the full token resolves.
+    expect(projectLiveAssistantBufferedText("N")).toEqual({
+      text: "N",
+      suppress: true,
+      pendingLeadFragment: true,
+    });
+    expect(projectLiveAssistantBufferedText("NO")).toEqual({
+      text: "NO",
+      suppress: true,
+      pendingLeadFragment: true,
+    });
+  });
+
+  it("does not hold mixed-case natural-language leads like No (#122476)", () => {
+    // The uppercase guard aligns isSuppressedControlReplyLeadFragment with
+    // isSilentReplyPrefixText: "No"/"Not" render immediately instead of being
+    // held as lead fragments. A complete lowercase no_reply token is still
+    // suppressed upstream by isSuppressedControlReplyText.
+    expect(projectLiveAssistantBufferedText("No")).toEqual({
+      text: "No",
+      suppress: false,
+      pendingLeadFragment: false,
+    });
+    expect(projectLiveAssistantBufferedText("Not sure")).toEqual({
+      text: "Not sure",
+      suppress: false,
+      pendingLeadFragment: false,
+    });
+  });
 });
