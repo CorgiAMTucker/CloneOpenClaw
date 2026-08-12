@@ -15,3 +15,4 @@ export const launchTeamsMeetingOnNode = chromeTransport.launchOnNode;
 export const leaveTeamsMeetingInBrowser = chromeTransport.leaveInBrowser;
 export const readTeamsMeetingTranscript = chromeTransport.readTranscript;
 export const recoverCurrentTeamsMeetingTab = chromeTransport.recoverCurrentTab;
+export const recoverCurrentTeamsMeetingTabForProbe = chromeTransport.recoverCurrentTabForProbe;

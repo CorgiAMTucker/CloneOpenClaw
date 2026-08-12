@@ -15,3 +15,4 @@ export const launchZoomMeetingOnNode = chromeTransport.launchOnNode;
 export const leaveZoomMeetingInBrowser = chromeTransport.leaveInBrowser;
 export const readZoomMeetingTranscript = chromeTransport.readTranscript;
 export const recoverCurrentZoomMeetingTab = chromeTransport.recoverCurrentTab;
+export const recoverCurrentZoomMeetingTabForProbe = chromeTransport.recoverCurrentTabForProbe;

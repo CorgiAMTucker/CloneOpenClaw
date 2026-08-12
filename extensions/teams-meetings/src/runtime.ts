@@ -8,6 +8,7 @@ import {
   leaveTeamsMeetingInBrowser,
   readTeamsMeetingTranscript,
   recoverCurrentTeamsMeetingTab,
+  recoverCurrentTeamsMeetingTabForProbe,
 } from "./transports/chrome.js";
 import { TEAMS_MEETINGS_PLATFORM_ADAPTER } from "./transports/teams-meetings-platform-adapter.js";
 import type { TeamsMeetingsChromeHealth } from "./transports/types.js";
@@ -30,6 +31,7 @@ export const TeamsMeetingsRuntime = createMeetingRuntimeFacadeForProbe<
     leaveInBrowser: leaveTeamsMeetingInBrowser,
     readTranscript: readTeamsMeetingTranscript,
     recoverCurrentTab: recoverCurrentTeamsMeetingTab,
+    recoverCurrentTabForProbe: recoverCurrentTeamsMeetingTabForProbe,
   },
   probes: {
     setupStatus: getTeamsMeetingsSetupStatus,

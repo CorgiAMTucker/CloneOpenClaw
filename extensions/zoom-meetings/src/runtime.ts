@@ -8,6 +8,7 @@ import {
   leaveZoomMeetingInBrowser,
   readZoomMeetingTranscript,
   recoverCurrentZoomMeetingTab,
+  recoverCurrentZoomMeetingTabForProbe,
 } from "./transports/chrome.js";
 import type { ZoomMeetingsChromeHealth } from "./transports/types.js";
 import { ZOOM_MEETINGS_PLATFORM_ADAPTER } from "./transports/zoom-meetings-platform-adapter.js";
@@ -31,6 +32,7 @@ export const ZoomMeetingsRuntime = createMeetingRuntimeFacadeForProbe<
     leaveInBrowser: leaveZoomMeetingInBrowser,
     readTranscript: readZoomMeetingTranscript,
     recoverCurrentTab: recoverCurrentZoomMeetingTab,
+    recoverCurrentTabForProbe: recoverCurrentZoomMeetingTabForProbe,
   },
   probes: {
     setupStatus: getZoomMeetingsSetupStatus,
