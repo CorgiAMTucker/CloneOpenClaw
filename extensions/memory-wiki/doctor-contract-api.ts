@@ -30,7 +30,6 @@ import {
 } from "./src/import-runs-state.js";
 import {
   countLegacyImportedSourceSyncRows,
-  countUnscopedImportedSourceSyncRows,
   migrateLegacyImportedSourceSyncKeys,
   pruneLegacyImportedSourceRows,
   translateLegacyImportedSourceSyncKey,
@@ -257,7 +256,7 @@ export const stateMigrations: PluginDoctorStateMigration[] = [
         }
         for (const capacityKey of result.capacityRetainedKeys) {
           warnings.push(
-            `Memory Wiki source sync namespace is full; retained legacy ownership row for ${vaultRoot}: ${capacityKey}. The migration retries on each doctor run once stale rows or removed sources free namespace capacity.`,
+            `Memory Wiki source sync namespace slot was claimed mid-rekey; retained legacy ownership row for ${vaultRoot}: ${capacityKey}. The migration retries on the next doctor run.`,
           );
         }
       }
@@ -339,7 +338,7 @@ export const stateMigrations: PluginDoctorStateMigration[] = [
         // store.read hides unscoped legacy rows, but a full write preserves
         // them and they still occupy reject-new namespace capacity: count them
         // or this preflight passes and the write crashes mid-import.
-        const unscopedRowCount = await countUnscopedImportedSourceSyncRows({
+        const unscopedRowCount = await countLegacyImportedSourceSyncRows({
           vaultRoot,
           openKeyedStore: params.context.openPluginStateKeyedStore,
         });

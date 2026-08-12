@@ -1,7 +1,10 @@
 // Memory Wiki tests cover legacy source-sync key migration behavior (#118370).
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { OpenKeyedStoreOptions } from "openclaw/plugin-sdk/plugin-state-runtime";
+import type {
+  OpenKeyedStoreOptions,
+  PluginStateKeyedStore,
+} from "openclaw/plugin-sdk/plugin-state-runtime";
 import {
   createPluginStateKeyedStoreForTests,
   resetPluginStateStoreForTests,
@@ -18,6 +21,8 @@ import {
   createMemoryWikiSourceSyncStateStore,
   pruneImportedSourceEntries,
   readMemoryWikiSourceSyncState,
+  resolveStateEntryKey,
+  resolveVaultRootKey,
   writeMemoryWikiSourceSyncState,
 } from "./source-sync-state.js";
 import { createCapacityCappedKeyedStore, createMemoryWikiTestHarness } from "./test-helpers.js";
@@ -276,7 +281,7 @@ describe("memory wiki source sync legacy key migration", () => {
     ).toBeUndefined();
   });
 
-  it("retains a legacy row at namespace capacity and migrates once capacity frees", async () => {
+  it("migrates legacy rows in a full namespace without a spare slot", async () => {
     const stateDir = await tempDirs.createTempDir("memory-wiki-source-sync-");
     const vaultRoot = path.join(stateDir, "vault");
     const capped = createCapacityCappedKeyedStore(2);
@@ -315,28 +320,9 @@ describe("memory wiki source sync legacy key migration", () => {
         unsafeLocalConfiguredPaths: [],
       });
 
-    // register-before-delete would need a third row and throw reject-new. The
-    // migration must retain the legacy row rather than free its slot first:
-    // deleting the only durable ownership row ahead of the replacement would
-    // lose it for good if the process dies between the two writes.
-    await expect(migrate()).resolves.toEqual({
-      translatedCount: 0,
-      prunedCount: 0,
-      retainedKeys: [],
-      capacityRetainedKeys: ["/tmp/legacy-at-capacity.md"],
-    });
-
-    expect(capped.values.size).toBe(2);
-    const legacySyncKeys = [...capped.values.values()].map(
-      (value) => (value as { syncKey: string }).syncKey,
-    );
-    expect(legacySyncKeys.toSorted()).toEqual([
-      "/tmp/legacy-at-capacity.md",
-      "bridge:/tmp/full.md",
-    ]);
-
-    // Once capacity frees, a rerun finishes the migration idempotently.
-    capped.setCap(3);
+    // Slot-neutral rekey deletes the legacy row before registering its scoped
+    // replacement, so a full namespace converges in a single run with no
+    // external deletion and no retained rows.
     await expect(migrate()).resolves.toEqual({
       translatedCount: 1,
       prunedCount: 0,
@@ -352,9 +338,85 @@ describe("memory wiki source sync legacy key migration", () => {
       "bridge:/tmp/full.md",
       "bridge:/tmp/legacy-at-capacity.md",
     ]);
+
+    // Reruns are no-ops once every row is scoped.
+    await expect(migrate()).resolves.toEqual({
+      translatedCount: 0,
+      prunedCount: 0,
+      retainedKeys: [],
+      capacityRetainedKeys: [],
+    });
   });
 
-  it("completes a capacity-blocked translation in the same run after stale pruning frees a slot", async () => {
+  it("registers the scoped row before deleting the legacy row unless the namespace is full", async () => {
+    const stateDir = await tempDirs.createTempDir("memory-wiki-source-sync-");
+    const vaultRoot = path.join(stateDir, "vault");
+    const legacySyncKey = "/tmp/order.md";
+    const scopedSyncKey = `bridge:${legacySyncKey}`;
+    const vaultRootKey = resolveVaultRootKey(vaultRoot);
+    const legacyStoreKey = resolveStateEntryKey(vaultRootKey, legacySyncKey);
+    const scopedStoreKey = resolveStateEntryKey(vaultRootKey, scopedSyncKey);
+    const legacyEntry = {
+      group: "bridge" as const,
+      pagePath: "sources/order.md",
+      sourcePath: legacySyncKey,
+      sourceUpdatedAtMs: 1,
+      sourceSize: 2,
+      renderFingerprint: "fp",
+    };
+
+    const runWithCap = async (cap: number, seedScoped: boolean) => {
+      const capped = createCapacityCappedKeyedStore(cap);
+      const ops: string[] = [];
+      const openKeyedStore = <T>(options: OpenKeyedStoreOptions): PluginStateKeyedStore<T> => {
+        const store = capped.openKeyedStore<T>(options);
+        return {
+          ...store,
+          async register(key, value) {
+            ops.push(`register:${key}`);
+            await store.register(key, value);
+          },
+          async delete(key) {
+            ops.push(`delete:${key}`);
+            return store.delete(key);
+          },
+        };
+      };
+      const entries: Record<string, typeof legacyEntry> = { [legacySyncKey]: { ...legacyEntry } };
+      if (seedScoped) {
+        entries["bridge:/tmp/other.md"] = { ...legacyEntry };
+      }
+      await writeMemoryWikiSourceSyncState(
+        vaultRoot,
+        { version: 1, entries },
+        createMemoryWikiSourceSyncStateStore(openKeyedStore),
+      );
+      ops.length = 0;
+      await migrateLegacyImportedSourceSyncKeys({
+        vaultRoot,
+        openKeyedStore,
+        unsafeLocalConfiguredPaths: [],
+      });
+      return ops;
+    };
+
+    // Room to spare: crash-safe order — the scoped replacement lands first,
+    // the legacy row is deleted last, and no write is retried.
+    await expect(runWithCap(4, false)).resolves.toEqual([
+      `register:${scopedStoreKey}`,
+      `delete:${legacyStoreKey}`,
+    ]);
+
+    // Full namespace: the replacement register is rejected, so the rekey
+    // frees the legacy slot first and the retry lands in it.
+    await expect(runWithCap(2, true)).resolves.toEqual([
+      `register:${scopedStoreKey}`,
+      `delete:${legacyStoreKey}`,
+      `register:${scopedStoreKey}`,
+    ]);
+  });
+
+  it("prunes a stale row and translates a legacy row in one full-namespace run", async () => {
     const stateDir = await tempDirs.createTempDir("memory-wiki-source-sync-");
     const vaultRoot = path.join(stateDir, "vault");
     const capped = createCapacityCappedKeyedStore(2);
@@ -390,8 +452,8 @@ describe("memory wiki source sync legacy key migration", () => {
       store,
     );
 
-    // The bridge row cannot register its scoped replacement until stale
-    // pruning frees the slot; the migration must complete it in the same run.
+    // The bridge row rekeys slot-neutrally and the stale row prunes through
+    // the canonical salvage path; both finish in the same run at capacity.
     await expect(
       migrateLegacyImportedSourceSyncKeys({
         vaultRoot,

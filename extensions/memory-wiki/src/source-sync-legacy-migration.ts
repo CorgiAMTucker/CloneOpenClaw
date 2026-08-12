@@ -26,6 +26,9 @@ type LegacyImportedSourceSyncRow = {
   storeKey: string;
   syncKey: string;
   entry: MemoryWikiImportedSourceStateEntry;
+  // The untouched stored record, kept so a failed slot-neutral rekey can
+  // restore the row verbatim instead of reconstructing it.
+  value: MemoryWikiSourceSyncStateRecord;
 };
 
 async function listLegacyImportedSourceSyncRows(params: {
@@ -60,23 +63,15 @@ async function listLegacyImportedSourceSyncRows(params: {
       retainedKeys.push(value.syncKey);
       continue;
     }
-    legacyRows.push({ storeKey: row.key, syncKey: value.syncKey, entry });
+    legacyRows.push({ storeKey: row.key, syncKey: value.syncKey, entry, value });
   }
   return { legacyRows, retainedKeys };
-}
-
-export async function countLegacyImportedSourceSyncRows(params: {
-  vaultRoot: string;
-  openKeyedStore: <T>(options: OpenKeyedStoreOptions) => PluginStateKeyedStore<T>;
-}): Promise<number> {
-  const { legacyRows } = await listLegacyImportedSourceSyncRows(params);
-  return legacyRows.length;
 }
 
 // Counts every unscoped row for the vault, including unknown shapes that stay
 // retained. Runtime reads hide these rows, but they still occupy reject-new
 // namespace capacity, so migration preflights must account for them.
-export async function countUnscopedImportedSourceSyncRows(params: {
+export async function countLegacyImportedSourceSyncRows(params: {
   vaultRoot: string;
   openKeyedStore: <T>(options: OpenKeyedStoreOptions) => PluginStateKeyedStore<T>;
 }): Promise<number> {
@@ -88,9 +83,9 @@ type LegacyImportedSourceSyncMigrationResult = {
   translatedCount: number;
   prunedCount: number;
   retainedKeys: string[];
-  // Legacy rows kept because a full reject-new namespace could not hold the
-  // scoped replacement; deleting them first would risk losing durable
-  // ownership between two separate write transactions.
+  // Legacy rows restored after a racing writer claimed the freed slot
+  // mid-rekey; the next doctor run retries them. Slot-neutral rekeying means
+  // a merely full namespace never lands here.
   capacityRetainedKeys: string[];
 };
 
@@ -172,9 +167,14 @@ export async function migrateLegacyImportedSourceSyncKeys(params: {
     path.resolve(configuredPath),
   );
 
-  // Migrates one legacy row to its scoped key. Returns "capacity" when a full
-  // reject-new namespace cannot hold the temporary extra row; the legacy row
-  // is left untouched in that case so durable ownership is never lost.
+  // Two rekey orders, chosen by namespace pressure. Default register-first:
+  // the scoped replacement lands before the legacy row is deleted, so a
+  // process kill mid-rekey can never drop the only durable ownership record
+  // and reruns stay idempotent. A full reject-new namespace cannot hold the
+  // temporary extra row, so there the rekey falls back to slot-neutral
+  // delete-first: the freed slot backs the replacement, and a merely full
+  // namespace still converges in one pass. The kill window opens only in the
+  // capacity fallback — the accepted trade for a convergent upgrade path.
   const migrateRow = async (
     row: LegacyImportedSourceSyncRow,
     nextSyncKey: string,
@@ -184,23 +184,42 @@ export async function migrateLegacyImportedSourceSyncKeys(params: {
       await raw.delete(row.storeKey);
       return "migrated";
     }
+    const nextValue = { ...row.entry, vaultRootKey, syncKey: nextSyncKey };
     try {
-      // Register the scoped replacement before deleting the legacy row so a
-      // crash mid-migration never loses ownership; reruns are idempotent.
-      await raw.register(nextStoreKey, { ...row.entry, vaultRootKey, syncKey: nextSyncKey });
+      await raw.register(nextStoreKey, nextValue);
+      await raw.delete(row.storeKey);
+      return "migrated";
     } catch (error) {
       if (!isPluginStateLimitExceeded(error)) {
         throw error;
       }
+    }
+    // Capacity fallback: free the legacy row's slot, then register the
+    // replacement into it. On failure, restore the legacy row before anything
+    // else so durable ownership survives every failure short of a kill.
+    await raw.delete(row.storeKey);
+    try {
+      await raw.register(nextStoreKey, nextValue);
+      return "migrated";
+    } catch (error) {
+      try {
+        await raw.register(row.storeKey, row.value);
+      } catch {
+        // The freed slot is gone too: fail loudly with the row already lost
+        // rather than silently continuing past dropped ownership.
+        throw error;
+      }
+      if (!isPluginStateLimitExceeded(error)) {
+        throw error;
+      }
+      // A racing writer claimed the freed slot; the restored legacy row
+      // retries on the next doctor run.
       return "capacity";
     }
-    await raw.delete(row.storeKey);
-    return "migrated";
   };
 
   let translatedCount = 0;
   const staleRows: LegacyImportedSourceSyncRow[] = [];
-  const capacityRows: { row: LegacyImportedSourceSyncRow; nextSyncKey: string }[] = [];
   const capacityRetainedKeys: string[] = [];
   for (const row of legacyRows) {
     const nextSyncKey = translateLegacyImportedSourceSyncKey({
@@ -217,28 +236,17 @@ export async function migrateLegacyImportedSourceSyncKeys(params: {
     if ((await migrateRow(row, nextSyncKey)) === "migrated") {
       translatedCount += 1;
     } else {
-      capacityRows.push({ row, nextSyncKey });
+      capacityRetainedKeys.push(row.syncKey);
     }
   }
 
-  // Prune stale rows before retrying capacity-blocked ones: pruning frees
-  // namespace slots that may let those translations complete in the same run.
+  // Prune stale rows last: the canonical salvage path owns their pages, and
+  // the slots it frees are available to later migrations in the same pass.
   const prunedCount = await pruneLegacyImportedSourceRows({
     vaultRoot: params.vaultRoot,
     openKeyedStore: params.openKeyedStore,
     rows: staleRows,
   });
-
-  for (const { row, nextSyncKey } of capacityRows) {
-    if ((await migrateRow(row, nextSyncKey)) === "migrated") {
-      translatedCount += 1;
-      continue;
-    }
-    // Still no free slot. Deleting the legacy row first would leave a crash
-    // window with no durable ownership at all, so retain it instead; Doctor
-    // surfaces a warning and a later run retries once capacity frees up.
-    capacityRetainedKeys.push(row.syncKey);
-  }
 
   return { translatedCount, prunedCount, retainedKeys, capacityRetainedKeys };
 }

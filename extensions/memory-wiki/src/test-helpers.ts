@@ -150,11 +150,10 @@ function createMemoryBlobStore<T>() {
 // A reject-new store capped at `cap` rows: mirrors the real store's
 // PLUGIN_STATE_LIMIT_EXCEEDED contract without seeding 20,000 rows.
 export function createCapacityCappedKeyedStore(cap: number) {
-  const limit = { cap };
   const values = new Map<string, unknown>();
   const openKeyedStore = <T>(_options: OpenKeyedStoreOptions): PluginStateKeyedStore<T> => ({
     async register(key, value) {
-      if (!values.has(key) && values.size >= limit.cap) {
+      if (!values.has(key) && values.size >= cap) {
         throw Object.assign(new Error("namespace row limit reached"), {
           code: "PLUGIN_STATE_LIMIT_EXCEEDED",
         });
@@ -190,13 +189,7 @@ export function createCapacityCappedKeyedStore(cap: number) {
       values.clear();
     },
   });
-  return {
-    openKeyedStore,
-    values,
-    setCap(next: number) {
-      limit.cap = next;
-    },
-  };
+  return { openKeyedStore, values };
 }
 
 export function createMemoryWikiTestHarness() {

@@ -9,11 +9,19 @@ import {
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../api.js";
 import { syncMemoryWikiBridgeSources } from "./bridge.js";
+import { migrateLegacyImportedSourceSyncKeys } from "./source-sync-legacy-migration.js";
 import {
+  configureMemoryWikiSourceSyncStateStore,
+  createMemoryWikiSourceSyncStateStore,
+  MEMORY_WIKI_SOURCE_SYNC_STATE_MAX_ENTRIES,
+  MEMORY_WIKI_SOURCE_SYNC_STATE_NAMESPACE,
+  type MemoryWikiSourceSyncStateRecord,
   readMemoryWikiSourceSyncState,
+  resolveStateEntryKey,
+  resolveVaultRootKey,
   writeMemoryWikiSourceSyncState,
 } from "./source-sync-state.js";
-import { createMemoryWikiTestHarness } from "./test-helpers.js";
+import { createCapacityCappedKeyedStore, createMemoryWikiTestHarness } from "./test-helpers.js";
 import { syncMemoryWikiUnsafeLocalSources } from "./unsafe-local.js";
 
 const { createVault } = createMemoryWikiTestHarness();
@@ -35,6 +43,7 @@ describe("memory wiki source ownership across import modes", () => {
 
   afterEach(() => {
     clearMemoryPluginState();
+    configureMemoryWikiSourceSyncStateStore(undefined);
   });
 
   function nextCaseRoot(name: string): string {
@@ -320,6 +329,98 @@ describe("memory wiki source ownership across import modes", () => {
     // The binding row re-owns the page mid-sync, so the shared-page guard
     // retires only the translated row; the page file survives.
     expect(second.removedCount).toBe(1);
+    const remaining = await readMemoryWikiSourceSyncState(vaultDir);
+    expect(Object.keys(remaining.entries)).toEqual([bindingKey]);
+    await fs.access(path.join(vaultDir, bindingEntry.pagePath));
+  });
+
+  it("converges a full legacy namespace through doctor rekey and the next bridge sync", async () => {
+    const workspaceDir = nextCaseRoot("workspace");
+    await fs.mkdir(workspaceDir, { recursive: true });
+    const sourcePath = path.join(workspaceDir, "MEMORY.md");
+    await fs.writeFile(sourcePath, "# Durable Memory\n", "utf8");
+    const vaultDir = nextCaseRoot("vault");
+
+    const bridgeConfig = {
+      vaultMode: "bridge" as const,
+      bridge: { enabled: true, readMemoryArtifacts: true, indexMemoryRoot: true },
+    };
+    const bridgeVault = await createVault({ rootDir: vaultDir, config: bridgeConfig });
+    registerMemoryCapability("memory-core", {
+      publicArtifacts: {
+        async listArtifacts() {
+          return [
+            {
+              kind: "memory-root",
+              workspaceDir,
+              relativePath: "MEMORY.md",
+              absolutePath: sourcePath,
+              agentIds: ["main"],
+              contentType: "markdown",
+            },
+          ];
+        },
+      },
+    });
+    const appConfig: OpenClawConfig = {
+      agents: { list: [{ id: "main", default: true, workspace: workspaceDir }] },
+    };
+    const first = await syncMemoryWikiBridgeSources({ config: bridgeVault.config, appConfig });
+    expect(first.importedCount).toBe(1);
+
+    // Rebuild the post-upgrade state: a legacy unscoped row (as the pre-fix
+    // runtime wrote it) inside a capped namespace holding exactly that row.
+    const state = await readMemoryWikiSourceSyncState(vaultDir);
+    const bindingKey = Object.keys(state.entries)[0] ?? "";
+    const bindingEntry = state.entries[bindingKey];
+    expect(bindingEntry).toBeDefined();
+    if (!bindingEntry) {
+      return;
+    }
+    const capped = createCapacityCappedKeyedStore(1);
+    configureMemoryWikiSourceSyncStateStore(
+      createMemoryWikiSourceSyncStateStore(capped.openKeyedStore),
+    );
+    const vaultRootKey = resolveVaultRootKey(vaultDir);
+    const raw = capped.openKeyedStore<MemoryWikiSourceSyncStateRecord>({
+      namespace: MEMORY_WIKI_SOURCE_SYNC_STATE_NAMESPACE,
+      maxEntries: MEMORY_WIKI_SOURCE_SYNC_STATE_MAX_ENTRIES,
+      overflowPolicy: "reject-new",
+    });
+    const legacySyncKey = await fs.realpath(sourcePath);
+    await raw.register(resolveStateEntryKey(vaultRootKey, legacySyncKey), {
+      ...bindingEntry,
+      vaultRootKey,
+      syncKey: legacySyncKey,
+    });
+
+    // Doctor rekey: the namespace stays full the whole time, yet the
+    // slot-neutral rekey still translates the row without a spare slot.
+    await expect(
+      migrateLegacyImportedSourceSyncKeys({
+        vaultRoot: vaultDir,
+        openKeyedStore: capped.openKeyedStore,
+        unsafeLocalConfiguredPaths: [],
+      }),
+    ).resolves.toEqual({
+      translatedCount: 1,
+      prunedCount: 0,
+      retainedKeys: [],
+      capacityRetainedKeys: [],
+    });
+    expect(capped.values.size).toBe(1);
+
+    // The next bridge sync re-owns the page under the binding key and retires
+    // the translated row. The write plan deletes before it upserts, so the
+    // still-full namespace never rejects the replacement.
+    const secondVault = await createVault({ rootDir: vaultDir, config: bridgeConfig });
+    const second = await syncMemoryWikiBridgeSources({
+      config: secondVault.config,
+      appConfig,
+    });
+    expect(second.removedCount).toBe(1);
+    expect(capped.values.size).toBe(1);
+
     const remaining = await readMemoryWikiSourceSyncState(vaultDir);
     expect(Object.keys(remaining.entries)).toEqual([bindingKey]);
     await fs.access(path.join(vaultDir, bindingEntry.pagePath));
