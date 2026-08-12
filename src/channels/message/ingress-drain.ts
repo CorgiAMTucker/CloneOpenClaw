@@ -348,12 +348,16 @@ export function createChannelIngressDrain<
   const releaseClaim = async (
     claim: ChannelIngressQueueClaim<TPayload, TMetadata>,
     lastError?: string,
+    releaseOptions?: { recordAttempt?: boolean },
   ) => {
     await commitClaimWriteWithRetry({
       claim,
       label: "release",
       write: () =>
-        queue.release(claim, lastError === undefined ? {} : { lastError, releasedAt: now() }),
+        queue.release(claim, {
+          ...(lastError === undefined ? {} : { lastError, releasedAt: now() }),
+          ...(releaseOptions?.recordAttempt === false ? { recordAttempt: false } : {}),
+        }),
       falseMeansReclaimed: false,
     });
   };
@@ -536,11 +540,10 @@ export function createChannelIngressDrain<
           return;
         }
         clearStallTimer(state);
-        await state
-          .settleOnce(async () => {
-            await releaseClaim(state.claim, "turn-abandoned");
-          })
-          .catch(() => undefined);
+        await state.settleOnce(async () => {
+          // Ownership ended before adoption, so this is not a delivery attempt.
+          await releaseClaim(state.claim, "turn-abandoned", { recordAttempt: false });
+        });
       },
     };
   };
