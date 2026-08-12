@@ -359,17 +359,18 @@ export class MeetingSessionRuntime<
       this.refreshSpeechReadiness(session);
       return { browserHealthChecked: false, manualActionIsAuthoritative: false };
     }
-    const refreshOutcome = await (getMeetingSessionRuntimeHealthRefresh<TSession>(this)?.(
-      session,
-      options,
-    ) ??
-      (async () =>
-        normalizeMeetingBrowserHealthRefreshOutcome(
-          await this.options.refreshBrowserHealth(session, {
-            ...(options.force === undefined ? {} : { force: options.force }),
-            ...(options.readOnly === undefined ? {} : { readOnly: options.readOnly }),
-          }),
-        ))());
+    const refreshOutcome = await waitForDeadline(
+      () =>
+        getMeetingSessionRuntimeHealthRefresh<TSession>(this)?.(session, options) ??
+        (async () =>
+          normalizeMeetingBrowserHealthRefreshOutcome(
+            await this.options.refreshBrowserHealth(session, {
+              ...(options.force === undefined ? {} : { force: options.force }),
+              ...(options.readOnly === undefined ? {} : { readOnly: options.readOnly }),
+            }),
+          ))(),
+      options.deadline,
+    );
     if (
       this.#sessions.get(session.id) !== session ||
       session.state !== "active" ||

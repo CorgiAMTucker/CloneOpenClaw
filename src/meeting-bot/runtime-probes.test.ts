@@ -417,7 +417,7 @@ describe("MeetingSessionRuntime probe join deadline", () => {
     expect(runtime.getSession("session-1")).toBeUndefined();
   });
 
-  it("keeps leave behind a stalled probe refresh", async () => {
+  it("settles leave after a timed-out probe refresh and fences its late result", async () => {
     let markRefreshStarted!: () => void;
     const refreshStarted = new Promise<void>((resolve) => {
       markRefreshStarted = resolve;
@@ -425,6 +425,10 @@ describe("MeetingSessionRuntime probe join deadline", () => {
     let releaseRefresh!: () => void;
     const refreshReleased = new Promise<void>((resolve) => {
       releaseRefresh = resolve;
+    });
+    let markRefreshSettled!: () => void;
+    const refreshSettled = new Promise<void>((resolve) => {
+      markRefreshSettled = resolve;
     });
     const releaseBrowserTab = vi.fn(async (session: TestSession) => {
       if (session.browser) {
@@ -437,6 +441,7 @@ describe("MeetingSessionRuntime probe join deadline", () => {
       refreshBrowserHealth: async () => {
         markRefreshStarted();
         await refreshReleased;
+        markRefreshSettled();
         return { browserHealthChecked: true, manualActionIsAuthoritative: true } as const;
       },
       releaseBrowserTab,
@@ -469,16 +474,22 @@ describe("MeetingSessionRuntime probe join deadline", () => {
     await expect(
       Promise.race([
         leave.then(() => "resolved" as const),
-        new Promise<"pending">((resolve) => {
-          setTimeout(() => resolve("pending"), 75);
+        new Promise<never>((_resolve, reject) => {
+          setTimeout(
+            () => reject(new Error("leave remained behind the expired refresh lock")),
+            250,
+          );
         }),
       ]),
-    ).resolves.toBe("pending");
-    releaseRefresh();
+    ).resolves.toBe("resolved");
     await expect(leave).resolves.toMatchObject({
       browserLeft: true,
-      session: { state: "ended" },
+      session: { state: "ended", browser: { tab: undefined } },
     });
+    releaseRefresh();
+    await refreshSettled;
+    expect(session.state).toBe("ended");
+    expect(session.browser?.tab).toBeUndefined();
     expect(releaseBrowserTab).toHaveBeenCalledOnce();
   });
 });
