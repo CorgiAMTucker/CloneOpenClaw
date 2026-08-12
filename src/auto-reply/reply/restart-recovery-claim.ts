@@ -246,11 +246,17 @@ export function createReplyRestartRecoveryClaimController(params: {
       if (entry.abortedLastRun === true) {
         throw new Error("restart recovery claim changed before agent adoption");
       }
-      // Drift tolerance: if the session drifted to a non-running status during a
-      // gateway event-loop stall (resume window starved), the transcript-only
-      // claim is stale. Retire it and return duplicate-source so the caller
-      // unwinds cleanly and the next user turn proceeds without a wedge.
-      // See: https://github.com/markr9805/openclaw/issues/122377
+      // Drift tolerance: a transcript-only claim whose session drifted to a
+      // non-running status during a gateway event-loop stall is stale. Retire
+      // it and return duplicate-source so the caller unwinds cleanly and the
+      // next user turn proceeds without a wedge.
+      //
+      // Refusal handling: retirement is declined when the claim's delivery
+      // receipt is still "terminal-pending" — the retire helper preserves
+      // unknown provider outcomes for restart-safe reconciliation. In that
+      // case we must NOT unwind as duplicate-source (that would no-op the turn
+      // and leave the untracked terminal-pending claim blocking later turns).
+      // Throw so the caller keeps the claim visible for reconciliation.
       if (entry.status !== "running") {
         const retired = await retireTerminalRestartRecoverySourceClaim({
           sessionId,
@@ -260,8 +266,12 @@ export function createReplyRestartRecoveryClaimController(params: {
         });
         if (retired) {
           params.setEntry(retired);
+          return "duplicate-source";
         }
-        return "duplicate-source";
+        // Retirement declined (terminal-pending receipt preserved for provider
+        // reconciliation). Do not adopt — adopting would clear the pending
+        // receipt. Throw so the claim stays visible for restart-safe reconciliation.
+        throw new Error("restart recovery claim changed before agent adoption");
       }
       // Clear the retry verifier as the transcript-only claim crosses into execution.
       const adopted = await persistAdmissionPatch({
