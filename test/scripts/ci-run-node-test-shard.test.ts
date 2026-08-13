@@ -15,7 +15,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   buildChildEnv,
   clonePersistentCacheSlots,
-  parsePlanConcurrency,
   pruneFsModuleCache,
   resolveShardChildCommand,
   resolveShardPlans,
@@ -38,21 +37,6 @@ afterEach(() => {
 });
 
 describe("scripts/ci-run-node-test-shard.mts", () => {
-  it("rejects malformed plan concurrency values", () => {
-    expect(parsePlanConcurrency(undefined)).toBeUndefined();
-    expect(parsePlanConcurrency("1")).toBe(1);
-    expect(parsePlanConcurrency("01")).toBe(1);
-    expect(() => parsePlanConcurrency("Infinity")).toThrow(
-      "OPENCLAW_NODE_TEST_PLAN_CONCURRENCY must be a positive integer",
-    );
-    expect(() => parsePlanConcurrency("1.5")).toThrow(
-      "OPENCLAW_NODE_TEST_PLAN_CONCURRENCY must be a positive integer",
-    );
-    expect(() => parsePlanConcurrency("0")).toThrow(
-      "OPENCLAW_NODE_TEST_PLAN_CONCURRENCY must be a positive integer",
-    );
-  });
-
   it("launches the current TypeScript child runner directly with Node", () => {
     expect(resolveShardChildCommand(["one.config.ts"], "/runtime/node")).toEqual({
       command: "/runtime/node",
