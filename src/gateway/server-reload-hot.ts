@@ -50,6 +50,15 @@ import { resolveHookClientIpConfig } from "./server/hook-client-ip-config.js";
 
 const MCP_RUNTIME_RELOAD_DISPOSE_TIMEOUT_MS = 5_000;
 
+/**
+ * Maps a reload's changed paths to the affected agent ids, or undefined when the change is broader
+ * than a bounded set of agents. Only paths under `agents.entries.<id>.*` scope the prepared-model
+ * runtime refresh to those agents.
+ *
+ * Full rationale lives in `server-reload-model-runtime-scope.ts`.
+ */
+import { resolveModelRuntimeAgentScopeIdsFromChangedPaths } from "./server-reload-model-runtime-scope.js";
+
 export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) {
   const myGeneration = nextGatewayReloadGeneration();
   const restartRecoveryAvailable =
@@ -103,6 +112,15 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
     const nextState = { ...state };
 
     resetPreparedModelRuntimeStateForHotReload();
+
+    // Scope the prepared-model runtime refresh to only the agents this reload actually touched.
+    // Undefined (no-scope / global config change) keeps the current full rebuild of all owners.
+    const modelRuntimeAgentIds = resolveModelRuntimeAgentScopeIdsFromChangedPaths(
+      plan.changedPaths,
+      nextConfig,
+    );
+    const modelRuntimeRefreshScope =
+      modelRuntimeAgentIds === undefined ? undefined : { agentIds: modelRuntimeAgentIds };
 
     let hooksReloadResolved = false;
     if (plan.reloadHooks) {
@@ -183,7 +201,7 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
         // retire the prior stores at the commit edge so no request can mix generations.
         preparedModelRuntimeReplacementGateId = markPreparedModelRuntimeSnapshotsStale(
           "prepared model runtime owner is stale before config publication",
-          { waitForReplacement: true },
+          { waitForReplacement: true, ...modelRuntimeRefreshScope },
         );
         params.setState(nextState);
         // All rejecting work is complete. Publish pre-resolved lane limits at
@@ -581,6 +599,7 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
       await refreshPreparedModelRuntimeSnapshots(nextConfig, {
         catalogMode: "static",
         allowGatewaySubagentBinding: true,
+        ...modelRuntimeRefreshScope,
       });
     } catch (err) {
       scheduleRecoveryRestart("prepared model runtime reload", err);

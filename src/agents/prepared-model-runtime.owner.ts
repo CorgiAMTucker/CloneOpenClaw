@@ -49,6 +49,70 @@ export type {
   PreparedModelRuntimeStores,
 } from "./prepared-model-runtime.types.js";
 
+export function forEachOwnerInRefreshScope(
+  owners: Map<string, PreparedModelRuntimeOwner>,
+  agentIds: ReadonlySet<string> | undefined,
+  callback: (key: string, owner: PreparedModelRuntimeOwner) => void,
+): void {
+  for (const [key, owner] of owners) {
+    if (isOwnerInRefreshScope(owner.input.agentId, agentIds)) {
+      callback(key, owner);
+    }
+  }
+}
+
+export function invalidateOwnersInRefreshScope(
+  owners: Map<string, PreparedModelRuntimeOwner>,
+  agentIds: ReadonlySet<string> | undefined,
+  staleError: Error,
+  resetPluginGeneration = false,
+): void {
+  forEachOwnerInRefreshScope(owners, agentIds, (key, owner) => {
+    if (owner.provenance === "standalone") {
+      owner.generation += 1;
+      owners.delete(key);
+      return;
+    }
+    owner.generation += 1;
+    owner.needsRefresh = true;
+    owner.refreshError = staleError;
+    if (resetPluginGeneration) {
+      owner.pluginGeneration = undefined;
+    }
+  });
+}
+
+export function rebindOwnerConfigGeneration(
+  owners: Map<string, PreparedModelRuntimeOwner>,
+  agentId: string | undefined,
+  config: OpenClawConfig,
+): void {
+  for (const owner of owners.values()) {
+    if (owner.input.agentId !== agentId) {
+      continue;
+    }
+    owner.input = { ...owner.input, config };
+    if (owner.snapshot) {
+      owner.snapshot = { ...owner.snapshot, config };
+    }
+    // If a build is still pending, bump the generation so its completion is treated as superseded
+    // and the old-config snapshot it would publish is discarded. The next lease starts a fresh
+    // build against the accepted config generation.
+    if (owner.pending) {
+      owner.generation += 1;
+      owner.pending = undefined;
+      owner.needsRefresh = true;
+      owner.buildCompletion = undefined;
+    }
+  }
+}
+
+export function isOwnerInRefreshScope(
+  agentId: string | undefined,
+  agentIds?: ReadonlySet<string>,
+): boolean {
+  return !agentIds || !agentId || agentIds.has(agentId);
+}
 export function createPreparedModelRuntimeOwner(
   input: PreparedModelRuntimeInput,
   provenance: PreparedModelRuntimeOwner["provenance"],

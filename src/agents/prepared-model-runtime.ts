@@ -14,6 +14,9 @@ import {
   effectiveEnvironmentFingerprint,
   hasConfiguredOwnerMatching,
   hasSameLifecycleInput,
+  isOwnerInRefreshScope,
+  forEachOwnerInRefreshScope,
+  invalidateOwnersInRefreshScope,
   listConfiguredOwnerInputs,
   normalizeOptionalDir,
   normalizePreparedModelRuntimeInput,
@@ -22,6 +25,7 @@ import {
   publishPreparedModelRuntimeOwnerBatch,
   publishModelRuntimeSnapshot,
   rebindInputToCommittedConfiguredOwner,
+  rebindOwnerConfigGeneration,
   resolvePublishedOwner,
   type PreparedModelRuntimeOwner,
   type PreparedModelRuntimeInput,
@@ -38,10 +42,7 @@ import {
 } from "./prepared-model-runtime.publication-events.js";
 import type { PreparedModelRuntimeCatalogMode } from "./prepared-model-runtime.types.js";
 import { PreparedReplyDispatchPublicationOwner } from "./prepared-reply-dispatch-runtime.js";
-export {
-  PreparedModelRuntimeOwnerNotPublishedError,
-  preparedModelRuntimeConfigsMatch,
-} from "./prepared-model-runtime.owner.js";
+export { PreparedModelRuntimeOwnerNotPublishedError, preparedModelRuntimeConfigsMatch };
 export type { PreparedModelRuntimeReplacementGateId } from "./prepared-model-runtime.owner.js";
 export { registerPreparedModelRuntimePublicationListener } from "./prepared-model-runtime.publication-events.js";
 export type {
@@ -465,10 +466,14 @@ export async function prepareModelRuntimeSnapshot(
   );
 }
 
-/** Invalidates every published generation before config/plugin runtime replacement. */
+/** Invalidates published generations before config/plugin runtime replacement. */
 export function markPreparedModelRuntimeSnapshotsStale(
   reason = "prepared model runtime owner is stale after config publication",
-  options: { waitForReplacement?: boolean; preserveReplacementWait?: boolean } = {},
+  options: {
+    waitForReplacement?: boolean;
+    preserveReplacementWait?: boolean;
+    agentIds?: ReadonlySet<string>;
+  } = {},
 ): PreparedModelRuntimeReplacementGateId | undefined {
   replyDispatchPublication.clear();
   if (options.waitForReplacement) {
@@ -483,19 +488,7 @@ export function markPreparedModelRuntimeSnapshotsStale(
   }
   refreshRequestEpoch += 1;
   const staleError = new Error(reason);
-  for (const [key, owner] of owners) {
-    // Standalone owners have no publication controller to rebuild them. Retire them so the next
-    // standalone lifecycle boundary can activate a fresh generation after publication changes.
-    if (owner.provenance === "standalone") {
-      owner.generation += 1;
-      owners.delete(key);
-      continue;
-    }
-    owner.generation += 1;
-    owner.needsRefresh = true;
-    owner.refreshError = staleError;
-    owner.pluginGeneration = undefined;
-  }
+  invalidateOwnersInRefreshScope(owners, options.agentIds, staleError, true);
   notifyPreparedModelRuntimePublication({ phase: "invalidated" });
   if (!pendingModelRuntimeReplacement) {
     notifyPreparedModelRuntimePublication({ phase: "failed", error: staleError });
@@ -529,18 +522,16 @@ async function refreshPreparedModelRuntimeSnapshotsNow(
   const catalogMode = options.catalogMode ?? "live";
   gatewayLifecycleActive ||= options.gatewayLifecycle === true;
   const staleError = new Error("prepared model runtime owner is stale after config publication");
-  for (const owner of owners.values()) {
-    // Invalidate every prior generation before starting any replacement. A failed reload must
-    // never leave an old-config snapshot available beside partially published new owners.
-    owner.generation += 1;
-    owner.needsRefresh = true;
-    owner.refreshError = staleError;
-  }
+  invalidateOwnersInRefreshScope(owners, options.agentIds, staleError);
   const entries: Array<{ owner?: PreparedModelRuntimeOwner; input: PreparedModelRuntimeInput }> =
     [];
   const knownKeys = new Set<string>();
   for (const rawInput of listConfiguredOwnerInputs(config, workspace, bindings)) {
     let input = normalizePreparedModelRuntimeInput(rawInput);
+    if (!isOwnerInRefreshScope(input.agentId, options.agentIds)) {
+      rebindOwnerConfigGeneration(owners, input.agentId, config);
+      continue;
+    }
     const preservedOwner = [...owners.values()].find(
       (owner) =>
         owner.provenance === "configured" &&
@@ -564,11 +555,11 @@ async function refreshPreparedModelRuntimeSnapshotsNow(
     const owner = owners.get(key);
     entries.push({ owner, input });
   }
-  for (const [key, owner] of owners) {
+  forEachOwnerInRefreshScope(owners, options.agentIds, (key, owner) => {
     if (!knownKeys.has(key) && (gatewayLifecycleActive || owner.provenance === "configured")) {
       owners.delete(key);
     }
-  }
+  });
   const candidates = entries.map(({ owner: existing, input }) => {
     // Dynamic and standalone owners have different lifetime contracts. A configured publication
     // must replace them so an older lease release cannot remove the committed generation.
@@ -602,7 +593,10 @@ export function refreshPreparedModelRuntimeSnapshots(
   options: PreparedModelRuntimeRefreshOptions = {},
 ): Promise<void> {
   // Stale synchronously. Queued publication must never leave the prior generation request-visible.
-  markPreparedModelRuntimeSnapshotsStale(undefined, { waitForReplacement: true });
+  markPreparedModelRuntimeSnapshotsStale(undefined, {
+    waitForReplacement: true,
+    agentIds: options.agentIds,
+  });
   const requestEpoch = refreshRequestEpoch;
   const replacement = pendingModelRuntimeReplacement;
   return enqueuePreparedModelRuntimePublication(async () => {

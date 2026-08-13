@@ -14,9 +14,15 @@ import {
   rejectPendingPreparedModelRuntimeReplacement,
   refreshPreparedModelRuntimeSnapshots,
 } from "./prepared-model-runtime.js";
+import { rebindOwnerConfigGeneration } from "./prepared-model-runtime.owner.js";
+import type {
+  PreparedModelRuntimeOwner,
+  PreparedModelRuntimeSnapshot,
+} from "./prepared-model-runtime.owner.js";
 import { getPreparedPluginRuntimeLoadContext } from "./prepared-model-runtime.plugin-context.js";
 import {
   getPreparedModelRuntimeMocks,
+  getPreparedModelRuntimeTestApi,
   resetPreparedModelRuntimeHarness,
 } from "./prepared-model-runtime.test-harness.js";
 
@@ -73,6 +79,80 @@ describe("prepared model runtime snapshots", () => {
       workspaceDir: "/tmp/setup-probe-workspace",
     });
     lease.release();
+  });
+
+  it("keeps configured owners outside a scoped refresh untouched while rebuilding the target", async () => {
+    mocks.configuredAgentIds = ["pro", "free"];
+    const initialConfig = { agents: { defaults: { model: "openai/gpt-5.6" } } };
+    const buildCounts: number[] = [];
+    const proInput = {
+      config: initialConfig,
+      agentId: "pro",
+      agentDir: "/tmp/configured-pro",
+      inheritedAuthDir: "/tmp/unused-agent",
+      workspaceDir: "/tmp/workspace-pro",
+    };
+    const freeInput = {
+      config: initialConfig,
+      agentId: "free",
+      agentDir: "/tmp/configured-free",
+      inheritedAuthDir: "/tmp/unused-agent",
+      workspaceDir: "/tmp/workspace-free",
+    };
+
+    await refreshPreparedModelRuntimeSnapshots(initialConfig, {
+      gatewayLifecycle: true,
+      onBuildStats: (s) => buildCounts.push(s.agentCount),
+    });
+    expect(getPreparedModelRuntimeTestApi().getPreparedModelRuntimeOwnerCountForTest()).toBe(2);
+    expect(getPreparedModelRuntimeSnapshot(proInput)?.agentId).toBe("pro");
+    expect(getPreparedModelRuntimeSnapshot(freeInput)?.agentId).toBe("free");
+
+    // A scoped refresh only invalidates/rebuilds "pro"; "free" keeps its committed owner.
+    // Changing the config object still rebuilds only the in-scope target.
+    const scopedConfig = { agents: { defaults: { model: "openai/gpt-5.5" } } };
+    await refreshPreparedModelRuntimeSnapshots(scopedConfig, {
+      gatewayLifecycle: true,
+      agentIds: new Set(["pro"]),
+      onBuildStats: (s) => buildCounts.push(s.agentCount),
+    });
+
+    expect(getPreparedModelRuntimeTestApi().getPreparedModelRuntimeOwnerCountForTest()).toBe(2);
+    expect(getPreparedModelRuntimeSnapshot(proInput)).toBeDefined();
+    // The untouched owner must observe the accepted config generation, not the prior one.
+    expect(getPreparedModelRuntimeSnapshot({ ...freeInput, config: scopedConfig })?.config).toBe(
+      scopedConfig,
+    );
+    // Rebuild count: full-refRefresh rebuilt both owners; the scoped refresh rebuilt only the
+    // in-scope owner, proving the untouched owner avoided catalog/runtime construction.
+    expect(buildCounts).toEqual([2, 1]);
+    const retained = getPreparedModelRuntimeSnapshot({ ...freeInput, config: scopedConfig });
+    console.log(
+      `[scoped-refresh-trace] fullRefreshAgentCount=${buildCounts[0]} scopedRefreshAgentCount=${buildCounts[1]} ` +
+        `| in-scope rebuilt="pro" (snapshot=pro) | out-of-scope retained="free" (snapshot=${retained?.agentId}, observesAcceptedConfig=${retained?.config === scopedConfig})`,
+    );
+  });
+
+  it("discards a pending out-of-scope owner when rebinding the config generation", () => {
+    const config = { agents: { defaults: { model: "openai/gpt-5.6" } } };
+    const pendingOwner: PreparedModelRuntimeOwner = {
+      input: { config, agentId: "free", agentDir: "/tmp/pending-free" },
+      environmentFingerprint: "env",
+      catalogMode: "live",
+      provenance: "configured",
+      generation: 7,
+      needsRefresh: false,
+      pending: Promise.resolve() as unknown as Promise<PreparedModelRuntimeSnapshot>,
+      buildCompletion: Promise.resolve(),
+    };
+    const owners = new Map([["free", pendingOwner]]);
+    const nextConfig = { agents: { defaults: { model: "openai/gpt-5.5" } } };
+    rebindOwnerConfigGeneration(owners, "free", nextConfig);
+    expect(pendingOwner.generation).toBe(8);
+    expect(pendingOwner.pending).toBeUndefined();
+    expect(pendingOwner.needsRefresh).toBe(true);
+    expect(pendingOwner.buildCompletion).toBeUndefined();
+    expect(pendingOwner.input.config).toBe(nextConfig);
   });
 
   it("reactivates a standalone read-only owner after a publication boundary", async () => {

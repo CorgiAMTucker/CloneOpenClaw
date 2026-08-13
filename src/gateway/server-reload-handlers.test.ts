@@ -1174,6 +1174,167 @@ describe("gateway hot reload model state", () => {
     expect(logReload.info).toHaveBeenCalledWith(`config hot reload applied (${changedPath})`);
   });
 
+  it("scopes the prepared model runtime refresh to the changed agent entries", async () => {
+    const logReload = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const { applyHotReload } = createReloadHandlersForTest(logReload);
+    const nextConfig = {} as OpenClawConfig;
+
+    await applyHotReload(
+      buildGatewayReloadPlan(["agents.entries.alpha.model", "agents.entries.alpha.name"]),
+      nextConfig,
+    );
+
+    expect(hoisted.markPreparedModelRuntimeSnapshotsStale).toHaveBeenCalledWith(
+      "prepared model runtime owner is stale before config publication",
+      { waitForReplacement: true, agentIds: new Set(["alpha"]) },
+    );
+    expect(hoisted.refreshPreparedModelRuntimeSnapshots).toHaveBeenCalledWith(nextConfig, {
+      allowGatewaySubagentBinding: true,
+      catalogMode: "static",
+      agentIds: new Set(["alpha"]),
+    });
+  });
+
+  it("reverts to a full prepared model runtime refresh for global config changes", async () => {
+    const logReload = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const { applyHotReload } = createReloadHandlersForTest(logReload);
+    const nextConfig = {} as OpenClawConfig;
+
+    await applyHotReload(
+      buildGatewayReloadPlan(["agents.entries.alpha.model", "models.providers.openai.api"]),
+      nextConfig,
+    );
+
+    expect(hoisted.refreshPreparedModelRuntimeSnapshots).toHaveBeenCalledWith(nextConfig, {
+      allowGatewaySubagentBinding: true,
+      catalogMode: "static",
+    });
+  });
+
+  it("normalizes mixed-case agent entry keys when scoping the refresh", async () => {
+    const logReload = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const { applyHotReload } = createReloadHandlersForTest(logReload);
+    const nextConfig = {} as OpenClawConfig;
+
+    await applyHotReload(buildGatewayReloadPlan(["agents.entries.Alpha.model"]), nextConfig);
+
+    expect(hoisted.refreshPreparedModelRuntimeSnapshots).toHaveBeenCalledWith(nextConfig, {
+      allowGatewaySubagentBinding: true,
+      catalogMode: "static",
+      agentIds: new Set(["alpha"]),
+    });
+  });
+
+  it("scopes a safe whole-agent entry addition (non-default agent)", async () => {
+    // Adding a non-default `agents.entries.<id>` does not change the default agent, so the
+    // shared `inheritedAuthDir` is unchanged and only the new agent needs a runtime snapshot.
+    const logReload = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const { applyHotReload } = createReloadHandlersForTest(logReload);
+    const nextConfig = {
+      agents: {
+        entries: {
+          agentA: { model: "maas/qwen3-32b", name: "a", default: true },
+          agentD: { model: "maas/qwen3-32b", name: "d" },
+        },
+      },
+    } as unknown as OpenClawConfig;
+
+    await applyHotReload(buildGatewayReloadPlan(["agents.entries.agentD"]), nextConfig);
+
+    expect(hoisted.refreshPreparedModelRuntimeSnapshots).toHaveBeenCalledWith(nextConfig, {
+      allowGatewaySubagentBinding: true,
+      catalogMode: "static",
+      agentIds: new Set(["agentd"]),
+    });
+  });
+
+  it("falls back to full refresh when a whole-agent entry addition is a default agent", async () => {
+    // Adding a `default: true` agent reshapes the shared `inheritedAuthDir` every configured
+    // owner derives from, so a scoped refresh would leave other owners with stale artifacts.
+    const logReload = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const { applyHotReload } = createReloadHandlersForTest(logReload);
+    const nextConfig = {
+      agents: {
+        entries: {
+          agentA: { model: "maas/qwen3-32b", name: "a" },
+          agentD: { model: "maas/qwen3-32b", name: "d", default: true },
+        },
+      },
+    } as unknown as OpenClawConfig;
+
+    await applyHotReload(buildGatewayReloadPlan(["agents.entries.agentD"]), nextConfig);
+
+    expect(hoisted.refreshPreparedModelRuntimeSnapshots).toHaveBeenCalledWith(nextConfig, {
+      allowGatewaySubagentBinding: true,
+      catalogMode: "static",
+    });
+  });
+
+  it("falls back to full refresh for a whole-agent entry removal", async () => {
+    // Removing an agent may retire a default agent, which reshapes the shared
+    // `inheritedAuthDir`. The removed agent's default status cannot be verified from the
+    // next config alone, so fall back to a full refresh for safety.
+    const logReload = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const { applyHotReload } = createReloadHandlersForTest(logReload);
+    const nextConfig = {
+      agents: {
+        entries: {
+          agentA: { model: "maas/qwen3-32b", name: "a", default: true },
+        },
+      },
+    } as unknown as OpenClawConfig;
+
+    await applyHotReload(buildGatewayReloadPlan(["agents.entries.agentD"]), nextConfig);
+
+    expect(hoisted.refreshPreparedModelRuntimeSnapshots).toHaveBeenCalledWith(nextConfig, {
+      allowGatewaySubagentBinding: true,
+      catalogMode: "static",
+    });
+  });
+
+  it("treats machine-managed metadata paths as scope-neutral", async () => {
+    const logReload = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const { applyHotReload } = createReloadHandlersForTest(logReload);
+    const nextConfig = {} as OpenClawConfig;
+
+    await applyHotReload(
+      buildGatewayReloadPlan(["agents.entries.agentD.model", "meta"]),
+      nextConfig,
+    );
+
+    expect(hoisted.refreshPreparedModelRuntimeSnapshots).toHaveBeenCalledWith(nextConfig, {
+      allowGatewaySubagentBinding: true,
+      catalogMode: "static",
+      agentIds: new Set(["agentd"]),
+    });
+  });
+
+  it("reverts to full refresh when an agent default marker changes", async () => {
+    const logReload = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const { applyHotReload } = createReloadHandlersForTest(logReload);
+    const nextConfig = {} as OpenClawConfig;
+
+    await applyHotReload(buildGatewayReloadPlan(["agents.entries.alpha.default"]), nextConfig);
+
+    expect(hoisted.refreshPreparedModelRuntimeSnapshots).toHaveBeenCalledWith(nextConfig, {
+      allowGatewaySubagentBinding: true,
+      catalogMode: "static",
+    });
+  });
+
+  it("reverts to full refresh when an agentDir changes", async () => {
+    const logReload = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const { applyHotReload } = createReloadHandlersForTest(logReload);
+    const nextConfig = {} as OpenClawConfig;
+
+    await applyHotReload(buildGatewayReloadPlan(["agents.entries.alpha.agentDir"]), nextConfig);
+
+    expect(hoisted.refreshPreparedModelRuntimeSnapshots).toHaveBeenCalledWith(nextConfig, {
+      allowGatewaySubagentBinding: true,
+      catalogMode: "static",
+    });
+  });
+
   it("stops old cron exit watchers and reconciles rebuilt ones after cron restart", async () => {
     const order: string[] = [];
     const newCron = {
