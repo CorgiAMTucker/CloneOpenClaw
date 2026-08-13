@@ -331,7 +331,7 @@ describe("loadCodexBundleMcpThreadConfigCore", () => {
       },
     } as const;
 
-    const loaded = loadCodexBundleMcpThreadConfig({
+    const loaded = loadCodexBundleMcpThreadConfigCore({
       workspaceDir: "/workspace",
       cfg,
       toolsEnabled: true,

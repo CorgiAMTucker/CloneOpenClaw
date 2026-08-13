@@ -1,6 +1,7 @@
 /**
  * Plans which core, bundle MCP, and bundle LSP tools an attempt should build.
  */
+import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { assignSafeServerNames, TOOL_NAME_SEPARATOR } from "../../agent-bundle-mcp-names.js";
 import {
   type CoreToolFactoryFamily,
@@ -237,11 +238,6 @@ function shouldCreateBundleRuntimeForAttempt(
 }
 
 /**
- * Decides whether the bundled MCP runtime is needed for this attempt. Bundle
- * runtime creation follows explicit bundle/plugin allowlist names rather than
- * generic local tool names.
- */
-/**
  * MCP server names that should participate in materialization prechecks.
  * Mirrors effective enablement: session `toolOverrides.mcpServers[name] === true`
  * enables a server even when config has `enabled: false`.
@@ -297,7 +293,9 @@ function matchesConfiguredMcpServerAllowlist(
     if (!safeRaw) {
       continue;
     }
-    const safeName = normalizeToolPolicyName(safeRaw);
+    // Generated MCP tools keep the sanitized server prefix (`bash__…`).
+    // Core-tool aliases would rewrite bash→exec and miss those names.
+    const safeName = normalizeLowercaseStringOrEmpty(safeRaw);
     if (!safeName) {
       continue;
     }
@@ -314,6 +312,50 @@ function matchesConfiguredMcpServerAllowlist(
   return false;
 }
 
+function mcpAllowlistGlobPrefix(normalized: string): string {
+  const withoutGlob = normalized.endsWith("*") ? normalized.slice(0, -1) : normalized;
+  const separatorAt = withoutGlob.indexOf(TOOL_NAME_SEPARATOR);
+  return separatorAt === -1 ? withoutGlob : withoutGlob.slice(0, separatorAt);
+}
+
+/**
+ * True when a restricted allowlist looks like `sanitizeServerName` collision
+ * suffix (`name-2`, `name-3`, …) of a configured server. User keys alone cannot
+ * resolve that alias; merged declared-set discovery is required.
+ */
+export function mcpAllowlistLooksLikeCollisionSuffix(params: {
+  toolsAllow?: string[];
+  mcpServerNames?: Iterable<string>;
+}): boolean {
+  const toolsAllow = params.toolsAllow;
+  const materializable = [...(params.mcpServerNames ?? [])];
+  if (!toolsAllow || toolsAllow.length === 0 || materializable.length === 0) {
+    return false;
+  }
+  if (hasWildcardToolAllowlist(toolsAllow)) {
+    return false;
+  }
+  const assignments = assignSafeServerNames(materializable);
+  return toolsAllow.some((entry) => {
+    const globPrefix = mcpAllowlistGlobPrefix(normalizeLowercaseStringOrEmpty(entry));
+    if (!globPrefix) {
+      return false;
+    }
+    for (const safeRaw of assignments.values()) {
+      const safeName = normalizeLowercaseStringOrEmpty(safeRaw);
+      if (safeName && globPrefix.startsWith(`${safeName}-`) && /-\d+$/.test(globPrefix)) {
+        return true;
+      }
+    }
+    return false;
+  });
+}
+
+/**
+ * Decides whether the bundled MCP runtime is needed for this attempt. Bundle
+ * runtime creation follows explicit bundle/plugin allowlist names rather than
+ * generic local tool names.
+ */
 export function shouldCreateBundleMcpRuntimeForAttempt(params: {
   toolsEnabled: boolean;
   disableTools?: boolean;

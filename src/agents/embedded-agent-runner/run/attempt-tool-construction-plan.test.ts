@@ -7,6 +7,7 @@ import {
   resolveEmbeddedAttemptToolConstructionPlan,
   shouldCreateBundleLspRuntimeForAttempt,
   listMaterializableMcpServerNames,
+  mcpAllowlistLooksLikeCollisionSuffix,
   shouldCreateBundleMcpRuntimeForAttempt,
 } from "./attempt-tool-construction-plan.js";
 
@@ -585,6 +586,38 @@ describe("shouldCreateBundleMcpRuntimeForAttempt", () => {
       shouldCreateBundleMcpRuntimeForAttempt({
         toolsEnabled: true,
         toolsAllow: ["hzr-oa"],
+        mcpServerNames: ["hzr-oa"],
+      }),
+    ).toBe(false);
+  });
+
+  it("keeps generated MCP prefixes that collide with core-tool aliases", () => {
+    expect(
+      shouldCreateBundleMcpRuntimeForAttempt({
+        toolsEnabled: true,
+        toolsAllow: ["bash*"],
+        mcpServerNames: ["bash"],
+      }),
+    ).toBe(true);
+    expect(
+      shouldCreateBundleMcpRuntimeForAttempt({
+        toolsEnabled: true,
+        toolsAllow: ["exec*"],
+        mcpServerNames: ["bash"],
+      }),
+    ).toBe(false);
+  });
+
+  it("detects collision-suffix globs that need the merged declared set", () => {
+    expect(
+      mcpAllowlistLooksLikeCollisionSuffix({
+        toolsAllow: ["mail-prod-2*"],
+        mcpServerNames: ["mail-prod"],
+      }),
+    ).toBe(true);
+    expect(
+      mcpAllowlistLooksLikeCollisionSuffix({
+        toolsAllow: ["exec"],
         mcpServerNames: ["hzr-oa"],
       }),
     ).toBe(false);

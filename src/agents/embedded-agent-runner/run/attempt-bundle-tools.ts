@@ -19,6 +19,7 @@ import {
   applyEmbeddedAttemptToolsAllow,
   shouldCreateBundleLspRuntimeForAttempt,
   listMaterializableMcpServerNames,
+  mcpAllowlistLooksLikeCollisionSuffix,
   shouldCreateBundleMcpRuntimeForAttempt,
 } from "./attempt-tool-construction-plan.js";
 import type { prepareEmbeddedAttemptToolBase } from "./attempt-tool-prepare.js";
@@ -104,29 +105,44 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     !params.isRawModelRun &&
     !params.attempt.forceRestartSafeTools &&
     !params.attempt.forceCodeModeReconciliationTools;
-  // Safe-name assignment must match getOrCreateSessionMcpRuntime: the merged
-  // enabled bundle + configured server map (declaration order), not user keys alone.
-  const mergedMcpServerNames =
-    mcpDiscoveryAllowed && configuredMcpServerNames.length > 0
-      ? Object.keys(
-          loadSessionMcpConfig({
-            workspaceDir: params.effectiveWorkspace,
-            cfg: params.attempt.config,
-            logDiagnostics: false,
-            manifestRegistry: bundleManifestRegistry,
-            toolOverrides: params.attempt.toolOverrides,
-          }).loaded.mcpServers,
-        )
-      : Object.keys(configuredMcpServers ?? {});
-  const bundleMcpEnabled =
+  const mcpPrecheck = {
+    toolsEnabled,
+    disableTools: params.attempt.disableTools || params.isRawModelRun,
+    toolsAllow: params.attempt.toolsAllow,
+    mcpServerNames: configuredMcpServerNames,
+  };
+  // Prefer user-declared keys. loadSessionMcpConfig merges bundled servers and
+  // is reserved for collision-suffix globs that those keys cannot resolve.
+  let mergedMcpServerNames = Object.keys(configuredMcpServers ?? {});
+  let bundleMcpEnabled =
     mcpDiscoveryAllowed &&
     shouldCreateBundleMcpRuntimeForAttempt({
-      toolsEnabled,
-      disableTools: params.attempt.disableTools || params.isRawModelRun,
-      toolsAllow: params.attempt.toolsAllow,
-      mcpServerNames: configuredMcpServerNames,
+      ...mcpPrecheck,
       mcpDeclaredServerNames: mergedMcpServerNames,
     });
+  if (
+    mcpDiscoveryAllowed &&
+    !bundleMcpEnabled &&
+    configuredMcpServerNames.length > 0 &&
+    mcpAllowlistLooksLikeCollisionSuffix({
+      toolsAllow: params.attempt.toolsAllow,
+      mcpServerNames: configuredMcpServerNames,
+    })
+  ) {
+    mergedMcpServerNames = Object.keys(
+      loadSessionMcpConfig({
+        workspaceDir: params.effectiveWorkspace,
+        cfg: params.attempt.config,
+        logDiagnostics: false,
+        manifestRegistry: bundleManifestRegistry,
+        toolOverrides: params.attempt.toolOverrides,
+      }).loaded.mcpServers,
+    );
+    bundleMcpEnabled = shouldCreateBundleMcpRuntimeForAttempt({
+      ...mcpPrecheck,
+      mcpDeclaredServerNames: mergedMcpServerNames,
+    });
+  }
   const bundleMcpSessionRuntime = bundleMcpEnabled
     ? await getOrCreateSessionMcpRuntime({
         sessionId: params.attempt.sessionId,

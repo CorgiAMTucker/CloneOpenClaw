@@ -296,6 +296,27 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
     expect(mocks.getOrCreateSessionMcpRuntime).not.toHaveBeenCalled();
   });
 
+  it("skips merged MCP discovery for core-only allowlists", async () => {
+    const input = createInput([], []);
+    input.attempt.toolsAllow = ["exec"];
+    input.preparedToolBase.effectiveToolsAllow = ["exec"];
+    input.attempt.config = {
+      mcp: {
+        servers: {
+          "hzr-oa": {
+            transport: "streamable-http",
+            url: "https://mcp.example/hzr-oa",
+          },
+        },
+      },
+    };
+
+    await prepareEmbeddedAttemptBundleTools(input);
+
+    expect(mocks.loadSessionMcpConfig).not.toHaveBeenCalled();
+    expect(mocks.getOrCreateSessionMcpRuntime).not.toHaveBeenCalled();
+  });
+
   it("refreshes spawned-child inheritance after authorized MCP tools materialize", async () => {
     const inheritedToolAllowlist = ["sessions_spawn"];
     mocks.getOrCreateSessionMcpRuntime.mockResolvedValue({});
