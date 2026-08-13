@@ -286,8 +286,8 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       //     (voice-call/matrix runtime-doctor repair names, WhatsApp ack policy,
       //     Slack progress-draft render) so installed plugins survive upgrade (#124041 class).
       // -1: remove the orphan diagnostic traceparent propagation export.
-      // +9: bounded, cancellation-aware sandbox filesystem bridge discovery contract.
-      4338,
+      // +11: bounded, cancellation-aware sandbox filesystem bridge discovery contract.
+      4340,
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(
@@ -361,8 +361,9 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       //     (voice-call/matrix runtime-doctor repair names, WhatsApp ack policy,
       //     Slack progress-draft render) so installed plugins survive upgrade (#124041 class).
       // -1: remove the orphan diagnostic traceparent propagation export.
-      // +2: sandbox filesystem discovery feature detection and boundary validation.
-      2578,
+      // +3: sandbox filesystem discovery feature detection, boundary validation, and
+      // producer-bounded directory listing.
+      2579,
       env,
     ),
     publicDeprecatedExports: readPluginSdkSurfaceBudgetEnv(
