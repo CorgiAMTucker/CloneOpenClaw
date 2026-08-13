@@ -299,34 +299,27 @@ export function resolveDeliveryState(params: {
   const primaryDeliveryRequested = primaryDeliveryPlan.requested;
   const noFailureNotification = { status: "not-requested" as const };
   if (!primaryDeliveryRequested) {
-    if (primaryDeliveryPlan.mode === "webhook") {
-      if (params.delivered === true) {
-        return {
-          delivered: true,
-          status: "delivered",
-          failureNotification: noFailureNotification,
-        };
-      }
-      if (params.deliveryAttempted === true) {
-        return {
-          delivered: false,
-          status: "not-delivered",
-          error: params.error,
-          failureNotification: noFailureNotification,
-        };
-      }
-    }
-    // `none` means the runner does not deliver, not that nothing was delivered: the agent
-    // sends through the message tool itself. For this mode `delivered` is the verified
-    // message-tool delivery, so reporting "not-requested" hid a send that demonstrably
-    // reached its target behind the same value as a job that never sent.
-    if (primaryDeliveryPlan.mode === "none" && params.delivered === true) {
+    // Both non-requested modes report through the same `delivered` signal: webhook's ack
+    // and `none`'s verified message-tool delivery (delivered = verifiedMessageToolDelivery
+    // in src/cron/isolated-agent/delivery-dispatch.ts). Treat the verified-delivery case
+    // identically so a job whose agent demonstrably reached its target is never reported
+    // the same as a job that never sent anything.
+    if (params.delivered === true) {
       return {
         delivered: true,
         status: "delivered",
-        failureNotification: {
-          status: alternateFailureNotificationRequested ? "unknown" : "not-requested",
-        },
+        failureNotification: noFailureNotification,
+      };
+    }
+    // `deliveryAttempted` can go true without `delivered` for reasons unrelated to a
+    // verified send (e.g. a suppressed silent reply); only webhook's ack path treats
+    // that as a completed-but-failed attempt.
+    if (primaryDeliveryPlan.mode === "webhook" && params.deliveryAttempted === true) {
+      return {
+        delivered: false,
+        status: "not-delivered",
+        error: params.error,
+        failureNotification: noFailureNotification,
       };
     }
     return {
