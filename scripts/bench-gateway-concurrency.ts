@@ -872,7 +872,6 @@ async function main(): Promise<void> {
 
 export const testing = {
   parseOptions,
-  describeProbeError,
   formatProbeFailure,
   formatRunFailure,
   requestHttp,

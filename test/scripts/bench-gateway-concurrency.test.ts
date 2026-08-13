@@ -305,15 +305,46 @@ describe("gateway concurrency benchmark script", () => {
     );
   });
 
-  it("does not split a UTF-16 surrogate pair in probe error messages", () => {
+  it("does not split a UTF-16 surrogate pair in probe error messages", async () => {
     // 499 ASCII chars + U+1F600 (surrogate pair) = 501 UTF-16 code units.
     // `message.slice(0, 500)` would keep a dangling high surrogate at the end.
     const message = `${"x".repeat(499)}😀`;
-    const described = testing.describeProbeError(new Error(message));
-    expect(described.length).toBeLessThanOrEqual(500);
-    // No dangling surrogate (high 0xd800-0xdbff or low 0xdc00-0xdfff) at either edge.
-    expect(described.charCodeAt(0)).toBeLessThan(0xd800);
-    expect(described.charCodeAt(described.length - 1)).toBeLessThan(0xd800);
-    expect(described).toBe("x".repeat(499));
+    const server = createHttpServer((req, res) => {
+      res.setHeader("content-type", req.url === "/readyz" ? "application/json" : "text/html");
+      res.end(req.url === "/readyz" ? '{"status":"ok"}' : "<html></html>");
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") {
+        throw new Error("expected HTTP test server address");
+      }
+      // Exercise the real probe-result path: sampleGateway calls describeProbeError
+      // internally when the RPC probe fails, truncating via sliceUtf16Safe.
+      const sample = await testing.sampleGateway({
+        deadlineAt: performance.now() + 5_000,
+        port: address.port,
+        rpc: async () => {
+          throw new Error(message);
+        },
+        runStartedAt: performance.now(),
+        serial: true,
+      });
+      const error = sample.sessionsList.error;
+      expect(error).not.toBeNull();
+      expect(error!.length).toBeLessThanOrEqual(500);
+      // No dangling surrogate (high 0xd800-0xdbff or low 0xdc00-0xdfff) at either edge.
+      expect(error!.charCodeAt(0)).toBeLessThan(0xd800);
+      expect(error!.charCodeAt(error!.length - 1)).toBeLessThan(0xd800);
+      expect(error).toBe("x".repeat(499));
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()));
+      });
+    }
   });
 });
