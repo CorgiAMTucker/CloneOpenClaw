@@ -452,7 +452,11 @@ export async function runGatewayLoop(params: {
     await exitProcessAfterLogFlush(0);
   };
 
-  const SUPERVISOR_STOP_TIMEOUT_MS = 30_000;
+  // The managed unit grants this same budget to a graceful SIGTERM.  A plain
+  // supervisor restart does not carry a gateway restart intent, but it can
+  // still interrupt an embedded model/tool turn; leave enough time for that
+  // turn to settle before systemd resorts to SIGKILL.
+  const SUPERVISOR_STOP_TIMEOUT_MS = 330_000;
   const SHUTDOWN_TIMEOUT_MS = SUPERVISOR_STOP_TIMEOUT_MS - 5_000;
   const clearPendingStartupForceExitTimer = () => {
     if (!pendingStartupForceExitTimer) {
@@ -764,15 +768,29 @@ export async function runGatewayLoop(params: {
         }
 
         if (!isRestart) {
-          // Keep reset-started finalizers alive without spending the shutdown
-          // reserve that server teardown and the supervisor watchdog need.
+          // A service-manager restart arrives as a plain SIGTERM (without the
+          // in-process restart intent).  Drain both the request transaction
+          // and its embedded agent run: the former can settle while Codex is
+          // still executing a tool, so waiting only for root work races the
+          // app-server teardown and surfaces a misleading tool failure.
           try {
-            const rootDrain = await eagerLifecycleRuntime.waitForActiveGatewayRootWork(
-              Math.max(0, SHUTDOWN_TIMEOUT_MS - RESTART_CLOSE_REPLY_DRAIN_SHUTDOWN_RESERVE_MS),
+            const drainTimeoutMs = Math.max(
+              0,
+              SHUTDOWN_TIMEOUT_MS - RESTART_CLOSE_REPLY_DRAIN_SHUTDOWN_RESERVE_MS,
             );
+            const { waitForActiveEmbeddedRuns } = await loadGatewayLifecycleRuntimeModule();
+            const [rootDrain, embeddedRunsDrain] = await Promise.all([
+              eagerLifecycleRuntime.waitForActiveGatewayRootWork(drainTimeoutMs),
+              waitForActiveEmbeddedRuns(drainTimeoutMs),
+            ]);
             if (!rootDrain.drained) {
               gatewayLog.warn(
                 `gateway root transaction drain timeout reached with ${rootDrain.active} root(s) still active; proceeding with shutdown`,
+              );
+            }
+            if (!embeddedRunsDrain.drained) {
+              gatewayLog.warn(
+                "active embedded run drain timeout reached; proceeding with shutdown",
               );
             }
           } catch (err) {

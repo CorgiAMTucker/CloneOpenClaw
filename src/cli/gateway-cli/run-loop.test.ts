@@ -553,7 +553,8 @@ describe("runGatewayLoop", () => {
           );
 
           expect(gatewayWorkAdmissionActual.isGatewayWorkAdmissionClosed()).toBe(true);
-          expect(waitForActiveGatewayRootWork).toHaveBeenCalledWith(15_000);
+          expect(waitForActiveGatewayRootWork).toHaveBeenCalledWith(320_000);
+          expect(waitForActiveEmbeddedRuns).toHaveBeenCalledWith(320_000);
           expect(close).not.toHaveBeenCalled();
           expect(runtime.exit).not.toHaveBeenCalled();
 
@@ -585,7 +586,8 @@ describe("runGatewayLoop", () => {
         captureSignal("SIGTERM")();
 
         await expect(exited).resolves.toBe(0);
-        expect(waitForActiveGatewayRootWork).toHaveBeenCalledWith(15_000);
+        expect(waitForActiveGatewayRootWork).toHaveBeenCalledWith(320_000);
+        expect(waitForActiveEmbeddedRuns).toHaveBeenCalledWith(320_000);
         expect(gatewayLog.warn).toHaveBeenCalledWith(
           "gateway root transaction drain timeout reached with 2 root(s) still active; proceeding with shutdown",
         );
@@ -612,7 +614,8 @@ describe("runGatewayLoop", () => {
         captureSignal("SIGTERM")();
 
         await expect(exited).resolves.toBe(0);
-        expect(waitForActiveGatewayRootWork).toHaveBeenCalledWith(15_000);
+        expect(waitForActiveGatewayRootWork).toHaveBeenCalledWith(320_000);
+        expect(waitForActiveEmbeddedRuns).toHaveBeenCalledWith(320_000);
         expect(gatewayLog.warn).toHaveBeenCalledWith(
           "gateway root transaction drain failed; proceeding with shutdown: root drain unavailable",
         );
