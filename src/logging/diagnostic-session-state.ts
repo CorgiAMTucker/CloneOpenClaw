@@ -27,9 +27,8 @@ export type ToolCallRecord = {
   outcomeKind?: "tool-loop-veto" | "terminal-exec-failure";
   resultHash?: string;
   /**
-   * Structured identity of a terminal exec failure (status, exit code, timeout)
-   * with the free-text diagnostics left out, so a repeat of the same failure is
-   * recognizable even when its message drifts.
+   * Normalized terminal exec failure identity. Stable diagnostic prose and
+   * numeric causes remain; only curated retry-noise fields are normalized.
    */
   failureIdentityHash?: string;
   noProgress?: true;
