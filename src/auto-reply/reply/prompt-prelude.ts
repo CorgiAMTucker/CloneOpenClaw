@@ -217,13 +217,11 @@ function resolvePerTurnDeliveryDirective(params: {
   return undefined;
 }
 
-// The current event itself is the user turn body; the context block carries
-// only the marker, the room backlog, and the reply-policy directive so no
-// fact is stated twice in one request.
-function buildRoomEventContext(params: ReplyPromptEnvelopeBaseParams, roomContext: string): string {
+// The current event itself is the user turn body; the untrusted context block
+// carries only the marker and room backlog so no fact is stated twice.
+function buildRoomEventContext(roomContext: string): string {
   const roomContextBlock = roomContext.trim() ? `Room context:\n${roomContext.trim()}` : "";
-  const deliveryDirective = resolvePerTurnDeliveryDirective(params);
-  return [ROOM_EVENT_PROMPT, roomContextBlock, deliveryDirective].filter(Boolean).join("\n\n");
+  return [ROOM_EVENT_PROMPT, roomContextBlock].filter(Boolean).join("\n\n");
 }
 
 function buildResumableRoomContext(roomContext: string): string {
@@ -243,12 +241,13 @@ export function buildReplyPromptEnvelopeBase(
   const softResetTail = params.softResetTail?.trim() ?? "";
   const isRoomEvent = params.inboundEventKind === "room_event";
   const inboundUserContext = params.inboundUserContext.trim();
+  const trustedDeliveryDirective = resolvePerTurnDeliveryDirective(params);
   const resumableRoomEventContext = isRoomEvent
-    ? buildRoomEventContext(params, buildResumableRoomContext(inboundUserContext))
+    ? buildRoomEventContext(buildResumableRoomContext(inboundUserContext))
     : undefined;
   const currentInboundContextText = isRoomEvent
-    ? buildRoomEventContext(params, inboundUserContext)
-    : [inboundUserContext, resolvePerTurnDeliveryDirective(params)].filter(Boolean).join("\n\n");
+    ? buildRoomEventContext(inboundUserContext)
+    : inboundUserContext;
   const resetModelBody = params.isBareSessionReset
     ? [
         params.inboundUserContext,
@@ -274,11 +273,13 @@ export function buildReplyPromptEnvelopeBase(
       : (roomEventBody ?? (params.hasUserBody ? params.baseBody : MEDIA_ONLY_USER_TEXT));
   const currentReplyMetadata = buildCurrentReplyMetadata(params.sessionCtx);
   const currentInboundContext: CurrentInboundPromptContext | undefined =
-    !params.isBareSessionReset && (currentInboundContextText || currentReplyMetadata)
+    !params.isBareSessionReset &&
+    (currentInboundContextText || trustedDeliveryDirective || currentReplyMetadata)
       ? {
           text: currentInboundContextText,
           ...(resumableRoomEventContext ? { resumableText: resumableRoomEventContext } : {}),
           promptJoiner: params.inboundUserContextPromptJoiner,
+          ...(trustedDeliveryDirective ? { trustedDeliveryDirective } : {}),
           ...(params.activeGoalContext ? { injectedGoalContexts: [params.activeGoalContext] } : {}),
           ...(currentReplyMetadata ? { reply: currentReplyMetadata } : {}),
         }

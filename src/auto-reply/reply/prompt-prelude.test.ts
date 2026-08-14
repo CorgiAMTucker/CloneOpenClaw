@@ -87,8 +87,12 @@ describe("buildReplyPromptEnvelope", () => {
     });
 
     expect(
-      countOccurrences(envelope.currentInboundContext?.text, MESSAGE_TOOL_ONLY_DELIVERY_HINT),
+      countOccurrences(
+        envelope.currentInboundContext?.trustedDeliveryDirective,
+        MESSAGE_TOOL_ONLY_DELIVERY_HINT,
+      ),
     ).toBe(1);
+    expect(envelope.currentInboundContext?.text).not.toContain(MESSAGE_TOOL_ONLY_DELIVERY_HINT);
     expect(envelope.prefixedCommandBody).toBe("what changed?");
     expect(envelope.transcriptCommandBody).toBe("what changed?");
     expect(envelope.transcriptCommandBody).not.toContain(MESSAGE_TOOL_ONLY_DELIVERY_HINT);
@@ -118,7 +122,7 @@ describe("buildReplyPromptEnvelope", () => {
         sourceReplyDeliveryMode,
       });
 
-      expect(envelope.currentInboundContext?.text).not.toContain(MESSAGE_TOOL_ONLY_DELIVERY_HINT);
+      expect(envelope.currentInboundContext?.trustedDeliveryDirective).toBeUndefined();
     },
   );
 
@@ -266,8 +270,10 @@ describe("buildReplyPromptEnvelope", () => {
           "#35674 Other: I wish I could enjoy 5.5",
           "#35675 User ->#35674: Are you fr fr",
         ].join("\n"),
-        "Treat the current message as observed room activity. Default: no reply; most room events need no response from you. Send a visible reply via message(action=send) only when you are directly addressed or have concrete value to add; your final text here stays private either way.",
       ].join("\n\n"),
+    );
+    expect(envelope.currentInboundContext?.trustedDeliveryDirective).toBe(
+      "Treat the current message as observed room activity. Default: no reply; most room events need no response from you. Send a visible reply via message(action=send) only when you are directly addressed or have concrete value to add; your final text here stays private either way.",
     );
     // Each room-event fact appears exactly once per request: kind lives in the
     // Conversation info JSON, the event line lives in the user turn body.
@@ -283,7 +289,6 @@ describe("buildReplyPromptEnvelope", () => {
           JSON.stringify({ message_id: "35676", inbound_event_kind: "room_event" }, null, 2),
           "```",
         ].join("\n"),
-        "Treat the current message as observed room activity. Default: no reply; most room events need no response from you. Send a visible reply via message(action=send) only when you are directly addressed or have concrete value to add; your final text here stays private either way.",
       ].join("\n\n"),
     );
     expect(envelope.currentInboundContext?.resumableText).not.toContain(
@@ -347,7 +352,7 @@ describe("buildReplyPromptEnvelope", () => {
     expect(envelope.currentInboundContext?.text).toContain("Room context:");
     expect(envelope.currentInboundContext?.text).toContain("Alice: old context");
     expect(envelope.queuedBody).toBe("#2002 Bob: current note");
-    expect(envelope.currentInboundContext?.text).toContain(
+    expect(envelope.currentInboundContext?.trustedDeliveryDirective).toBe(
       "Treat the current message as observed room activity. Default: no reply; most room events need no response from you. Reply only when you are directly addressed or have concrete value to add.",
     );
     expect(envelope.currentInboundContext?.text).not.toContain("message(action=send)");

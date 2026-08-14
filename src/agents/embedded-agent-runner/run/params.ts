@@ -90,6 +90,8 @@ export type CurrentInboundPromptContext = {
   text: string;
   resumableText?: string;
   promptJoiner?: "\n\n" | "\n" | " ";
+  /** Runtime-generated delivery policy; never channel-provided or user-authored text. */
+  trustedDeliveryDirective?: string;
   /** Generated goal blocks owned by inbound-context assembly, never user text. */
   injectedGoalContexts?: string[];
   reply?: CurrentInboundReplyMetadata;

@@ -63,6 +63,15 @@ function buildCurrentReplyMetadataBlock(context: CurrentInboundPromptContext | u
   ].join("\n");
 }
 
+/** Returns only runtime-owned current-turn context that may enter trusted prompt space. */
+function buildTrustedCurrentInboundPromptContext(
+  context: CurrentInboundPromptContext | undefined,
+): string {
+  return [buildCurrentReplyMetadataBlock(context), context?.trustedDeliveryDirective?.trim() ?? ""]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
 /** Returns the visible or resumable inbound prompt prefix used before the user prompt. */
 function buildCurrentInboundPromptContextPrefix(
   context: CurrentInboundPromptContext | undefined,
@@ -72,7 +81,9 @@ function buildCurrentInboundPromptContextPrefix(
     options?.preferResumableText === true
       ? (context?.resumableText ?? context?.text)
       : context?.text;
-  return [buildCurrentReplyMetadataBlock(context), text?.trim() ?? ""].filter(Boolean).join("\n\n");
+  return [buildTrustedCurrentInboundPromptContext(context), text?.trim() ?? ""]
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 /** Combines inbound context and the current prompt using the channel-provided joiner. */
@@ -185,7 +196,9 @@ export function resolveRuntimeContextPromptParts(params: {
     : undefined;
   const modelPromptText = modelPrompt?.text ?? transcriptPrompt ?? extracted.text;
   const prompt = transcriptPrompt ?? extracted.text;
-  const currentReplyMetadata = buildCurrentReplyMetadataBlock(params.currentInboundContext);
+  const trustedCurrentInboundContext = buildTrustedCurrentInboundPromptContext(
+    params.currentInboundContext,
+  );
   const currentInboundUserContext = params.currentInboundContext?.text?.trim() ?? "";
   const currentInboundContextText = buildCurrentInboundPromptContextPrefix(
     params.currentInboundContext,
@@ -245,7 +258,7 @@ export function resolveRuntimeContextPromptParts(params: {
     undefined;
   if (!prompt.trim()) {
     const trustedRuntimeContext =
-      [currentReplyMetadata, hiddenRuntimeContext, extracted.runtimeContext, extracted.text]
+      [trustedCurrentInboundContext, hiddenRuntimeContext, extracted.runtimeContext, extracted.text]
         .filter((value): value is string => Boolean(value?.trim()))
         .join("\n\n") || undefined;
     return trustedRuntimeContext || currentInboundUserContext
