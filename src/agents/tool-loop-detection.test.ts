@@ -1090,6 +1090,27 @@ describe("tool-loop-detection", () => {
       });
     });
 
+    it("resets the terminal-failure tail for a different command with identical output", () => {
+      const state = createState();
+      const probe = { command: "ssh -q host 'curl -s http://127.0.0.1:9233/json/version'" };
+      const other = { command: "docker compose up -d" };
+      const result = createExecLoopResult({
+        status: "failed",
+        exitCode: 1,
+        output: "process failed",
+      });
+
+      for (let index = 0; index < CRITICAL_THRESHOLD - 1; index += 1) {
+        recordSuccessfulCall(state, "exec", probe, result, index);
+      }
+      recordSuccessfulCall(state, "exec", other, result, CRITICAL_THRESHOLD);
+
+      expect(detectToolCallLoop(state, "exec", probe, enabledLoopDetectionConfig)).toMatchObject({
+        level: "warning",
+        detector: "generic_repeat",
+      });
+    });
+
     it("resets the terminal-failure tail when the same command fails a different way", () => {
       const state = createState();
       const probe = { command: "ssh -q host 'curl -s http://127.0.0.1:9233/json/version'" };

@@ -61,17 +61,22 @@ function countNoProgressStreak(
       pendingLoopVetoes = 0;
       continue;
     }
+    // Returning to the prospective command after a different newest command
+    // starts a fresh tail, even when both commands produced byte-identical
+    // diagnostics. Fresh commands that keep failing the same typed way still
+    // count toward the cross-argument circuit breaker.
+    if (terminalExecFailuresOnly && latestArgsHash !== argsHash && record.argsHash === argsHash) {
+      break;
+    }
     if (record.resultHash !== latestResultHash) {
       // A distinct terminal failure still resets the tail. Only one case is
       // exempt: the same command failing the same structured way (status, exit
       // code, timeout) while its diagnostics text drifts across attempts, which
-      // is not progress. Both comparisons anchor on the newest recorded call
-      // rather than the prospective one, so an intervening command or a new
-      // failure cause still resets the tail.
+      // is not progress. This identity comparison anchors on the newest
+      // recorded call, so a new failure cause still resets the tail.
       const failureIdentityHash = getExecFailureIdentityHash(record);
       const repeatsSameFailure =
         terminalExecFailuresOnly &&
-        record.argsHash === latestArgsHash &&
         failureIdentityHash !== undefined &&
         failureIdentityHash === latestFailureIdentityHash;
       if (!repeatsSameFailure) {
