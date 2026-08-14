@@ -26,11 +26,6 @@ export type ToolCallRecord = {
   runId?: string;
   outcomeKind?: "tool-loop-veto" | "terminal-exec-failure";
   resultHash?: string;
-  /**
-   * Normalized terminal exec failure identity. Stable diagnostic prose and
-   * numeric causes remain; only curated retry-noise fields are normalized.
-   */
-  failureIdentityHash?: string;
   noProgress?: true;
   unknownToolName?: string;
   timestamp: number;

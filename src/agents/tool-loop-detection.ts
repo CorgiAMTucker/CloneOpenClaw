@@ -19,7 +19,7 @@ import {
   getArgumentChurnNoProgressStreak,
 } from "./tool-loop-argument-churn.js";
 import { isKnownPollToolCall } from "./tool-loop-call-kind.js";
-import { execFailureIdentityInput } from "./tool-loop-exec-identity.js";
+import { execFailureIdentityInput, setExecFailureIdentityHash } from "./tool-loop-exec-identity.js";
 import { getNoProgressStreak } from "./tool-loop-no-progress.js";
 import { TOOL_LOOP_WARNING_THRESHOLD } from "./tool-loop-thresholds.js";
 import { isWriteNoProgressOutcome } from "./tool-loop-write-outcome.js";
@@ -283,15 +283,19 @@ function isLoopVetoResult(details: Record<string, unknown>): boolean {
   return details.status === "blocked" && details.deniedReason === "tool-loop";
 }
 
+type ToolCallOutcome = Pick<
+  ToolCallRecord,
+  "outcomeKind" | "resultHash" | "noProgress" | "unknownToolName"
+> & {
+  failureIdentityHash?: string;
+};
+
 function hashToolOutcome(
   toolName: string,
   params: unknown,
   result: unknown,
   error: unknown,
-): Pick<
-  ToolCallRecord,
-  "outcomeKind" | "resultHash" | "noProgress" | "unknownToolName" | "failureIdentityHash"
-> {
+): ToolCallOutcome {
   if (error !== undefined) {
     const unknownToolName = extractUnknownToolName(error);
     return {
@@ -762,7 +766,7 @@ export function recordToolCallOutcome(
     }
     call.outcomeKind = outcome.outcomeKind;
     call.resultHash = outcome.resultHash;
-    call.failureIdentityHash = outcome.failureIdentityHash;
+    setExecFailureIdentityHash(call, outcome.failureIdentityHash);
     if (outcome.noProgress) {
       call.noProgress = true;
     } else {
@@ -782,11 +786,11 @@ export function recordToolCallOutcome(
       ...(runId && { runId }),
       outcomeKind: outcome.outcomeKind,
       resultHash: outcome.resultHash,
-      failureIdentityHash: outcome.failureIdentityHash,
       ...(outcome.noProgress ? { noProgress: true as const } : {}),
       unknownToolName: outcome.unknownToolName,
       timestamp: Date.now(),
     };
+    setExecFailureIdentityHash(record, outcome.failureIdentityHash);
     state.toolCallHistory.push(record);
     recordedOutcome = record;
   }

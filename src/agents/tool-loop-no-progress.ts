@@ -1,4 +1,5 @@
 import type { ToolCallRecord } from "../logging/diagnostic-session-state.js";
+import { getExecFailureIdentityHash } from "./tool-loop-exec-identity.js";
 
 export function getNoProgressStreak(
   history: readonly ToolCallRecord[],
@@ -55,7 +56,7 @@ function countNoProgressStreak(
     if (!latestResultHash) {
       latestResultHash = record.resultHash;
       latestArgsHash = record.argsHash;
-      latestFailureIdentityHash = record.failureIdentityHash;
+      latestFailureIdentityHash = getExecFailureIdentityHash(record);
       streak = pendingLoopVetoes + 1;
       pendingLoopVetoes = 0;
       continue;
@@ -67,11 +68,12 @@ function countNoProgressStreak(
       // is not progress. Both comparisons anchor on the newest recorded call
       // rather than the prospective one, so an intervening command or a new
       // failure cause still resets the tail.
+      const failureIdentityHash = getExecFailureIdentityHash(record);
       const repeatsSameFailure =
         terminalExecFailuresOnly &&
         record.argsHash === latestArgsHash &&
-        record.failureIdentityHash !== undefined &&
-        record.failureIdentityHash === latestFailureIdentityHash;
+        failureIdentityHash !== undefined &&
+        failureIdentityHash === latestFailureIdentityHash;
       if (!repeatsSameFailure) {
         break;
       }
