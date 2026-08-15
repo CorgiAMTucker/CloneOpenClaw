@@ -384,6 +384,7 @@ async function invokeNode(params: {
     projectDecisionIfActive: (id: string, decision: string) => string | null;
     retainForHandoff?: (id: string) => (() => void) | null;
   };
+  signal?: AbortSignal;
 }) {
   const respond = vi.fn();
   const logGateway = {
@@ -418,6 +419,7 @@ async function invokeNode(params: {
     client: (params.client ?? null) as never,
     req: { type: "req", id: "req-node-invoke", method: "node.invoke" },
     isWebchatConnect: () => false,
+    ...(params.signal ? { signal: params.signal } : {}),
   });
   return respond;
 }
@@ -1261,6 +1263,89 @@ describe("node.invoke APNs wake path", () => {
     const call = firstRespondCall(respond);
     expect(call[0]).toBe(true);
     expectRecordFields(call[1], "respond payload", { ok: true, nodeId });
+  });
+
+  it("preserves caller cancellation during an Apple lifecycle retry delay", async () => {
+    vi.useFakeTimers();
+    const nodeId = "ios-node-lifecycle-cancelled";
+    const controller = new AbortController();
+    const session: TestNodeSession = {
+      nodeId,
+      connId: "ios-node-lifecycle-cancelled-conn",
+      commands: ["watch.notify"],
+      platform: "iOS 26.6.0",
+    };
+    const nodeRegistry = {
+      get: vi.fn(() => session),
+      invoke: vi.fn().mockResolvedValue({
+        ok: false,
+        error: {
+          code: "UNAVAILABLE",
+          message: "UNAVAILABLE: node lifecycle transition in progress",
+        },
+      }),
+    };
+
+    const pending = invokeNode({
+      nodeRegistry,
+      signal: controller.signal,
+      requestParams: {
+        nodeId,
+        command: "watch.notify",
+        idempotencyKey: "idem-watch-lifecycle-cancelled",
+      },
+    });
+    await vi.waitFor(() => expect(nodeRegistry.invoke).toHaveBeenCalledTimes(1));
+    controller.abort(new Error("caller cancelled"));
+
+    expect(firstRespondCall(await pending)).toMatchObject([
+      false,
+      undefined,
+      { details: { nodeError: { code: "ABORTED" } } },
+    ]);
+    expect(nodeRegistry.invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves pairing invalidation during an Apple lifecycle retry delay", async () => {
+    vi.useFakeTimers();
+    const nodeId = "ios-node-lifecycle-pairing-changed";
+    let pairingCurrent = true;
+    mocks.isNodePairingGenerationCurrent.mockImplementation(async () => pairingCurrent);
+    const session: TestNodeSession = {
+      nodeId,
+      connId: "ios-node-lifecycle-pairing-changed-conn",
+      commands: ["watch.notify"],
+      platform: "iOS 26.6.0",
+    };
+    const nodeRegistry = {
+      get: vi.fn(() => session),
+      invoke: vi.fn().mockResolvedValue({
+        ok: false,
+        error: {
+          code: "UNAVAILABLE",
+          message: "UNAVAILABLE: node lifecycle transition in progress",
+        },
+      }),
+    };
+
+    const pending = invokeNode({
+      nodeRegistry,
+      requestParams: {
+        nodeId,
+        command: "watch.notify",
+        idempotencyKey: "idem-watch-lifecycle-pairing-changed",
+      },
+    });
+    await vi.waitFor(() => expect(nodeRegistry.invoke).toHaveBeenCalledTimes(1));
+    pairingCurrent = false;
+    invalidateNodeWakeState(nodeId);
+
+    expect(firstRespondCall(await pending)).toMatchObject([
+      false,
+      undefined,
+      { details: { code: "PAIRING_CHANGED" } },
+    ]);
+    expect(nodeRegistry.invoke).toHaveBeenCalledTimes(1);
   });
 
   it("does not retry an Apple lifecycle transition past the invoke deadline", async () => {

@@ -42,10 +42,21 @@ export async function invokeWithNodeLifecycleTransitionRetry(params: {
       `node invoke retrying after lifecycle transition ${params.retryLogContext} ` +
         `attempt=${attempt + 1} delayMs=${delayMs}`,
     );
-    const retryDelay = await awaitNodeInvokeWithinDeadline(
-      () => sleep(delayMs, params.request.signal),
-      params.deadlineAtMs,
-    );
+    let retryDelay: void | typeof NODE_INVOKE_DEADLINE_EXPIRED;
+    try {
+      retryDelay = await awaitNodeInvokeWithinDeadline(
+        () => sleep(delayMs, params.request.signal),
+        params.deadlineAtMs,
+      );
+    } catch (error) {
+      if (!(await params.isCurrent())) {
+        return undefined;
+      }
+      if (params.request.signal.aborted) {
+        return { ok: false, error: { code: "ABORTED", message: "node invoke cancelled" } };
+      }
+      throw error;
+    }
     if (retryDelay === NODE_INVOKE_DEADLINE_EXPIRED) {
       params.onExpired();
       return undefined;
