@@ -4824,9 +4824,7 @@ process.stdin.on("end", () => {
 
         await runtime.dispose();
 
-        expect(logSpy).toHaveBeenCalledWith(
-          "bundle-mcp:shutdownDiagnostics: teardown 你好",
-        );
+        expect(logSpy).toHaveBeenCalledWith("bundle-mcp:shutdownDiagnostics: teardown 你好");
       } finally {
         logSpy.mockRestore();
       }
