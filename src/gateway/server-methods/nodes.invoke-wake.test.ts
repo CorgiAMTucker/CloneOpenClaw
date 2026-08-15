@@ -1208,6 +1208,136 @@ describe("node.invoke APNs wake path", () => {
     expectRecordFields(call[1], "respond payload", { ok: true, nodeId: "ios-node-reconnect" });
   });
 
+  it("retries an invoke rejected by the Apple node reconnect lifecycle", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const nodeId = "ios-node-lifecycle-transition";
+    const session: TestNodeSession = {
+      nodeId,
+      connId: "ios-node-lifecycle-conn",
+      commands: ["watch.notify"],
+      platform: "iOS 26.6.0",
+    };
+    const nodeRegistry = {
+      get: vi.fn(() => session),
+      invoke: vi
+        .fn()
+        .mockResolvedValueOnce({
+          ok: false,
+          error: {
+            code: "UNAVAILABLE",
+            message: "UNAVAILABLE: node lifecycle transition in progress",
+          },
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          payload: { delivered: true },
+          payloadJSON: '{"delivered":true}',
+        }),
+    };
+
+    const pending = invokeNode({
+      nodeRegistry,
+      requestParams: {
+        nodeId,
+        command: "watch.notify",
+        idempotencyKey: "idem-watch-lifecycle",
+      },
+    });
+    await vi.runAllTimersAsync();
+    const respond = await pending;
+
+    expect(nodeRegistry.invoke).toHaveBeenCalledTimes(2);
+    expect(mockArg(nodeRegistry.invoke, 0, 0)).toMatchObject({
+      nodeId,
+      command: "watch.notify",
+      idempotencyKey: "idem-watch-lifecycle",
+    });
+    expect(mockArg(nodeRegistry.invoke, 1, 0)).toMatchObject({
+      nodeId,
+      command: "watch.notify",
+      idempotencyKey: "idem-watch-lifecycle",
+    });
+    const call = firstRespondCall(respond);
+    expect(call[0]).toBe(true);
+    expectRecordFields(call[1], "respond payload", { ok: true, nodeId });
+  });
+
+  it("does not retry an Apple lifecycle transition past the invoke deadline", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const nodeId = "ios-node-lifecycle-deadline";
+    const session: TestNodeSession = {
+      nodeId,
+      connId: "ios-node-lifecycle-deadline-conn",
+      commands: ["watch.notify"],
+      platform: "iOS 26.6.0",
+    };
+    const nodeRegistry = {
+      get: vi.fn(() => session),
+      invoke: vi.fn().mockResolvedValue({
+        ok: false,
+        error: {
+          code: "UNAVAILABLE",
+          message: "UNAVAILABLE: node lifecycle transition in progress",
+        },
+      }),
+    };
+
+    const pending = invokeNode({
+      nodeRegistry,
+      requestParams: {
+        nodeId,
+        command: "watch.notify",
+        idempotencyKey: "idem-watch-lifecycle-deadline",
+        timeoutMs: 50,
+      },
+    });
+    await vi.advanceTimersByTimeAsync(50);
+
+    expect(firstRespondCall(await pending)).toMatchObject([
+      false,
+      undefined,
+      {
+        message: "TIMEOUT: node invoke timed out",
+        details: { nodeError: { code: "TIMEOUT" } },
+      },
+    ]);
+    expect(nodeRegistry.invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not retry other unavailable node errors", async () => {
+    const nodeId = "ios-node-unavailable";
+    const nodeRegistry = {
+      get: vi.fn(() => ({
+        nodeId,
+        connId: "ios-node-unavailable-conn",
+        commands: ["watch.notify"],
+        platform: "iOS 26.6.0",
+      })),
+      invoke: vi.fn().mockResolvedValue({
+        ok: false,
+        error: { code: "UNAVAILABLE", message: "device is locked" },
+      }),
+    };
+
+    const respond = await invokeNode({
+      nodeRegistry,
+      requestParams: {
+        nodeId,
+        command: "watch.notify",
+        idempotencyKey: "idem-watch-unavailable",
+      },
+    });
+
+    expect(nodeRegistry.invoke).toHaveBeenCalledTimes(1);
+    expect(firstRespondCall(respond)).toMatchObject([
+      false,
+      undefined,
+      { message: "UNAVAILABLE: device is locked" },
+    ]);
+  });
+
   it("stops waking an offline node when the invoke deadline expires", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(0);

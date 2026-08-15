@@ -42,6 +42,7 @@ import {
   NODE_INVOKE_DEADLINE_EXPIRED,
 } from "./nodes.invoke-deadline.js";
 import { shouldQueueAsPendingForegroundAction } from "./nodes.invoke-foreground.js";
+import { invokeWithNodeLifecycleTransitionRetry } from "./nodes.invoke-lifecycle-retry.js";
 import { emitTalkPttNodeEvent } from "./nodes.invoke-talk-events.js";
 import { toPendingParamsJSON } from "./nodes.pending.js";
 import {
@@ -546,13 +547,6 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
           );
           return;
         }
-        const dispatchTimeoutMs = resolveRemainingInvokeTimeoutMs();
-        if (invokeDeadlineAtMs !== undefined && dispatchTimeoutMs === 0) {
-          respondIfInvokeExpired();
-          return;
-        }
-        // Policy, pairing, and approval checks above may await. Revalidate the
-        // exact runtime capability at the final raw transport handoff.
         const authorityError = resolveNodeInvokeRuntimeAuthorityError({
           context,
           client,
@@ -568,27 +562,33 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
           );
           return;
         }
-        const res = await context.nodeRegistry.invoke({
-          nodeId,
-          expectedConnId: nodeSession.connId,
-          expectedPairingGeneration: generation.key,
-          command,
-          params: forwardedParams.params,
-          timeoutMs: dispatchTimeoutMs,
-          signal: invocationLifecycle,
-          idempotencyKey: p.idempotencyKey,
-          ...(sessionKey ? { sessionKey } : {}),
-          isDispatchAuthorized: () =>
-            resolveNodeInvokeRuntimeAuthorityError({
-              context,
-              client,
-              approvalAuthority: forwardedParams.approvalAuthority,
-            }) === undefined,
-          onDispatchReady: () => {
-            nodeCommandDispatched = true;
+        const res = await invokeWithNodeLifecycleTransitionRetry({
+          invoke: (request) => context.nodeRegistry.invoke(request),
+          request: {
+            nodeId,
+            expectedConnId: nodeSession.connId,
+            expectedPairingGeneration: generation.key,
+            command,
+            params: forwardedParams.params,
+            signal: invocationLifecycle,
+            idempotencyKey: p.idempotencyKey,
+            ...(sessionKey ? { sessionKey } : {}),
+            isDispatchAuthorized: () =>
+              resolveNodeInvokeRuntimeAuthorityError({
+                context,
+                client,
+                approvalAuthority: forwardedParams.approvalAuthority,
+              }) === undefined,
+            onDispatchReady: () => (nodeCommandDispatched = true),
           },
+          deadlineAtMs: invokeDeadlineAtMs,
+          timeoutMs: p.timeoutMs,
+          onExpired: respondIfInvokeExpired,
+          isCurrent: continuePairingWork,
+          logger: context.logGateway,
+          retryLogContext: `node=${nodeId} req=${req.id} command=${command}`,
         });
-        if (!(await continuePairingWork())) {
+        if (!res) {
           return;
         }
         if (!res.ok) {
