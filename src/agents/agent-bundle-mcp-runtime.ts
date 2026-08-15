@@ -353,29 +353,34 @@ async function settleWithin(promise: Promise<unknown>, timeoutMs: number): Promi
 }
 
 async function disposeSession(session: BundleMcpSession) {
-  session.detachStderr?.();
   const timeoutMs = getBundleMcpTestState().disposeTimeoutMs ?? BUNDLE_MCP_DISPOSE_TIMEOUT_MS;
-  const closed = await settleWithin(
-    (async () => {
-      if (session.transportType === "streamable-http") {
-        await (session.transport as StreamableHTTPClientTransport)
-          .terminateSession()
-          .catch(() => {});
-      }
-      await session.transport.close().catch(() => {});
-      await session.client.close().catch(() => {});
-    })(),
-    timeoutMs,
-  );
-  if (!closed) {
-    // Force-close transport and client so a hung terminateSession() DELETE
-    // gets its AbortSignal triggered by teardown. Stdio owns a process group,
-    // so force it dead before disposal can report completion.
-    const transportClose =
-      session.transport instanceof OpenClawStdioClientTransport
-        ? session.transport.forceClose()
-        : session.transport.close();
-    await settleWithin(Promise.allSettled([transportClose, session.client.close()]), timeoutMs);
+  try {
+    const closed = await settleWithin(
+      (async () => {
+        if (session.transportType === "streamable-http") {
+          await (session.transport as StreamableHTTPClientTransport)
+            .terminateSession()
+            .catch(() => {});
+        }
+        await session.transport.close().catch(() => {});
+        await session.client.close().catch(() => {});
+      })(),
+      timeoutMs,
+    );
+    if (!closed) {
+      // Force-close transport and client so a hung terminateSession() DELETE
+      // gets its AbortSignal triggered by teardown. Stdio owns a process group,
+      // so force it dead before disposal can report completion.
+      const transportClose =
+        session.transport instanceof OpenClawStdioClientTransport
+          ? session.transport.forceClose()
+          : session.transport.close();
+      await settleWithin(Promise.allSettled([transportClose, session.client.close()]), timeoutMs);
+    }
+  } finally {
+    // Stdio children can emit final crash diagnostics after shutdown starts.
+    // Detaching earlier drops bytes written before normal or forced close finishes.
+    session.detachStderr?.();
   }
 }
 

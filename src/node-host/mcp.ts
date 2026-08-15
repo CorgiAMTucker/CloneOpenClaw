@@ -100,6 +100,21 @@ type NodeHostMcpManagerDeps = {
   signal?: AbortSignal;
 };
 
+async function closeNodeHostMcpClient(
+  client: NodeHostMcpClient | undefined,
+  detachStderr: (() => void) | undefined,
+): Promise<void> {
+  try {
+    if (client) {
+      await Promise.allSettled([client.close()]);
+    }
+  } finally {
+    // Client.close() owns transport shutdown, so keep stderr attached until
+    // the child has had its final opportunity to emit teardown diagnostics.
+    detachStderr?.();
+  }
+}
+
 type ListedNodeMcpTool = {
   serverName: string;
   tool: Tool;
@@ -374,10 +389,7 @@ export async function startNodeHostMcpManager(
         if (session) {
           session.connected = false;
         }
-        resolved?.detachStderr?.();
-        if (client) {
-          await Promise.allSettled([client.close()]);
-        }
+        await closeNodeHostMcpClient(client, resolved?.detachStderr);
         if (!deps.signal?.aborted) {
           warn(`node host MCP server "${serverName}" failed: ${formatMcpError(error)}`);
         }
@@ -437,11 +449,15 @@ export async function startNodeHostMcpManager(
         return;
       }
       closed = true;
-      for (const session of sessions.values()) {
+      const activeSessions = Array.from(sessions.values());
+      for (const session of activeSessions) {
         session.connected = false;
-        session.detachStderr?.();
       }
-      await Promise.allSettled(Array.from(sessions.values(), (session) => session.client.close()));
+      await Promise.allSettled(
+        activeSessions.map((session) =>
+          closeNodeHostMcpClient(session.client, session.detachStderr),
+        ),
+      );
       sessions.clear();
     },
   };
