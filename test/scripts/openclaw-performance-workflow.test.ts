@@ -1084,11 +1084,19 @@ esac
     expect(configure.run).toContain(
       'npm_wrapper="$PERFORMANCE_HELPER_DIR/scripts/ocm-npm-workspace-deps.mts"',
     );
-    expect(configure.run).toContain("OCM_INTERNAL_NPM_BIN=$npm_adapter");
-    expect(configure.run).toContain("OPENCLAW_OCM_NPM_WRAPPER=$npm_wrapper");
+    expect(configure.run).toContain("OCM_INTERNAL_NPM_BIN=$npm_wrapper");
+    expect(configure.run).toContain('chmod 0755 "$npm_wrapper"');
+    expect(configure.run).not.toContain("npm_adapter=");
+    expect(configure.run).not.toContain("OPENCLAW_OCM_NPM_WRAPPER");
+    expect(configure.run).not.toContain("node --import tsx");
     expect(configure.run).toContain(
       'if [[ -f "${GITHUB_WORKSPACE}/packages/ai/package.json" ]]; then',
     );
+    expect(configure.run).toContain(
+      "pnpm --dir \"$GITHUB_WORKSPACE\" --filter '@openclaw/ai...' --fail-if-no-match",
+    );
+    expect(configure.run).toContain("list --depth -1 --json");
+    expect(configure.run).toContain("projects.map((project) => project.path)");
     expect(configure.run).toContain(
       "OPENCLAW_OCM_WORKSPACE_DEPENDENCY_DIRS=$workspace_dependency_dirs",
     );
