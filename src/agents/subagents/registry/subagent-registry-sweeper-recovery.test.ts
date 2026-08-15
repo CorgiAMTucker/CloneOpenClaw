@@ -611,6 +611,32 @@ describe("subagent registry recovery scheduling", () => {
     expect(runs.has(entry.runId)).toBe(false);
   });
 
+  it("drops an expired delete-cleanup receipt without re-running context cleanup", async () => {
+    const runtime = { current: {} as GatewayRecoveryRuntime };
+    const { entry, runs, callGateway, notifyContextEngineSubagentEnded, sweeper } =
+      createHarness(runtime);
+    const endedAt = Date.now() - 40 * 60_000;
+    entry.cleanup = "delete";
+    entry.deleteCleanupDispatchedAt = endedAt + 500;
+    entry.cleanupCompletedAt = endedAt + 1_000;
+    entry.cleanupHandled = true;
+    entry.archiveAtMs = endedAt + 30 * 60_000;
+    entry.execution = {
+      status: "terminal",
+      startedAt: endedAt - 5_000,
+      endedAt,
+      outcome: { status: "ok" },
+    };
+
+    await sweeper.sweepOnce();
+
+    expect(callGateway).not.toHaveBeenCalledWith(
+      expect.objectContaining({ method: "sessions.delete" }),
+    );
+    expect(notifyContextEngineSubagentEnded).not.toHaveBeenCalled();
+    expect(runs.has(entry.runId)).toBe(false);
+  });
+
   it("retires an archived stale owner when guarded deletion sees a successor", async () => {
     const runtime = { current: {} as GatewayRecoveryRuntime };
     const { entry, runs, callGateway, notifyContextEngineSubagentEnded, sweeper } =

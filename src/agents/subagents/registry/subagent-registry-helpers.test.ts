@@ -10,10 +10,14 @@ import {
   reconcileOrphanedRestoredRuns,
   reconcileOrphanedRun,
   resolveAnnounceRetryDelayMs,
+  retireOrRetainSubagentRun,
   safeRemoveAttachmentsDir,
   updateSubagentArchiveAtMs,
 } from "./subagent-registry-helpers.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
+
+/** Matches the helpers' private delete-cleanup receipt lifetime (30 minutes). */
+const COMPLETION_RECEIPT_MS = 30 * 60_000;
 
 function createRunEntry(overrides: Partial<SubagentRunRecord> = {}): SubagentRunRecord {
   return {
@@ -184,6 +188,61 @@ describe("updateSubagentArchiveAtMs", () => {
       expect(entry.archiveAtMs).toBeUndefined();
     }
   });
+
+  it("leaves delete-cleanup completion receipt deadlines untouched", () => {
+    const entry = createRunEntry({
+      cleanup: "delete",
+      execution: { status: "terminal", startedAt: 1_000, endedAt: 4_000 },
+      cleanupCompletedAt: 5_000,
+      archiveAtMs: 4_000 + COMPLETION_RECEIPT_MS,
+    });
+
+    expect(updateSubagentArchiveAtMs(entry, cfg)).toBe(false);
+    expect(entry.archiveAtMs).toBe(4_000 + COMPLETION_RECEIPT_MS);
+  });
+});
+
+describe("retireOrRetainSubagentRun", () => {
+  it("keeps delete-cleanup rows as bounded receipts and drops keep-mode retirements", () => {
+    const deleteEntry = createRunEntry({
+      cleanup: "delete",
+      execution: { status: "terminal", startedAt: 1_000, endedAt: 4_000 },
+      requesterSettleWake: { status: "pending", attemptCount: 0, retireAfterSettle: true },
+      retireAfterRequesterTurn: true,
+    });
+    const runs = new Map([[deleteEntry.runId, deleteEntry]]);
+
+    expect(retireOrRetainSubagentRun({ runs, runId: deleteEntry.runId, entry: deleteEntry })).toBe(
+      "retained",
+    );
+    expect(runs.has(deleteEntry.runId)).toBe(true);
+    expect(deleteEntry.requesterSettleWake).toBeUndefined();
+    expect(deleteEntry.retireAfterRequesterTurn).toBeUndefined();
+    expect(deleteEntry.cleanupCompletedAt).toBeTypeOf("number");
+    expect(deleteEntry.archiveAtMs).toBe(4_000 + COMPLETION_RECEIPT_MS);
+
+    // Re-retaining an existing receipt must not extend archiveAtMs.
+    expect(
+      retireOrRetainSubagentRun({
+        runs,
+        runId: deleteEntry.runId,
+        entry: deleteEntry,
+        now: 9_000,
+      }),
+    ).toBe("retained");
+    expect(deleteEntry.archiveAtMs).toBe(4_000 + COMPLETION_RECEIPT_MS);
+
+    const keepEntry = createRunEntry({
+      runId: "run-keep",
+      cleanup: "keep",
+      execution: { status: "terminal", startedAt: 1_000, endedAt: 4_000 },
+    });
+    const keepRuns = new Map([[keepEntry.runId, keepEntry]]);
+    expect(
+      retireOrRetainSubagentRun({ runs: keepRuns, runId: keepEntry.runId, entry: keepEntry }),
+    ).toBe("deleted");
+    expect(keepRuns.has(keepEntry.runId)).toBe(false);
+  });
 });
 
 describe("reconcileOrphanedRestoredRuns", () => {
@@ -199,6 +258,41 @@ describe("reconcileOrphanedRestoredRuns", () => {
 
     expect(reconcileOrphanedRestoredRuns({ runs, resumedRuns: new Set() })).toBe(false);
     expect(runs.get(entry.runId)).toBe(entry);
+  });
+
+  it("preserves unexpired delete-cleanup completion receipts after restore orphan reconciliation", () => {
+    const now = Date.now();
+    const entry = createRunEntry({
+      cleanup: "delete",
+      execution: { status: "terminal", startedAt: now - 120_000, endedAt: now - 60_000 },
+      cleanupCompletedAt: now - 50_000,
+      archiveAtMs: now + 30 * 60_000,
+      deleteCleanupDispatchedAt: now - 55_000,
+    });
+    const runs = new Map([[entry.runId, entry]]);
+
+    expect(reconcileOrphanedRestoredRuns({ runs, resumedRuns: new Set() })).toBe(false);
+    expect(runs.get(entry.runId)).toBe(entry);
+    expect(entry.archiveAtMs).toBe(now + 30 * 60_000);
+  });
+
+  it("still prunes expired delete-cleanup completion receipts during restore orphan reconciliation", () => {
+    const now = Date.now();
+    const entry = createRunEntry({
+      cleanup: "delete",
+      execution: {
+        status: "terminal",
+        startedAt: now - 3 * 60 * 60_000,
+        endedAt: now - 2 * 60 * 60_000,
+      },
+      cleanupCompletedAt: now - 2 * 60 * 60_000,
+      archiveAtMs: now - 60_000,
+      deleteCleanupDispatchedAt: now - 2 * 60 * 60_000,
+    });
+    const runs = new Map([[entry.runId, entry]]);
+
+    expect(reconcileOrphanedRestoredRuns({ runs, resumedRuns: new Set() })).toBe(true);
+    expect(runs.has(entry.runId)).toBe(false);
   });
 
   it.each(["reserved", "attempted", "consumed", "accepted", "abandoned"] as const)(

@@ -735,15 +735,23 @@ describe("subagent registry persistence", () => {
     expect(afterFirst?.cleanupHandled).toBe(false);
 
     announceSpy.mockResolvedValueOnce("delivered");
+    type Receipt = { cleanup?: string; cleanupCompletedAt?: number; archiveAtMs?: number };
     restartRegistry();
     await waitForRegistryWork(async () => {
-      const afterSecond = readPersistedRegistry();
-      return announceSpy.mock.calls.length === 2 && afterSecond.runs?.["run-4"] === undefined;
+      const run = await readPersistedRun<Receipt>(registryPath, "run-4");
+      return (
+        announceSpy.mock.calls.length === 2 &&
+        typeof run?.cleanupCompletedAt === "number" &&
+        typeof run.archiveAtMs === "number"
+      );
     });
 
     expect(announceSpy).toHaveBeenCalledTimes(2);
-    const afterSecond = readPersistedRegistry();
-    expect(afterSecond.runs?.["run-4"]).toBeUndefined();
+    expect(await readPersistedRun<Receipt>(registryPath, "run-4")).toMatchObject({
+      cleanup: "delete",
+      cleanupCompletedAt: expect.any(Number),
+      archiveAtMs: expect.any(Number),
+    });
   });
 
   it("reconciles orphaned restored runs by pruning them from registry", async () => {

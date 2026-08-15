@@ -4279,11 +4279,9 @@ describe("subagent registry seam flow", () => {
       await mod.testing.sweepOnceForTests();
 
       await waitForFast(() => {
-        expect(
-          mod
-            .listSubagentRunsForRequester("agent:main:main")
-            .some((entry) => entry.runId === runId),
-        ).toBe(false);
+        const run = findRequesterRun(runId);
+        expect(run?.cleanupCompletedAt).toBeTypeOf("number");
+        expect(run?.archiveAtMs).toBeTypeOf("number");
         expect(mocks.callGateway).toHaveBeenCalledWith({
           method: "sessions.delete",
           params: {
@@ -5791,7 +5789,9 @@ describe("subagent registry seam flow", () => {
     await Promise.resolve();
 
     expect(mocks.runSubagentAnnounceFlow).toHaveBeenCalledTimes(1);
-    expect(findRequesterRun("run-resume-delete")).toBeUndefined();
+    const resumedDelete = findRequesterRun("run-resume-delete");
+    expect(resumedDelete?.cleanupCompletedAt).toBeTypeOf("number");
+    expect(resumedDelete?.archiveAtMs).toBeTypeOf("number");
   });
 
   it("retries and settles keep-mode completions regardless of prior attempt count", async () => {
@@ -5928,11 +5928,11 @@ describe("subagent registry seam flow", () => {
     });
 
     await waitForFast(() => {
-      expect(
-        mod
-          .listSubagentRunsForRequester("agent:main:main")
-          .find((entry) => entry.runId === "run-parent-expired"),
-      ).toBeUndefined();
+      const parent = mod
+        .listSubagentRunsForRequester("agent:main:main")
+        .find((entry) => entry.runId === "run-parent-expired");
+      expect(parent?.cleanupCompletedAt).toBeTypeOf("number");
+      expect(parent?.archiveAtMs).toBeTypeOf("number");
     });
 
     expect(mocks.runSubagentAnnounceFlow).toHaveBeenCalledTimes(1);
@@ -6711,11 +6711,21 @@ describe("subagent registry seam flow", () => {
 
     await mod.testing.sweepOnceForTests();
 
-    expect(mod.getSubagentRunByChildSessionKey(childSessionKey)).toBeNull();
+    const retained = mod.getSubagentRunByChildSessionKey(childSessionKey);
+    expect(retained?.cleanupCompletedAt).toBeTypeOf("number");
+    expect(retained?.archiveAtMs).toBeTypeOf("number");
     expect(mocks.runSubagentEnded).toHaveBeenCalledTimes(1);
     await waitForFast(() => {
       expect(mocks.removeInternalSessionEffectsSession).toHaveBeenCalledTimes(1);
     });
+
+    // Discard bookkeeping never dispatched sessions.delete, so expiry still
+    // admits the guarded delete before dropping the receipt.
+    const receiptArchiveAt = retained?.archiveAtMs;
+    expect(receiptArchiveAt).toBeTypeOf("number");
+    vi.setSystemTime((receiptArchiveAt ?? now) + 1);
+    await mod.testing.sweepOnceForTests();
+    expect(mod.getSubagentRunByChildSessionKey(childSessionKey)).toBeNull();
   });
 
   it("retains suspended final deliveries when backlog exceeds the hard cap", async () => {

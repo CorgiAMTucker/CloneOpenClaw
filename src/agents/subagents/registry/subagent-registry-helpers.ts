@@ -264,6 +264,19 @@ function safeRemoveAttachmentsDirSync(entry: SubagentRunRecord): void {
   }
 }
 
+/** True when a delete-cleanup receipt should still outlive the missing child session. */
+function isUnexpiredDeleteCleanupCompletionReceipt(
+  entry: SubagentRunRecord,
+  now: number = Date.now(),
+): boolean {
+  return (
+    entry.cleanup === "delete" &&
+    typeof entry.cleanupCompletedAt === "number" &&
+    typeof entry.archiveAtMs === "number" &&
+    entry.archiveAtMs > now
+  );
+}
+
 /** Marks an orphaned registry run finished, cleans attachments, and removes it. */
 export function reconcileOrphanedRun(params: {
   runId: string;
@@ -304,6 +317,11 @@ export function reconcileOrphanedRestoredRuns(params: {
     if (entry.requesterSettleWake) {
       // Requester-settle outbox rows can intentionally outlive delete-mode
       // child sessions. Restore replays the obligation before retiring them.
+      continue;
+    }
+    if (isUnexpiredDeleteCleanupCompletionReceipt(entry, now)) {
+      // Completion receipts intentionally outlive the deleted child session
+      // until archiveAtMs so registry consumers can still list them.
       continue;
     }
     if (
@@ -357,6 +375,11 @@ function resolveArchiveAfterMs(cfg?: OpenClawConfig) {
 
 /** Arms retention only after the run or its waitable collector result has completed. */
 export function updateSubagentArchiveAtMs(entry: SubagentRunRecord, cfg?: OpenClawConfig): boolean {
+  // After delete-cleanup retires the child session, archiveAtMs is the bounded
+  // completion-receipt lifetime — do not recompute it from archiveAfterMinutes.
+  if (entry.cleanup === "delete" && typeof entry.cleanupCompletedAt === "number") {
+    return false;
+  }
   const endedAt =
     typeof entry.execution.endedAt === "number" && Number.isFinite(entry.execution.endedAt)
       ? entry.execution.endedAt
@@ -388,4 +411,43 @@ export function updateSubagentArchiveAtMs(entry: SubagentRunRecord, cfg?: OpenCl
     entry.archiveAtMs = expectedArchiveAt;
   }
   return true;
+}
+
+/**
+ * Minutes a delete-cleanup completion receipt stays in the registry so
+ * registry/list consumers (`buildSubagentList` / `/subagents`) can still see
+ * the finished child after the session is gone.
+ */
+const SUBAGENT_COMPLETION_RECEIPT_MINUTES = 30;
+
+/**
+ * Keep a bounded registry receipt after delete-cleanup retires the child session.
+ * The session is already gone; this row is list/status evidence only until archiveAtMs.
+ */
+function retainSubagentCompletionReceipt(entry: SubagentRunRecord, now: number = Date.now()): void {
+  entry.requesterSettleWake = undefined;
+  entry.retireAfterRequesterTurn = undefined;
+  if (typeof entry.cleanupCompletedAt !== "number") {
+    entry.cleanupCompletedAt = now;
+  }
+  const endedAt =
+    typeof entry.execution.endedAt === "number" && Number.isFinite(entry.execution.endedAt)
+      ? entry.execution.endedAt
+      : now;
+  entry.archiveAtMs = endedAt + SUBAGENT_COMPLETION_RECEIPT_MINUTES * 60_000;
+}
+
+/** Retire a keep-mode row, or convert delete-cleanup into a bounded completion receipt. */
+export function retireOrRetainSubagentRun(params: {
+  runs: Map<string, SubagentRunRecord>;
+  runId: string;
+  entry: SubagentRunRecord;
+  now?: number;
+}): "retained" | "deleted" {
+  if (params.entry.cleanup === "delete") {
+    retainSubagentCompletionReceipt(params.entry, params.now);
+    return "retained";
+  }
+  params.runs.delete(params.runId);
+  return "deleted";
 }
