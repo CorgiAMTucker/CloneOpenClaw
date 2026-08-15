@@ -661,7 +661,7 @@ describe("memory tools", () => {
         error: "memory_search timed out after 15s",
         warning: "Memory search did not finish within its time limit.",
         action:
-          "Retry memory_search after a short wait: a memory-corpus timeout pauses retries for up to a minute. If memory-corpus timeouts persist, run: openclaw memory status --index",
+          "Retry memory_search after a short wait: a memory-corpus timeout pauses retries for up to a minute. If memory-corpus timeouts persist, run: openclaw memory status --deep, and rebuild with openclaw memory index --force only if it reports the index dirty or incomplete",
       });
 
       const wikiOnlyResult = await tool.execute("call_all_after_stalled_memory", {

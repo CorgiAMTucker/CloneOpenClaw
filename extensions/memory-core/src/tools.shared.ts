@@ -154,7 +154,7 @@ export function buildMemorySearchUnavailableResult(
         : isSearchDeadline
           ? isSupplementPhase
             ? "Retry memory_search: a supplemental corpus timed out, and that path sets no retry pause. If it persists, check the plugin that registers that corpus."
-            : "Retry memory_search after a short wait: a memory-corpus timeout pauses retries for up to a minute. If memory-corpus timeouts persist, run: openclaw memory status --index"
+            : "Retry memory_search after a short wait: a memory-corpus timeout pauses retries for up to a minute. If memory-corpus timeouts persist, run: openclaw memory status --deep, and rebuild with openclaw memory index --force only if it reports the index dirty or incomplete"
           : "Check embedding provider configuration and retry memory_search.");
   return {
     results: [],
