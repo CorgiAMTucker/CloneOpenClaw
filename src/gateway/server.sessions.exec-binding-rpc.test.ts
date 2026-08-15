@@ -4,10 +4,10 @@ import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import { writeSessionStore } from "./test-helpers.js";
 import {
   directSessionReq,
-  setupGatewaySessionsTestHarness,
+  setupGatewaySessionsHandlerTestHarness,
 } from "./test/server-sessions.test-helpers.js";
 
-const { createSessionStoreDir } = setupGatewaySessionsTestHarness();
+const { createSessionStoreDir } = setupGatewaySessionsHandlerTestHarness();
 
 test("sessions.patch execNode null clears orphan execHost node binding", async () => {
   const { storePath } = await createSessionStoreDir();
