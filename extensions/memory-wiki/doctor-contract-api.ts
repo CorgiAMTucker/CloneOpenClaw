@@ -256,7 +256,7 @@ export const stateMigrations: PluginDoctorStateMigration[] = [
         }
         for (const capacityKey of result.capacityRetainedKeys) {
           warnings.push(
-            `Memory Wiki source sync namespace slot was claimed mid-rekey; retained legacy ownership row for ${vaultRoot}: ${capacityKey}. The migration retries on the next doctor run.`,
+            `Memory Wiki source sync host lacks atomic rekey and the namespace is full; retained legacy ownership row for ${vaultRoot}: ${capacityKey}. Update OpenClaw and rerun doctor to finish the migration.`,
           );
         }
       }

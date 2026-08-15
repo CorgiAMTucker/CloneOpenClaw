@@ -26,9 +26,6 @@ type LegacyImportedSourceSyncRow = {
   storeKey: string;
   syncKey: string;
   entry: MemoryWikiImportedSourceStateEntry;
-  // The untouched stored record, kept so a failed slot-neutral rekey can
-  // restore the row verbatim instead of reconstructing it.
-  value: MemoryWikiSourceSyncStateRecord;
 };
 
 async function listLegacyImportedSourceSyncRows(params: {
@@ -63,7 +60,7 @@ async function listLegacyImportedSourceSyncRows(params: {
       retainedKeys.push(value.syncKey);
       continue;
     }
-    legacyRows.push({ storeKey: row.key, syncKey: value.syncKey, entry, value });
+    legacyRows.push({ storeKey: row.key, syncKey: value.syncKey, entry });
   }
   return { legacyRows, retainedKeys };
 }
@@ -84,8 +81,9 @@ type LegacyImportedSourceSyncMigrationResult = {
   prunedCount: number;
   retainedKeys: string[];
   // Legacy rows restored after a racing writer claimed the freed slot
-  // mid-rekey; the next doctor run retries them. Slot-neutral rekeying means
-  // a merely full namespace never lands here.
+  // mid-rekey; the next doctor run retries them. Only reachable on hosts
+  // without atomic rekey support, where a full namespace cannot hold the
+  // temporary register-first replacement.
   capacityRetainedKeys: string[];
 };
 
@@ -167,14 +165,12 @@ export async function migrateLegacyImportedSourceSyncKeys(params: {
     path.resolve(configuredPath),
   );
 
-  // Two rekey orders, chosen by namespace pressure. Default register-first:
-  // the scoped replacement lands before the legacy row is deleted, so a
-  // process kill mid-rekey can never drop the only durable ownership record
-  // and reruns stay idempotent. A full reject-new namespace cannot hold the
-  // temporary extra row, so there the rekey falls back to slot-neutral
-  // delete-first: the freed slot backs the replacement, and a merely full
-  // namespace still converges in one pass. The kill window opens only in the
-  // capacity fallback — the accepted trade for a convergent upgrade path.
+  // Two rekey paths, chosen by host capability. Stores with atomic rekey move
+  // key and value in one slot-neutral transaction: no register-first spare
+  // slot, no delete-first window, so a process kill mid-rekey can never drop
+  // the only durable ownership record, full namespaces converge in one pass,
+  // and reruns stay idempotent. Stores without it fall back to register-first
+  // and retain the legacy row at capacity rather than opening a kill window.
   const migrateRow = async (
     row: LegacyImportedSourceSyncRow,
     nextSyncKey: string,
@@ -185,6 +181,17 @@ export async function migrateLegacyImportedSourceSyncKeys(params: {
       return "migrated";
     }
     const nextValue = { ...row.entry, vaultRootKey, syncKey: nextSyncKey };
+    if (raw.rekey) {
+      const outcome = await raw.rekey(row.storeKey, nextStoreKey, nextValue);
+      if (outcome === "conflict") {
+        // A racing writer owns the scoped key, so the replacement is already
+        // durable and the legacy duplicate can go.
+        await raw.delete(row.storeKey);
+      }
+      // "rekeyed" moved the row; "missing" means it vanished mid-pass. Either
+      // way no legacy row remains.
+      return "migrated";
+    }
     try {
       await raw.register(nextStoreKey, nextValue);
       await raw.delete(row.storeKey);
@@ -193,27 +200,8 @@ export async function migrateLegacyImportedSourceSyncKeys(params: {
       if (!isPluginStateLimitExceeded(error)) {
         throw error;
       }
-    }
-    // Capacity fallback: free the legacy row's slot, then register the
-    // replacement into it. On failure, restore the legacy row before anything
-    // else so durable ownership survives every failure short of a kill.
-    await raw.delete(row.storeKey);
-    try {
-      await raw.register(nextStoreKey, nextValue);
-      return "migrated";
-    } catch (error) {
-      try {
-        await raw.register(row.storeKey, row.value);
-      } catch {
-        // The freed slot is gone too: fail loudly with the row already lost
-        // rather than silently continuing past dropped ownership.
-        throw error;
-      }
-      if (!isPluginStateLimitExceeded(error)) {
-        throw error;
-      }
-      // A racing writer claimed the freed slot; the restored legacy row
-      // retries on the next doctor run.
+      // No atomic rekey and no spare slot: keep the legacy row durable and
+      // retry on the next doctor run instead of deleting it first.
       return "capacity";
     }
   };
