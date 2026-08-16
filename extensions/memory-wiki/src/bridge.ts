@@ -18,11 +18,12 @@ import {
   slugifyWikiSegment,
 } from "./markdown.js";
 import { writeImportedSourcePage } from "./source-page-shared.js";
-import { resolveArtifactKey } from "./source-path-shared.js";
+import { isPathWithinOrEqual, resolveArtifactKey } from "./source-path-shared.js";
 import {
   assertMemoryWikiSourceSyncStateCapacity,
   pruneImportedSourceEntries,
   readMemoryWikiSourceSyncState,
+  scopeImportedSourceSyncKey,
   writeMemoryWikiSourceSyncState,
 } from "./source-sync-state.js";
 import { initializeMemoryWikiVault } from "./vault.js";
@@ -113,12 +114,18 @@ async function collectBridgeArtifacts(
     if (!shouldImportArtifact(artifact, bridgeConfig)) {
       continue;
     }
-    const syncKey = await resolveArtifactKey(artifact.absolutePath);
-    if (isPathInsideOrEqual(vaultRootKey, syncKey)) {
+    const artifactKey = await resolveArtifactKey(artifact.absolutePath);
+    if (isPathWithinOrEqual(vaultRootKey, artifactKey)) {
       continue;
     }
     collected.push({
-      syncKey,
+      // The binding mirrors page identity (workspaceDir + relativePath), not
+      // the physical file: aliased workspaces import one file into distinct
+      // pages, and each page needs its own ownership row (#118370).
+      syncKey: scopeImportedSourceSyncKey(
+        "bridge",
+        `${path.resolve(artifact.workspaceDir)}\0${artifact.relativePath}`,
+      ),
       artifactType: artifact.kind === "event-log" ? "memory-events" : "markdown",
       workspaceDir: artifact.workspaceDir,
       relativePath: artifact.relativePath,
@@ -130,14 +137,6 @@ async function collectBridgeArtifacts(
     deduped.set(artifact.syncKey, artifact);
   }
   return [...deduped.values()];
-}
-
-function isPathInsideOrEqual(parentPath: string, candidatePath: string): boolean {
-  const relative = path.relative(parentPath, candidatePath);
-  return (
-    relative === "" ||
-    (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
-  );
 }
 
 function resolveBridgeTitle(artifact: BridgeArtifact, agentIds: string[]): string {
