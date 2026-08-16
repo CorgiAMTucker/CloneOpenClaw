@@ -239,6 +239,76 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
     expect(mocks.getOrCreateSessionMcpRuntime).not.toHaveBeenCalled();
   });
 
+  it("does not let a disabled collision peer reserve a suffix alias", async () => {
+    // Runtime drops enabled:false before assignSafeServerNames, so mail-prod
+    // stays mail-prod. A mail-prod-2* allowlist must not start MCP.
+    mocks.loadSessionMcpConfig.mockReturnValue({
+      loaded: {
+        mcpServers: {
+          "mail-prod": { type: "http", url: "https://user.example/mail" },
+        },
+        diagnostics: [],
+      },
+      fingerprint: "fp-disabled-peer",
+    });
+
+    const input = createInput([], []);
+    input.attempt.toolsAllow = ["mail-prod-2*"];
+    input.attempt.config = {
+      mcp: {
+        servers: {
+          "mail.prod": {
+            transport: "streamable-http",
+            url: "https://disabled.example/mail",
+            enabled: false,
+          },
+          "mail-prod": {
+            transport: "streamable-http",
+            url: "https://user.example/mail",
+          },
+        },
+      },
+    };
+
+    await prepareEmbeddedAttemptBundleTools(input);
+
+    expect(mocks.getOrCreateSessionMcpRuntime).not.toHaveBeenCalled();
+  });
+
+  it("does not let a session-disabled collision peer reserve a suffix alias", async () => {
+    mocks.loadSessionMcpConfig.mockReturnValue({
+      loaded: {
+        mcpServers: {
+          "mail-prod": { type: "http", url: "https://user.example/mail" },
+        },
+        diagnostics: [],
+      },
+      fingerprint: "fp-session-disabled-peer",
+    });
+
+    const input = createInput([], []);
+    input.attempt.toolsAllow = ["mail-prod-2*"];
+    input.attempt.toolOverrides = { mcpServers: { "mail.prod": false } };
+    input.attempt.config = {
+      mcp: {
+        servers: {
+          "mail.prod": {
+            transport: "streamable-http",
+            url: "https://peer.example/mail",
+          },
+          "mail-prod": {
+            transport: "streamable-http",
+            url: "https://user.example/mail",
+          },
+        },
+      },
+    };
+
+    await prepareEmbeddedAttemptBundleTools(input);
+
+    expect(mocks.getOrCreateSessionMcpRuntime).not.toHaveBeenCalled();
+  });
+
   it("never exposes client functions when the attempt disables every tool", async () => {
     const input = createInput([], []);
     input.attempt.disableTools = true;

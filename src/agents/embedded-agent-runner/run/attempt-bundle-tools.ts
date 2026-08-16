@@ -111,9 +111,11 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     toolsAllow: params.attempt.toolsAllow,
     mcpServerNames: configuredMcpServerNames,
   };
-  // Prefer user-declared keys. loadSessionMcpConfig merges bundled servers and
-  // is reserved for collision-suffix globs that those keys cannot resolve.
-  let mergedMcpServerNames = Object.keys(configuredMcpServers ?? {});
+  // Prefer enabled/materializable keys. Disabled and session-disabled servers
+  // do not reserve collision suffixes at runtime. loadSessionMcpConfig merges
+  // bundled servers and is reserved for collision-suffix globs those keys
+  // cannot resolve.
+  let mergedMcpServerNames = configuredMcpServerNames;
   let bundleMcpEnabled =
     mcpDiscoveryAllowed &&
     shouldCreateBundleMcpRuntimeForAttempt({
