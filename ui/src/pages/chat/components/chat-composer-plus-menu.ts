@@ -15,6 +15,7 @@ import {
   nextWebSearchToolOverrides,
   readOwnEntry,
   resolveToolOverrideState,
+  resolveWebSearchToolOverrideState,
 } from "../../../lib/sessions/tool-overrides.ts";
 import {
   handleChatAttachmentMenuSelection,
@@ -132,10 +133,21 @@ function renderRootView(props: ChatComposerPlusMenuProps) {
   ).length;
   const hasSkillOverrides = Object.keys(props.toolOverrides?.skills ?? {}).length > 0;
   const enabledSkillCount = props.skills?.filter((skill) => skill.enabled).length ?? 0;
-  const webSearchEnabled = resolveToolOverrideState(
+  const webSearchEnabled = resolveWebSearchToolOverrideState(
     props.webSearchBaseEnabled,
     props.toolOverrides?.webSearch,
   );
+  const staleWebSearchEnable =
+    !props.webSearchBaseEnabled && props.toolOverrides?.webSearch === true;
+  const webSearchDisabled =
+    props.mutationBlockedReason !== null || (!props.webSearchBaseEnabled && !staleWebSearchEnable);
+  const webSearchTitle =
+    props.mutationBlockedReason ??
+    (staleWebSearchEnable
+      ? t("chat.composer.menu.webSearchClearStaleEnable")
+      : !props.webSearchBaseEnabled
+        ? t("chat.composer.menu.webSearchGloballyDisabled")
+        : "");
   const attachments = renderChatAttachmentMenuOptions(icons.paperclip);
   if (!props.showCapabilities) {
     return attachments;
@@ -175,8 +187,8 @@ function renderRootView(props: ChatComposerPlusMenuProps) {
       type="checkbox"
       value="toggle-web-search"
       .checked=${webSearchEnabled}
-      ?disabled=${props.mutationBlockedReason !== null}
-      title=${props.mutationBlockedReason ?? ""}
+      ?disabled=${webSearchDisabled}
+      title=${webSearchTitle}
     >
       <span slot="icon" aria-hidden="true">${icons.globe}</span>
       <span>${t("chat.composer.menu.webSearch")}</span>
@@ -424,7 +436,16 @@ function handleMenuSelection(
     if (props.mutationBlockedReason) {
       return;
     }
-    const enabled = resolveToolOverrideState(
+    // Global kill switch: never write webSearch:true; only clear a stale enable override.
+    if (!props.webSearchBaseEnabled) {
+      if (props.toolOverrides?.webSearch === true) {
+        props.onPatchToolOverrides(
+          nextWebSearchToolOverrides(props.toolOverrides, false, props.webSearchBaseEnabled),
+        );
+      }
+      return;
+    }
+    const enabled = resolveWebSearchToolOverrideState(
       props.webSearchBaseEnabled,
       props.toolOverrides?.webSearch,
     );
