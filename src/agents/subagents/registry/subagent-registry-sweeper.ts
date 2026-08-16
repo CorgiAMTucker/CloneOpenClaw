@@ -27,13 +27,17 @@ import {
   reconcileDurableSubagentKillIntent,
   reconcileProvisionalSubagentKill,
 } from "./subagent-registry-sweep-kill.js";
+import {
+  deleteOrMarkMissingSubagentSweepSession,
+  isDeleteCleanupReceiptAlreadySessionDeleted,
+  sweptSubagentContext,
+} from "./subagent-registry-sweeper-session.js";
 import type {
   ContextEngineSubagentEndedParams,
   SubagentCompletionRequest,
   SubagentRunRecord,
 } from "./subagent-registry.types.js";
 import { isStaleUnendedSubagentRun } from "./subagent-run-liveness.js";
-import { deleteSubagentSessionForCleanup } from "./subagent-session-cleanup.js";
 import {
   loadSubagentSessionEntry,
   resolveCompletionFromSessionEntry,
@@ -192,48 +196,6 @@ export function createSubagentRegistrySweeper(params: {
       params.warn(`subagent sweep ${label} failed`, { runId, error });
     });
   }
-
-  type FrozenSessionIdentity = {
-    sessionId: string;
-    lifecycleRevision: string;
-  };
-
-  function freezeSessionIdentity(
-    childSessionKey: string,
-    storeCache: SubagentSessionStoreCache,
-  ): FrozenSessionIdentity | undefined {
-    const sessionEntry = loadSubagentSessionEntry({ childSessionKey, storeCache });
-    const sessionId = sessionEntry?.sessionId?.trim();
-    const lifecycleRevision = sessionEntry?.lifecycleRevision?.trim();
-    return sessionId && lifecycleRevision ? { sessionId, lifecycleRevision } : undefined;
-  }
-
-  async function deleteSession(
-    childSessionKey: string,
-    identity: FrozenSessionIdentity,
-  ): Promise<"deleted" | "changed"> {
-    let failure: unknown;
-    const outcome = await deleteSubagentSessionForCleanup({
-      callGateway: params.callGateway,
-      childSessionKey,
-      expectedSessionId: identity.sessionId,
-      expectedLifecycleRevision: identity.lifecycleRevision,
-      onError: (error) => {
-        failure = error;
-      },
-    });
-    if (outcome === "failed") {
-      throw failure;
-    }
-    return outcome;
-  }
-
-  const sweptContext = (entry: SubagentRunRecord) => ({
-    childSessionKey: entry.childSessionKey,
-    reason: "swept" as const,
-    agentDir: entry.agentDir,
-    workspaceDir: entry.workspaceDir,
-  });
 
   async function sweepOnce() {
     if (sweepInProgress) {
@@ -436,45 +398,39 @@ export function createSubagentRegistrySweeper(params: {
           if (entry.collectorLaunchCleanupPending) {
             const suppressSessionEffects = shouldSuppressSubagentRecoverySessionEffects(entry);
             if (!suppressSessionEffects) {
-              const sessionIdentity = freezeSessionIdentity(entry.childSessionKey, storeCache);
-              if (!sessionIdentity) {
+              let deletion: "deleted" | "changed" | "missing";
+              try {
+                deletion = await deleteOrMarkMissingSubagentSweepSession({
+                  callGateway: params.callGateway,
+                  childSessionKey: entry.childSessionKey,
+                  storeCache,
+                });
+              } catch (error) {
+                params.warn("failed to retry collector launch cleanup", {
+                  runId,
+                  childSessionKey: entry.childSessionKey,
+                  error,
+                });
+                continue;
+              }
+              if (runs.get(runId) !== entry) {
+                continue;
+              }
+              if (deletion !== "deleted") {
                 entry.execution = {
                   ...entry.execution,
                   suppressSessionEffects: true,
                 };
+              } else if (!(await params.cleanupCollectorLaunchResources(entry))) {
+                continue;
+              } else if (runs.get(runId) !== entry) {
+                continue;
               } else {
-                let deletion: "deleted" | "changed";
-                try {
-                  deletion = await deleteSession(entry.childSessionKey, sessionIdentity);
-                } catch (error) {
-                  params.warn("failed to retry collector launch cleanup", {
-                    runId,
-                    childSessionKey: entry.childSessionKey,
-                    error,
-                  });
-                  continue;
-                }
-                if (runs.get(runId) !== entry) {
-                  continue;
-                }
-                if (deletion === "changed") {
-                  entry.execution = {
-                    ...entry.execution,
-                    suppressSessionEffects: true,
-                  };
-                } else {
-                  if (!(await params.cleanupCollectorLaunchResources(entry))) {
-                    continue;
-                  }
-                  if (runs.get(runId) !== entry) {
-                    continue;
-                  }
-                  emitSessionLifecycleEvent({
-                    sessionKey: entry.childSessionKey,
-                    reason: "delete",
-                    parentSessionKey: entry.swarmRequesterSessionKey ?? entry.requesterSessionKey,
-                  });
-                }
+                emitSessionLifecycleEvent({
+                  sessionKey: entry.childSessionKey,
+                  reason: "delete",
+                  parentSessionKey: entry.swarmRequesterSessionKey ?? entry.requesterSessionKey,
+                });
               }
             }
             entry.collectorLaunchCleanupPending = false;
@@ -518,7 +474,7 @@ export function createSubagentRegistrySweeper(params: {
             params.clearPendingLifecycleError(runId);
             if (!shouldSuppressSubagentRecoverySessionEffects(entry)) {
               runCleanupTail(runId, "context-engine cleanup", async () => {
-                await params.notifyContextEngineSubagentEnded(sweptContext(entry));
+                await params.notifyContextEngineSubagentEnded(sweptSubagentContext(entry));
               });
             }
             runs.delete(runId);
@@ -538,28 +494,26 @@ export function createSubagentRegistrySweeper(params: {
         // Skip sessions.delete only when delete-cleanup already dispatched it.
         // Treat that receipt as already session-cleaned so expiry does not
         // re-run context-engine tails scheduled during lifecycle bookkeeping.
-        const receiptAlreadyDeleted =
-          entry.cleanup === "delete" && typeof entry.deleteCleanupDispatchedAt === "number";
+        const receiptAlreadyDeleted = isDeleteCleanupReceiptAlreadySessionDeleted(entry);
         let sessionOwnershipChanged = receiptAlreadyDeleted;
         if (!suppressSessionEffects && !receiptAlreadyDeleted) {
-          const sessionIdentity = freezeSessionIdentity(entry.childSessionKey, storeCache);
-          if (!sessionIdentity) {
-            sessionOwnershipChanged = true;
-          } else {
-            try {
-              sessionOwnershipChanged =
-                (await deleteSession(entry.childSessionKey, sessionIdentity)) === "changed";
-            } catch (error) {
-              params.warn("sessions.delete failed during subagent sweep; keeping run for retry", {
-                runId,
+          try {
+            sessionOwnershipChanged =
+              (await deleteOrMarkMissingSubagentSweepSession({
+                callGateway: params.callGateway,
                 childSessionKey: entry.childSessionKey,
-                error,
-              });
-              continue;
-            }
-            if (runs.get(runId) !== entry) {
-              continue;
-            }
+                storeCache,
+              })) !== "deleted";
+          } catch (error) {
+            params.warn("sessions.delete failed during subagent sweep; keeping run for retry", {
+              runId,
+              childSessionKey: entry.childSessionKey,
+              error,
+            });
+            continue;
+          }
+          if (runs.get(runId) !== entry) {
+            continue;
           }
         }
         runs.delete(runId);
@@ -568,7 +522,7 @@ export function createSubagentRegistrySweeper(params: {
         await safeRemoveAttachmentsDir(entry);
         if (!suppressSessionEffects && !sessionOwnershipChanged) {
           runCleanupTail(runId, "context-engine cleanup", async () => {
-            await params.notifyContextEngineSubagentEnded(sweptContext(entry));
+            await params.notifyContextEngineSubagentEnded(sweptSubagentContext(entry));
           });
         }
       }
@@ -591,21 +545,17 @@ export function createSubagentRegistrySweeper(params: {
           if (shouldSuppressSubagentRecoverySessionEffects(candidate)) {
             continue;
           }
-          const sessionIdentity = freezeSessionIdentity(candidate.childSessionKey, storeCache);
-          if (!sessionIdentity) {
-            candidate.execution = {
-              ...candidate.execution,
-              suppressSessionEffects: true,
-            };
-            continue;
-          }
           try {
-            const deletion = await deleteSession(candidate.childSessionKey, sessionIdentity);
+            const deletion = await deleteOrMarkMissingSubagentSweepSession({
+              callGateway: params.callGateway,
+              childSessionKey: candidate.childSessionKey,
+              storeCache,
+            });
             if (runs.get(candidateRunId) !== candidate) {
               groupMembershipChanged = true;
               break;
             }
-            if (deletion === "changed") {
+            if (deletion !== "deleted") {
               candidate.execution = {
                 ...candidate.execution,
                 suppressSessionEffects: true,
@@ -651,7 +601,7 @@ export function createSubagentRegistrySweeper(params: {
             continue;
           }
           try {
-            await params.runContextEngineSubagentEnded(sweptContext(candidate));
+            await params.runContextEngineSubagentEnded(sweptSubagentContext(candidate));
             candidate.contextEngineCleanupCompletedAt = Date.now();
             params.persist(candidateRunId);
           } catch (error) {
