@@ -20,7 +20,10 @@ import { notifyAuthProfileFailureHook, setAuthProfileFailureHook } from "./failu
 import { logAuthProfileFailureStateChange } from "./state-observation.js";
 
 const authProfileUsageLog = createSubsystemLogger("agent/embedded");
-import { updateAuthProfileStoreWithLock } from "./store.js";
+import {
+  resolvePersistedAuthProfileOwnerAgentDir,
+  updateAuthProfileStoreWithLock,
+} from "./store.js";
 import type {
   AuthProfileBlockedSource,
   AuthProfileCredential,
@@ -72,6 +75,34 @@ function logDroppedAuthProfileBookkeeping(kind: string, profileId: string): void
     profileId,
     tags: ["auth_profiles", "persistence"],
   });
+}
+
+/**
+ * Resolve the agent dir that owns a profile's persisted usage state before a
+ * usage writer (block / failure / cooldown / clear / WHAM reprobe) takes the
+ * SQLite write lock.
+ *
+ * A child agent can inherit an OAuth profile from the main agent's persisted
+ * store while remaining credential-free locally. If the writer locks the child
+ * store, the inherited profile is absent inside the transaction and the
+ * updater returns false, so the block/cooldown silently no-ops and is lost
+ * across runs. This mirrors the owner resolution already used for credential
+ * refresh (auth-bridge resolveOAuthCredentialForCodexAppServer).
+ *
+ * Returns undefined when the main store owns the profile (the inherited case);
+ * updateAuthProfileStoreWithLock then resolves the lock to the main agent dir.
+ * Returns the requested agentDir when the child owns the profile, preserving
+ * existing behavior for locally-owned profiles.
+ */
+function resolveUsageWriterAgentDir(params: {
+  agentDir?: string;
+  profileId: string;
+}): string | undefined {
+  // Return the resolver result directly: undefined means the main store owns
+  // the (inherited) profile, so the lock resolves to the main agent dir.
+  // Do NOT coalesce with params.agentDir -- that would re-target the child
+  // store and reintroduce the silent no-op for inherited profiles.
+  return resolvePersistedAuthProfileOwnerAgentDir(params);
 }
 
 const INLINE_API_KEY_USAGE_ID_PREFIX = "inline-api-key:";
@@ -426,8 +457,12 @@ async function claimWhamHalfOpenReprobe(params: {
   startedAt: number;
 }): Promise<WhamBlockGeneration | null> {
   let generation: WhamBlockGeneration | undefined;
-  const updated = await authProfileUsageDeps.updateAuthProfileStoreWithLock({
+  const writerAgentDir = resolveUsageWriterAgentDir({
     agentDir: params.agentDir,
+    profileId: params.profileId,
+  });
+  const updated = await authProfileUsageDeps.updateAuthProfileStoreWithLock({
+    agentDir: writerAgentDir,
     updater: (freshStore) => {
       const currentProfile = freshStore.profiles[params.profileId];
       if (
@@ -486,8 +521,12 @@ async function runWhamHalfOpenReprobe(params: {
     return;
   }
   let applied = false;
-  const updated = await authProfileUsageDeps.updateAuthProfileStoreWithLock({
+  const writerAgentDir = resolveUsageWriterAgentDir({
     agentDir: params.agentDir,
+    profileId: params.profileId,
+  });
+  const updated = await authProfileUsageDeps.updateAuthProfileStoreWithLock({
+    agentDir: writerAgentDir,
     updater: (freshStore) => {
       const currentProfile = freshStore.profiles[params.profileId];
       const currentStats = freshStore.usageStats?.[params.profileId];
@@ -957,8 +996,9 @@ export async function markAuthProfileFailure(params: {
   let nextStats: ProfileUsageStats | undefined;
   let previousStats: ProfileUsageStats | undefined;
   let updateTime = 0;
+  const writerAgentDir = resolveUsageWriterAgentDir({ agentDir, profileId });
   const updated = await authProfileUsageDeps.updateAuthProfileStoreWithLock({
-    agentDir,
+    agentDir: writerAgentDir,
     updater: (freshStore) => {
       const profileValue = freshStore.profiles[profileId];
       if (!profileValue || isAuthCooldownBypassedForProvider(profileValue.provider)) {
@@ -1091,8 +1131,9 @@ export async function markAuthProfileBlockedUntil(params: {
   let nextStats: ProfileUsageStats | undefined;
   let previousStats: ProfileUsageStats | undefined;
   let updateTime = 0;
+  const writerAgentDir = resolveUsageWriterAgentDir({ agentDir, profileId });
   const updated = await authProfileUsageDeps.updateAuthProfileStoreWithLock({
-    agentDir,
+    agentDir: writerAgentDir,
     updater: (freshStore) => {
       const profileLocal = freshStore.profiles[profileId];
       if (!profileLocal || isAuthCooldownBypassedForProvider(profileLocal.provider)) {
@@ -1226,8 +1267,9 @@ export async function clearAuthProfileCooldown(params: {
   agentDir?: string;
 }): Promise<void> {
   const { store, profileId, agentDir } = params;
+  const writerAgentDir = resolveUsageWriterAgentDir({ agentDir, profileId });
   const updated = await authProfileUsageDeps.updateAuthProfileStoreWithLock({
-    agentDir,
+    agentDir: writerAgentDir,
     updater: (freshStore) => {
       if (!freshStore.usageStats?.[profileId]) {
         return false;
