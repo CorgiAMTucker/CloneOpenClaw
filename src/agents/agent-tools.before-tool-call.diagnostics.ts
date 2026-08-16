@@ -12,6 +12,7 @@ import {
   emitTrustedSkillUsedDiagnosticEvent,
   emitTrustedSecurityEvent,
   type DiagnosticEventPrivateData,
+  type DiagnosticToolLoopEvent,
   type DiagnosticToolParamsSummary,
   type DiagnosticToolSource,
   type DiagnosticToolTerminalReason,
@@ -577,6 +578,38 @@ export function shouldEmitLoopWarning(
   return true;
 }
 
+type ToolLoopWarning = Pick<
+  DiagnosticToolLoopEvent,
+  "detector" | "count" | "message" | "pairedToolName"
+> & { warningKey?: string };
+
+export function emitLoopWarning(args: {
+  ctx: HookContext;
+  sessionState: SessionState;
+  toolName: string;
+  warning: ToolLoopWarning;
+  logToolLoopAction: typeof import("../logging/diagnostic.js").logToolLoopAction;
+}): boolean {
+  const baseWarningKey = args.warning.warningKey ?? `${args.warning.detector}:${args.toolName}`;
+  const warningKey = args.ctx.runId ? `${args.ctx.runId}:${baseWarningKey}` : baseWarningKey;
+  if (!shouldEmitLoopWarning(args.sessionState, warningKey, args.warning.count)) {
+    return false;
+  }
+  log.warn(`Loop warning for ${args.toolName}: ${args.warning.message}`);
+  args.logToolLoopAction({
+    sessionKey: args.ctx.sessionKey,
+    sessionId: args.ctx.sessionId,
+    toolName: args.toolName,
+    level: "warning",
+    action: "warn",
+    detector: args.warning.detector,
+    count: args.warning.count,
+    message: args.warning.message,
+    ...(args.warning.pairedToolName ? { pairedToolName: args.warning.pairedToolName } : {}),
+  });
+  return true;
+}
+
 /** Reconcile loop liveness with the final post-policy arguments before execution. */
 export async function reconcileLoopCallExecutionParams(args: {
   ctx?: HookContext;
@@ -603,14 +636,27 @@ export async function reconcileLoopCallExecutionParams(args: {
       toolParams: args.toolParams,
       toolCallId: args.toolCallId,
       runId: args.ctx.runId,
+      cwd: args.ctx.cwd ?? args.ctx.workspaceDir,
       warningThreshold: resolveToolLoopWarningThreshold(),
     });
-    markDiagnosticArgumentChurnObservation({
-      sessionKey: args.ctx.sessionKey,
-      sessionId: args.ctx.sessionId,
-      runId: args.ctx.runId,
-      active: churn.active,
-    });
+    if (churn.active) {
+      markDiagnosticArgumentChurnObservation({
+        sessionKey: args.ctx.sessionKey,
+        sessionId: args.ctx.sessionId,
+        runId: args.ctx.runId,
+        active: true,
+      });
+    } else if (churn.executionParamsChanged) {
+      // A trusted rewrite to a novel execution variant is authoritative before
+      // the tool starts. Duplicate prepared/wrapped admission of unchanged
+      // params is not; its completed outcome owns any later clear.
+      markDiagnosticArgumentChurnObservation({
+        sessionKey: args.ctx.sessionKey,
+        sessionId: args.ctx.sessionId,
+        runId: args.ctx.runId,
+        active: false,
+      });
+    }
   } catch (err) {
     log.warn(
       `tool loop execution-param reconciliation failed: tool=${args.toolName} error=${String(err)}`,
@@ -635,10 +681,13 @@ export async function recordLoopOutcome(args: {
   let recordedOutcome: ToolOutcomeObservation | undefined;
   try {
     const {
-      getArgumentChurnNoProgressStreak,
+      buildArgumentChurnWarning,
+      getToolArgumentChurnStreak,
       getDiagnosticSessionState,
+      logToolLoopAction,
       markDiagnosticArgumentChurnObservation,
       recordToolCallOutcome,
+      resolveToolLoopWarningThreshold,
     } = await loadBeforeToolCallRuntime();
     const sessionState = getDiagnosticSessionState({
       sessionKey: args.ctx.sessionKey,
@@ -652,14 +701,34 @@ export async function recordLoopOutcome(args: {
       error: args.error,
       config: args.ctx.loopDetection,
       ...(args.ctx.runId && { runId: args.ctx.runId }),
+      cwd: args.ctx.cwd ?? args.ctx.workspaceDir,
     });
+    const scopedHistory = record
+      ? (sessionState.toolCallHistory ?? []).filter((call) => call.runId === record.runId)
+      : [];
+    const churn = record
+      ? getToolArgumentChurnStreak(
+          record.outcomeKind === "write-mutation"
+            ? scopedHistory.filter((call) => call !== record)
+            : scopedHistory,
+          record,
+        )
+      : { count: 0, variantCount: 0 };
+    const warningThreshold = resolveToolLoopWarningThreshold();
+    const writeMutationAtWarning =
+      churn.kind === "write_mutation" && churn.count >= warningThreshold;
     const churnContinues =
-      record !== undefined &&
-      getArgumentChurnNoProgressStreak(
-        (sessionState.toolCallHistory ?? []).filter((call) => call.runId === record.runId),
-        record.toolName,
-        record.argsHash,
-      ).count > 0;
+      churn.count > 0 && (churn.kind !== "write_mutation" || writeMutationAtWarning);
+    if (record && writeMutationAtWarning) {
+      const warning = buildArgumentChurnWarning(record.toolName, churn);
+      emitLoopWarning({
+        ctx: args.ctx,
+        sessionState,
+        toolName: record.toolName,
+        warning,
+        logToolLoopAction,
+      });
+    }
     markDiagnosticArgumentChurnObservation({
       sessionKey: args.ctx.sessionKey,
       sessionId: args.ctx.sessionId,
