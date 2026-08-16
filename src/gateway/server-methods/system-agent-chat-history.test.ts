@@ -1,0 +1,331 @@
+import { expectDefined } from "@openclaw/normalization-core";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.js";
+import { resetCommandQueueStateForTest } from "../../process/command-queue.test-support.js";
+import {
+  appendSystemAgentRecoveryHistory,
+  resolveSystemAgentSessionOwnerKey,
+  setSystemAgentRecoveryHistory,
+  systemAgentChatHistoryHandler,
+} from "./system-agent-chat-history.js";
+import { runSystemAgentGatewayTask } from "./system-agent-gateway-queue.js";
+import { getSystemAgentSessionQueue } from "./system-agent-session-queue.js";
+import type { GatewayClient } from "./types.js";
+
+const turns = [
+  { role: "user" as const, text: "one", at: 1 },
+  { role: "assistant" as const, text: "two", at: 2 },
+];
+
+const transcriptStoreMocks = vi.hoisted(() => ({
+  readTranscriptTail: vi.fn(),
+}));
+
+vi.mock("../../system-agent/transcript-store.js", () => ({
+  readTranscriptTail: transcriptStoreMocks.readTranscriptTail,
+}));
+
+const ownerClient = {
+  connId: "conn-owner",
+  connect: { device: { id: "device-owner" } },
+} as GatewayClient;
+
+function makeInvocation(params: {
+  sessionId?: string;
+  limit?: number;
+  client?: GatewayClient;
+  ownerKey?: string;
+  activeWizardStep?: ReturnType<typeof vi.fn>;
+}) {
+  const calls: Array<{ ok: boolean; payload?: unknown; error?: unknown }> = [];
+  const activeWizardStep = params.activeWizardStep ?? vi.fn().mockResolvedValue(undefined);
+  const session = {
+    ownerKey: params.ownerKey ?? "device:device-owner",
+    engine: {
+      activeWizardStep,
+    },
+    lastUsedAt: 1,
+  };
+  setSystemAgentRecoveryHistory(session.engine, turns);
+  const context = {
+    systemAgentSessions: new Map(params.sessionId ? [[params.sessionId, session]] : []),
+  };
+  const options = {
+    params: {
+      ...(params.sessionId ? { sessionId: params.sessionId } : {}),
+      ...(params.limit ? { limit: params.limit } : {}),
+    },
+    client: params.client ?? ownerClient,
+    context,
+    respond: (ok: boolean, payload?: unknown, error?: unknown) => {
+      calls.push({ ok, payload, error });
+    },
+  } as never;
+  return { activeWizardStep, calls, context, options, session };
+}
+
+describe("openclaw.chat.history wizard recovery", () => {
+  beforeEach(() => {
+    transcriptStoreMocks.readTranscriptTail.mockReset().mockReturnValue(turns);
+  });
+
+  afterEach(() => {
+    resetCommandQueueStateForTest();
+  });
+
+  it("returns an active wizard only to its bound owner", async () => {
+    const activeWizardStep = vi.fn().mockResolvedValue({
+      id: "secret",
+      type: "text",
+      message: "Bot token",
+      sensitive: true,
+    });
+    const owner = makeInvocation({ sessionId: "recover-session", activeWizardStep });
+
+    await systemAgentChatHistoryHandler(owner.options);
+
+    expect(owner.calls).toEqual([
+      {
+        ok: true,
+        payload: {
+          turns,
+          activeWizard: {
+            sessionId: "recover-session",
+            step: {
+              id: "secret",
+              type: "text",
+              message: "Bot token",
+              sensitive: true,
+            },
+          },
+        },
+        error: undefined,
+      },
+    ]);
+    expect(activeWizardStep).toHaveBeenCalledOnce();
+    expect(owner.session.lastUsedAt).toBeGreaterThan(1);
+    const foreign = makeInvocation({
+      sessionId: "recover-session",
+      client: {
+        connId: "conn-foreign",
+        connect: { device: { id: "device-foreign" } },
+      } as GatewayClient,
+      activeWizardStep,
+    });
+
+    await systemAgentChatHistoryHandler(foreign.options);
+
+    expect(foreign.calls).toEqual([
+      {
+        ok: true,
+        payload: { turns },
+        error: undefined,
+      },
+    ]);
+    expect(activeWizardStep).toHaveBeenCalledOnce();
+    expect(foreign.session.lastUsedAt).toBe(1);
+  });
+
+  it("recovers the active wizard through another login linked to the owner profile", async () => {
+    const profile = {
+      profileId: "profile-owner",
+      displayName: null,
+      hasAvatar: false,
+      updatedAt: 1,
+    };
+    const creator = {
+      connId: "conn-login-a",
+      authenticatedUserId: "login-a@example.com",
+      authenticatedUserProfile: profile,
+      connect: { device: { id: "device-login-a" } },
+    } as GatewayClient;
+    const linkedLogin = {
+      connId: "conn-login-b",
+      authenticatedUserId: "login-b@example.com",
+      authenticatedUserProfile: profile,
+      connect: { device: { id: "device-login-b" } },
+    } as GatewayClient;
+    const activeWizardStep = vi.fn().mockResolvedValue({
+      id: "channel",
+      type: "select",
+      message: "Choose a channel",
+      options: ["Discord", "Slack"],
+    });
+    const ownerKey = expectDefined(
+      resolveSystemAgentSessionOwnerKey({ client: creator }),
+      "profile owner key",
+    );
+    const invocation = makeInvocation({
+      sessionId: "recover-session",
+      client: linkedLogin,
+      ownerKey,
+      activeWizardStep,
+    });
+
+    await systemAgentChatHistoryHandler(invocation.options);
+
+    expect(ownerKey).toBe("profile:profile-owner");
+    expect(invocation.calls[0]?.payload).toMatchObject({
+      turns,
+      activeWizard: {
+        sessionId: "recover-session",
+        step: { id: "channel", message: "Choose a channel" },
+      },
+    });
+    expect(activeWizardStep).toHaveBeenCalledOnce();
+  });
+
+  it("falls back to the global audit history after a Gateway reload", async () => {
+    const invocation = makeInvocation({ sessionId: "recover-session" });
+    invocation.context.systemAgentSessions.clear();
+
+    await systemAgentChatHistoryHandler(invocation.options);
+
+    expect(transcriptStoreMocks.readTranscriptTail).toHaveBeenCalledWith(100);
+    expect(invocation.activeWizardStep).not.toHaveBeenCalled();
+    expect(invocation.calls).toEqual([
+      {
+        ok: true,
+        payload: { turns },
+        error: undefined,
+      },
+    ]);
+  });
+
+  it("bounds live recovery turns to the history protocol maximum", async () => {
+    const invocation = makeInvocation({ sessionId: "recover-session", limit: 500 });
+    setSystemAgentRecoveryHistory(
+      invocation.session.engine,
+      Array.from({ length: 500 }, (_, index) => ({
+        role: "assistant" as const,
+        text: `old-${index}`,
+        at: index,
+      })),
+    );
+    appendSystemAgentRecoveryHistory(invocation.session.engine, [
+      { role: "user", text: "new question", at: 500 },
+      { role: "assistant", text: "new reply", at: 501 },
+    ]);
+
+    await systemAgentChatHistoryHandler(invocation.options);
+
+    const recovered = (
+      invocation.calls[0]?.payload as { turns?: Array<{ text: string }> } | undefined
+    )?.turns;
+    expect(recovered).toHaveLength(500);
+    expect(recovered?.[0]?.text).toBe("old-2");
+    expect(recovered?.slice(-2).map((turn) => turn.text)).toEqual(["new question", "new reply"]);
+  });
+
+  it("waits for the session queue before reading the recovery transcript", async () => {
+    const turnStarted = createDeferred();
+    const releaseTurn = createDeferred();
+    const invocation = makeInvocation({ sessionId: "recover-session" });
+    const turn = getSystemAgentSessionQueue(invocation.context.systemAgentSessions).enqueue(
+      "recover-session",
+      async () => {
+        turnStarted.resolve();
+        await releaseTurn.promise;
+        setSystemAgentRecoveryHistory(invocation.session.engine, [
+          { role: "user", text: "committed question", at: 2 },
+          { role: "assistant", text: "committed reply", at: 3 },
+        ]);
+      },
+    );
+    await turnStarted.promise;
+
+    const history = systemAgentChatHistoryHandler(invocation.options);
+    await Promise.resolve();
+    const callsBeforeRelease = [...invocation.calls];
+    releaseTurn.resolve();
+    await Promise.all([turn, history]);
+
+    expect(callsBeforeRelease).toEqual([]);
+    expect(invocation.calls).toEqual([
+      {
+        ok: true,
+        payload: {
+          turns: [
+            { role: "user", text: "committed question", at: 2 },
+            { role: "assistant", text: "committed reply", at: 3 },
+          ],
+        },
+        error: undefined,
+      },
+    ]);
+  });
+
+  it("waits for queued session creation before deciding recovery is unavailable", async () => {
+    const taskStarted = createDeferred();
+    const releaseTask = createDeferred();
+    const invocation = makeInvocation({ sessionId: "recover-session" });
+    invocation.context.systemAgentSessions.clear();
+    const globalTask = runSystemAgentGatewayTask(async () => {
+      taskStarted.resolve();
+      await releaseTask.promise;
+      invocation.context.systemAgentSessions.set("recover-session", invocation.session);
+    });
+    await taskStarted.promise;
+
+    const history = systemAgentChatHistoryHandler(invocation.options);
+    await Promise.resolve();
+    expect(invocation.calls).toEqual([]);
+
+    releaseTask.resolve();
+    await Promise.all([globalTask, history]);
+
+    expect(invocation.calls).toEqual([
+      {
+        ok: true,
+        payload: { turns },
+        error: undefined,
+      },
+    ]);
+  });
+
+  it("does not read a predecessor replaced under the same session id", async () => {
+    const turnStarted = createDeferred();
+    const releaseTurn = createDeferred();
+    const sessionRead = createDeferred();
+    const invocation = makeInvocation({ sessionId: "recover-session" });
+    const readSession = invocation.context.systemAgentSessions.get.bind(
+      invocation.context.systemAgentSessions,
+    );
+    vi.spyOn(invocation.context.systemAgentSessions, "get").mockImplementation((sessionId) => {
+      const session = readSession(sessionId);
+      if (sessionId === "recover-session") {
+        sessionRead.resolve();
+      }
+      return session;
+    });
+    const turn = getSystemAgentSessionQueue(invocation.context.systemAgentSessions).enqueue(
+      "recover-session",
+      async () => {
+        turnStarted.resolve();
+        await releaseTurn.promise;
+      },
+    );
+    await turnStarted.promise;
+
+    const history = systemAgentChatHistoryHandler(invocation.options);
+    await sessionRead.promise;
+    const replacementActiveWizardStep = vi.fn().mockResolvedValue(undefined);
+    invocation.context.systemAgentSessions.set("recover-session", {
+      ownerKey: invocation.session.ownerKey,
+      engine: { activeWizardStep: replacementActiveWizardStep },
+      lastUsedAt: 1,
+    });
+    releaseTurn.resolve();
+    await Promise.all([turn, history]);
+
+    expect(invocation.activeWizardStep).not.toHaveBeenCalled();
+    expect(replacementActiveWizardStep).not.toHaveBeenCalled();
+    expect(invocation.calls).toEqual([
+      {
+        ok: true,
+        payload: { turns },
+        error: undefined,
+      },
+    ]);
+  });
+});
