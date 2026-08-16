@@ -1,4 +1,7 @@
-import type { SystemAgentChatResult } from "@openclaw/gateway-protocol";
+import type {
+  SystemAgentChatResult,
+  SystemAgentWizardActionReceipt,
+} from "@openclaw/gateway-protocol";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { WizardStep } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
@@ -19,6 +22,18 @@ import {
 
 export type CustodianTranscriptHistoryOutcome = "recovered" | "inactive" | "unavailable";
 
+type CustodianTranscriptTurnPosition = {
+  globalIndex: number;
+  sessionId?: string;
+  sessionIndex: number;
+};
+
+type CustodianPendingTranscriptFallback = CustodianTranscriptTurnPosition & {
+  accepted: boolean;
+  kind: SystemAgentWizardActionReceipt["kind"];
+  message: CustodianMessage;
+};
+
 /** Transcript-owned state shared by live turns and reload recovery. */
 export abstract class CustodianTranscriptState {
   messages: CustodianMessage[] = [];
@@ -34,6 +49,10 @@ export abstract class CustodianTranscriptState {
   protected nextMessageId = 1;
   protected requestEpoch = 0;
   protected sessionClient: GatewayBrowserClient | null = null;
+  protected transcriptSessionId: string | null = null;
+  // Recovery may replace the transcript before or after an in-flight action settles.
+  // Retain fallbacks until authoritative history accepts them or the owner/session changes.
+  private pendingTranscriptFallbacks: CustodianPendingTranscriptFallback[] = [];
   // Reconnect mutates the client's scope; cleanup must keep targeting the identity that wrote the handle.
   private sessionRecoveryScope: CustodianRecoveryScope | null = null;
   private lastHelloDeviceToken = "";
@@ -43,6 +62,102 @@ export abstract class CustodianTranscriptState {
   protected bindSessionRecovery(client: GatewayBrowserClient, gatewayUrl: string): void {
     this.sessionClient = client;
     this.sessionRecoveryScope = captureCustodianRecoveryScope(client, gatewayUrl);
+  }
+
+  protected stageTranscriptFallback(
+    sessionId: string | undefined,
+    message: CustodianMessage,
+    kind: CustodianPendingTranscriptFallback["kind"],
+  ): void {
+    const globalIndex = this.messages.length;
+    const boundaryIndex =
+      this.earlierBoundaryAfterId === null
+        ? -1
+        : this.messages.findIndex((candidate) => candidate.id === this.earlierBoundaryAfterId);
+    this.pendingTranscriptFallbacks.push({
+      accepted: false,
+      kind,
+      message,
+      globalIndex,
+      sessionId,
+      sessionIndex:
+        this.transcriptSessionId === sessionId ? globalIndex : globalIndex - (boundaryIndex + 1),
+    });
+  }
+
+  protected settleTranscriptFallback(message: CustodianMessage, accepted: boolean): void {
+    const fallback = this.pendingTranscriptFallbacks.find(
+      (candidate) => candidate.message === message,
+    );
+    if (!fallback) {
+      return;
+    }
+    if (accepted) {
+      this.messages = this.messages.filter((candidate) => candidate !== fallback.message);
+      fallback.accepted = true;
+      return;
+    }
+    this.restoreTranscriptFallback(fallback);
+  }
+
+  protected retireTranscriptFallback(sessionId?: string): void {
+    if (sessionId !== undefined) {
+      for (const fallback of this.pendingTranscriptFallbacks) {
+        if (fallback.sessionId === sessionId) {
+          this.restoreTranscriptFallback(fallback);
+        }
+      }
+    }
+    this.pendingTranscriptFallbacks = [];
+  }
+
+  protected adoptTranscriptSession(sessionId: string): void {
+    if (sessionId !== this.sessionId) {
+      this.pendingTranscriptFallbacks = [];
+    }
+    this.sessionId = sessionId;
+  }
+
+  private removeTranscriptFallback(fallback: CustodianPendingTranscriptFallback): void {
+    this.pendingTranscriptFallbacks = this.pendingTranscriptFallbacks.filter(
+      (candidate) => candidate !== fallback,
+    );
+  }
+
+  private restoreTranscriptFallback(fallback: CustodianPendingTranscriptFallback): void {
+    if (this.sessionId !== fallback.sessionId) {
+      this.removeTranscriptFallback(fallback);
+      return;
+    }
+    const index =
+      this.transcriptSessionId === fallback.sessionId
+        ? fallback.sessionIndex
+        : fallback.globalIndex;
+    const existing = this.messages[index];
+    if (existing === fallback.message || this.messages.includes(fallback.message)) {
+      return;
+    }
+    const recoveredActionKind = existing?.structuredResponse?.kind;
+    if (fallback.accepted) {
+      if (recoveredActionKind === fallback.kind) {
+        this.removeTranscriptFallback(fallback);
+      }
+      return;
+    }
+    // A receipt has no correlation id, so it cannot prove which same-kind retry it represents.
+    // A lone pending action is unambiguous; otherwise only a recovered user turn replaces it.
+    if (
+      existing?.role === "user" ||
+      (recoveredActionKind === fallback.kind && this.pendingTranscriptFallbacks.length === 1)
+    ) {
+      this.removeTranscriptFallback(fallback);
+      return;
+    }
+    this.messages = this.messages.toSpliced(
+      Math.min(index, this.messages.length),
+      0,
+      fallback.message,
+    );
   }
 
   protected currentSessionOwnershipKey(context: ApplicationContext | null): string {
@@ -120,6 +235,7 @@ export abstract class CustodianTranscriptState {
         at: Date.now(),
         question,
         step,
+        structuredResponse: null,
       },
     ];
   }
@@ -129,16 +245,22 @@ export abstract class CustodianTranscriptState {
     recoveredSessionId?: string,
   ): boolean {
     this.messages = transcript.messages;
+    this.transcriptSessionId = recoveredSessionId ?? null;
     this.nextMessageId = transcript.nextMessageId;
     this.earlierBoundaryAfterId = transcript.earlierBoundaryAfterId;
     const step = transcript.recoveredStep;
     if (recoveredSessionId) {
-      this.sessionId = recoveredSessionId;
+      this.adoptTranscriptSession(recoveredSessionId);
+      for (const fallback of this.pendingTranscriptFallbacks) {
+        this.restoreTranscriptFallback(fallback);
+      }
       this.sensitive = step?.sensitive === true;
       this.wizardInputPending = step !== undefined;
       this.wizardValue = step ? initialCustodianWizardValue(step) : undefined;
       this.wizardSecretVisible = false;
       this.questionReplyUncertain = false;
+    } else {
+      this.pendingTranscriptFallbacks = [];
     }
     return step !== undefined;
   }

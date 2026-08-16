@@ -11140,6 +11140,7 @@ public struct SystemAgentChatResult: Codable, Sendable {
     public let reply: String
     public let sensitive: Bool?
     public let wizardinputpending: Bool?
+    public let wizardaction: [String: AnyCodable]?
     public let action: AnyCodable
     public let agentdraft: String?
     public let agentid: String?
@@ -11153,6 +11154,7 @@ public struct SystemAgentChatResult: Codable, Sendable {
         reply: String,
         sensitive: Bool? = nil,
         wizardinputpending: Bool? = nil,
+        wizardaction: [String: AnyCodable]? = nil,
         action: AnyCodable,
         agentdraft: String? = nil,
         agentid: String? = nil,
@@ -11165,6 +11167,7 @@ public struct SystemAgentChatResult: Codable, Sendable {
         self.reply = reply
         self.sensitive = sensitive
         self.wizardinputpending = wizardinputpending
+        self.wizardaction = wizardaction
         self.action = action
         self.agentdraft = agentdraft
         self.agentid = agentid
@@ -11179,6 +11182,7 @@ public struct SystemAgentChatResult: Codable, Sendable {
         case reply
         case sensitive
         case wizardinputpending = "wizardInputPending"
+        case wizardaction = "wizardAction"
         case action
         case agentdraft = "agentDraft"
         case agentid = "agentId"
@@ -11211,21 +11215,25 @@ public struct SystemAgentChatHistoryTurn: Codable, Sendable {
     public let role: AnyCodable
     public let text: String
     public let at: Double
+    public let wizardaction: [String: AnyCodable]?
 
     public init(
         role: AnyCodable,
         text: String,
-        at: Double)
+        at: Double,
+        wizardaction: [String: AnyCodable]? = nil)
     {
         self.role = role
         self.text = text
         self.at = at
+        self.wizardaction = wizardaction
     }
 
     private enum CodingKeys: String, CodingKey {
         case role
         case text
         case at
+        case wizardaction = "wizardAction"
     }
 }
 

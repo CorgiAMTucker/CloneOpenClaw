@@ -1,5 +1,6 @@
 import type {
   SystemAgentChatQuestion,
+  SystemAgentWizardActionReceipt,
   SystemAgentWizardCancel,
   WizardAnswer,
 } from "../../packages/gateway-protocol/src/index.js";
@@ -30,6 +31,9 @@ export type SystemAgentChatReply = {
   agentDraft?: "hatch";
   sensitive?: boolean;
   wizardInputPending?: boolean;
+  /** The submitted typed wizard action passed or failed owner-side validation. */
+  wizardActionAccepted?: boolean;
+  wizardAction?: SystemAgentWizardActionReceipt;
   handoff?: SystemAgentOperation;
   question?: SystemAgentChatQuestion;
   step?: WizardStep;
@@ -42,7 +46,9 @@ export type ChatWizardResult = {
 };
 
 export type ChatWizardAnswerResult = ChatWizardResult & {
+  accepted: boolean;
   userHistoryText: string;
+  wizardAction: SystemAgentWizardActionReceipt;
 };
 
 export type ChatWizardHostDependencies = {
@@ -311,7 +317,9 @@ export class ChatWizardHost {
       : await this.pump();
     return {
       ...result,
+      accepted: validationError === undefined,
       userHistoryText: formatStructuredWizardAnswerForHistory(step, answer.value),
+      wizardAction: { kind: "answer" },
     };
   }
 
@@ -327,7 +335,12 @@ export class ChatWizardHost {
     if (!bridge.session.cancel()) {
       throw new SystemAgentWizardAnswerError("The hosted wizard cannot be cancelled right now.");
     }
-    return { ...(await this.pump()), userHistoryText: "Cancel" };
+    return {
+      ...(await this.pump()),
+      accepted: true,
+      userHistoryText: "Cancel",
+      wizardAction: { kind: "cancel" },
+    };
   }
 
   async resolveReply(text: string): Promise<ChatWizardResult> {
