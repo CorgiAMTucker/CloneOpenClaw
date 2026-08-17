@@ -793,14 +793,22 @@ function isTerminalFlowForOwnerLookup(flow: TaskFlowRecord): boolean {
 }
 
 /**
- * Newest non-terminal flow for an owner key. `listTaskFlowsForOwnerKey` sorts by
- * createdAt descending, so this is the most recent flow still accepting work.
- * Used by owner-key lookups so `show`/`cancel <ownerKey>` target a live flow.
+ * Owner-key lookup selector: the newest live flow when the newest overall is
+ * terminal, else the newest overall. Reads one ordered snapshot (newest-first
+ * from `listTaskFlowsForOwnerKey`) and picks both candidates in a single pass,
+ * so `show`/`cancel <ownerKey>` do not silently target a finished flow while
+ * not re-sorting the owner's flows twice. A resumable blocked flow (no endedAt)
+ * is non-terminal and stays the lookup target.
  */
-export function findNewestNonTerminalTaskFlowForOwnerKey(
+export function findNewestLiveOrLatestTaskFlowForOwnerKey(
   ownerKey: string,
 ): TaskFlowRecord | undefined {
-  return listTaskFlowsForOwnerKey(ownerKey).find((flow) => !isTerminalFlowForOwnerLookup(flow));
+  const ordered = listTaskFlowsForOwnerKey(ownerKey);
+  const latest = ordered[0];
+  if (!latest || !isTerminalFlowForOwnerLookup(latest)) {
+    return latest;
+  }
+  return ordered.find((flow) => !isTerminalFlowForOwnerLookup(flow)) ?? latest;
 }
 
 export function resolveTaskFlowForLookupToken(token: string): TaskFlowRecord | undefined {
@@ -812,16 +820,12 @@ export function resolveTaskFlowForLookupToken(token: string): TaskFlowRecord | u
   if (direct) {
     return direct;
   }
-  const latest = findLatestTaskFlowForOwnerKey(lookup);
   // #119129: an owner-key lookup must resolve to a live flow. When the newest
   // flow for the owner is terminal but an older one is still running, fall back
   // to the newest non-terminal flow so `show`/`cancel <ownerKey>` do not
   // silently target a finished flow. A resumable blocked flow (no endedAt) is
   // not terminal and stays the lookup target.
-  if (latest && isTerminalFlowForOwnerLookup(latest)) {
-    return findNewestNonTerminalTaskFlowForOwnerKey(lookup) ?? latest;
-  }
-  return latest;
+  return findNewestLiveOrLatestTaskFlowForOwnerKey(lookup);
 }
 
 export function listTaskFlowRecords(): TaskFlowRecord[] {
