@@ -6,11 +6,11 @@ import { buildActiveSubagentSystemPromptAddition } from "./subagent-active-conte
 
 /** Keep in sync with module-private RECENT_PROMPT_MAX_ENTRIES. */
 const RECENT_PROMPT_MAX_ENTRIES = 8;
+import type { SubagentRunRecordOverrides } from "../../subagent-test-fixtures.test-helpers.js";
 import {
   addSubagentRunForTests,
   resetSubagentRegistryForTests,
 } from "./subagent-registry.test-helpers.js";
-import type { SubagentRunRecordOverrides } from "../../subagent-test-fixtures.test-helpers.js";
 
 beforeEach(() => {
   resetSubagentRegistryForTests();
