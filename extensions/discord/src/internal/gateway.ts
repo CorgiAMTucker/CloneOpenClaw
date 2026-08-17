@@ -67,13 +67,9 @@ const DISCORD_GATEWAY_PAYLOAD_LIMIT_BYTES = 4096;
 // bounding ws's 100 MiB default before an inbound payload reaches JSON parsing.
 export const DISCORD_GATEWAY_WS_CLIENT_OPTIONS = Object.freeze({
   maxPayload: 16 * 1024 * 1024,
-  // Bound the CONNECTING state on every construction path (#122950): a TLS or
-  // websocket upgrade abandoned mid-handshake (for example across an
-  // event-loop stall) otherwise emits no open/close/error, and no reconnect
-  // watchdog is armed until HELLO. ws turns this into error+close, which the
-  // close handler already recovers with a scheduled reconnect. The monitor
-  // factory previously set this only on its own sockets; the base gateway owns
-  // the deadline now so direct constructions are bounded too.
+  // Bound the CONNECTING state on every construction path: a handshake that
+  // never completes emits no open/close/error and nothing else is armed until
+  // HELLO; ws turns this into error+close, which the close handler recovers.
   handshakeTimeout: 30_000,
 }) satisfies ws.ClientOptions;
 const INVALID_SESSION_MIN_DELAY_MS = 1_000;

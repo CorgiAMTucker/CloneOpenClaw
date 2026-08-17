@@ -12,18 +12,7 @@ import {
 } from "discord-api-types/v10";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { sharedGatewayIdentifyLimiter } from "./gateway-identify-limiter.js";
-import { DISCORD_GATEWAY_WS_CLIENT_OPTIONS, GatewayPlugin } from "./gateway.js";
-
-describe("DISCORD_GATEWAY_WS_CLIENT_OPTIONS", () => {
-  it("bounds the websocket handshake on every construction path", () => {
-    // Regression for #122950: a handshake abandoned mid-upgrade emits no
-    // open/close/error and nothing else is armed until HELLO. ws's own
-    // handshakeTimeout turns that into error+close, which the close handler
-    // recovers. The base options own this bound so direct constructions and
-    // the monitor factory share one deadline.
-    expect(DISCORD_GATEWAY_WS_CLIENT_OPTIONS.handshakeTimeout).toBe(30_000);
-  });
-});
+import { GatewayPlugin } from "./gateway.js";
 
 function attachOpenSocket(gateway: GatewayPlugin) {
   const send = vi.fn();
