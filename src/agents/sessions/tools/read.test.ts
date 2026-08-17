@@ -9,6 +9,7 @@ import { Value } from "typebox/value";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
+import { withFileMutationQueue } from "./file-mutation-queue.js";
 import { createReadToolDefinition } from "./read.js";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES } from "./truncate.js";
 
@@ -514,5 +515,33 @@ describe("read tool", () => {
 
     expect(decodeWindowsTextFileBufferMock).not.toHaveBeenCalled();
     expect(textContent(result)).toBe(`${path.resolve("/workspace", "legacy.txt")}:c4e3bac3`);
+  });
+
+  it("queues behind an in-flight write to the same file instead of racing ahead to a stale ENOENT", async () => {
+    const tempDir = tempDirs.make("openclaw-read-race-");
+    const filePath = path.join(tempDir, "race-target.txt");
+    const tool = createReadToolDefinition(tempDir);
+
+    let writeCompleted = false;
+    // Simulate a write's pre-write I/O (stat precheck + mkdirp) taking long
+    // enough that a same-turn read, issued right after, would previously
+    // reach the file-not-found path before the file exists.
+    const writeTask = withFileMutationQueue(filePath, async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      await fs.writeFile(filePath, "WRITE_FINISHED");
+      writeCompleted = true;
+    });
+
+    const readResult = await tool.execute(
+      "call-race",
+      { path: "race-target.txt" },
+      undefined,
+      undefined,
+      {} as never,
+    );
+
+    await writeTask;
+    expect(writeCompleted).toBe(true);
+    expect(textContent(readResult)).toBe("WRITE_FINISHED");
   });
 });
