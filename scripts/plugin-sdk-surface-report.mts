@@ -291,7 +291,8 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +1: strict explicit agent-id normalization without default-agent fallback.
       // +5: session-catalog paging capability, family/node-host composers, and option contracts.
       // +3: two focused primitives and the closed read-only SecretRef result contract.
-      4326,
+      // +3: command-status StatusSummary, SessionStatus, and HeartbeatStatus type re-exports.
+      4329,
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(
