@@ -104,6 +104,7 @@ export async function sendSubagentAnnounceDirectly(params: {
   isCompletionOwnedByRequesterYield?: () => boolean;
   requesterIsSubagent: boolean;
   onDeliveryResult?: (delivery: SubagentAnnounceDeliveryResult) => void;
+  onTransientFailure?: (error: string) => void;
   signal?: AbortSignal;
 }): Promise<SubagentAnnounceDeliveryResult> {
   if (params.signal?.aborted) {
@@ -343,6 +344,7 @@ export async function sendSubagentAnnounceDirectly(params: {
         operation: params.expectsCompletionMessage
           ? "completion direct announce agent call"
           : "direct announce agent call",
+        onTransientFailure: params.onTransientFailure,
         signal: params.signal,
         isAttemptAllowed: isCompletionDeliveryAllowed,
         run: async () => {
