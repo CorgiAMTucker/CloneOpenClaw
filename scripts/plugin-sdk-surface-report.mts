@@ -294,7 +294,8 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +3: two focused primitives and the closed read-only SecretRef result contract.
       // -2: remove obsolete transcript display helper exports.
       // +2: lightweight agent config resolution and nonthrowing default-agent lookup.
-      4327,
+      // +1: resolveAgentScopedOutboundMediaAccess on media-local-roots.
+      4328,
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(
@@ -373,8 +374,10 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +2: session-catalog family and node-host binding composers.
       // +2: bounded provider stream and read-only SecretRef resolver.
       // -1: remove the obsolete transcript tool-call predicate.
+      // -1: remove the obsolete transcript tool-call predicate.
       // +2: lightweight agent config resolution and nonthrowing default-agent lookup.
-      2571,
+      // +1: resolveAgentScopedOutboundMediaAccess on media-local-roots.
+      2572,
       env,
     ),
     publicDeprecatedExports: readPluginSdkSurfaceBudgetEnv(
