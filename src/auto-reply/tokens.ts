@@ -319,7 +319,10 @@ export function isSilentReplyPrefixText(
   if (!normalized) {
     return false;
   }
-  if (normalized.length < 2) {
+  // Allow a lone uppercase `N` (first NO_REPLY delta) to be held pending; the
+  // case guard above rejects mixed-case "No"/"Not". Aligns with gateway's
+  // isSuppressedControlReplyLeadFragment (#122476).
+  if (normalized.length < 1) {
     return false;
   }
   const tokenUpper = token.toUpperCase();
@@ -340,5 +343,5 @@ export function isSilentReplyPrefixText(
   if (/[^A-Z_]/.test(tokenUpper)) {
     return /[^A-Z_]/.test(normalized);
   }
-  return tokenUpper === SILENT_REPLY_TOKEN && normalized === "NO";
+  return tokenUpper === SILENT_REPLY_TOKEN && (normalized === "NO" || normalized === "N");
 }
