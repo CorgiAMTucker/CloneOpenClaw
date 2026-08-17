@@ -28,7 +28,6 @@ import {
   type DiscordGatewayFetchInit,
 } from "./gateway-metadata.js";
 
-const DISCORD_GATEWAY_HANDSHAKE_TIMEOUT_MS = 30_000;
 const DISCORD_GATEWAY_POLICY_VIOLATION_CLOSE_CODE = 1008;
 const DISCORD_GATEWAY_WS_RECEIVER_LIMIT_CODE = "WS_ERR_TOO_MANY_BUFFERED_PARTS";
 const DISCORD_GATEWAY_CLOSE_REASON_LOG_MAX_CHARS = 240;
@@ -262,9 +261,10 @@ function createGatewayPlugin(params: {
       // close-path crashes during Discord gateway teardown; the ws transport is
       // already our proxy path and behaves predictably for lifecycle cleanup.
       const WebSocketCtor = params.testing?.webSocketCtor ?? ws.default;
+      // handshakeTimeout rides in the shared base options so direct base-class
+      // constructions get the same CONNECTING bound as factory sockets.
       const socket = new WebSocketCtor(url, {
         ...discordGateway.DISCORD_GATEWAY_WS_CLIENT_OPTIONS,
-        handshakeTimeout: DISCORD_GATEWAY_HANDSHAKE_TIMEOUT_MS,
         ...(params.wsAgent ? { agent: params.wsAgent } : {}),
       });
       let lastTransportError: DiscordGatewayTransportErrorDetails | undefined;
