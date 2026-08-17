@@ -8,6 +8,11 @@ import {
   uniqueStrings,
 } from "@openclaw/normalization-core/string-normalization";
 import { parseAccessGroupAllowFromEntry } from "../allow-from.js";
+import {
+  identifierAuthenticationFrom,
+  weakestIdentifierAuthentication,
+  type IdentifierAuthentication,
+} from "./identifier-authentication.js";
 import type {
   AccessGroupMembershipFact,
   ChannelIngressState,
@@ -22,7 +27,7 @@ import type {
 } from "./types.js";
 
 function redactedEntries(entries: readonly InternalNormalizedEntry[]) {
-  return entries.map(({ value: _value, ...entry }) => entry);
+  return entries.map(({ value: _value, identityFieldKey: _identityFieldKey, ...entry }) => entry);
 }
 
 function emptyMatch(): RedactedIngressMatch {
@@ -31,9 +36,24 @@ function emptyMatch(): RedactedIngressMatch {
 
 function mergeMatches(matches: readonly RedactedIngressMatch[]): RedactedIngressMatch {
   const matchedEntryIds = uniqueStrings(matches.flatMap((match) => match.matchedEntryIds));
+  const matchedPairs = matches.flatMap((match) => match.matchedPairs ?? []);
+  const seenPairs = new Set<string>();
+  const uniquePairs = matchedPairs.filter((pair) => {
+    const key = JSON.stringify([
+      pair.opaqueEntryId,
+      pair.opaqueSubjectId,
+      pair.subjectAuthentication ?? null,
+    ]);
+    if (seenPairs.has(key)) {
+      return false;
+    }
+    seenPairs.add(key);
+    return true;
+  });
   return {
     matched: matches.some((match) => match.matched) || matchedEntryIds.length > 0,
     matchedEntryIds,
+    ...(uniquePairs.length > 0 ? { matchedPairs: uniquePairs } : {}),
   };
 }
 
@@ -145,11 +165,19 @@ async function normalizeSubjectIdentifiersForMatch(params: {
         entries.matchable
           // Origin subjects are identity material, not configured allowlists.
           // Do not let a subject value normalize into adapter wildcard semantics.
-          .filter((entry) => entry.kind === identifier.kind && entry.value !== "*")
+          .filter(
+            (entry) =>
+              entry.kind === identifier.kind &&
+              (entry.identityFieldKey === undefined ||
+                entry.identityFieldKey === identifier.opaqueId) &&
+              entry.value !== "*",
+          )
           .map((entry, entryIndex) => ({
             opaqueEntryId: `${params.opaquePrefix}-${identifierIndex + 1}:${entryIndex + 1}`,
             kind: entry.kind,
             value: entry.value,
+            identityFieldKey: entry.identityFieldKey,
+            authentication: identifier.authentication,
             dangerous: entry.dangerous,
             sensitivity: entry.sensitivity,
           }))
@@ -159,19 +187,71 @@ async function normalizeSubjectIdentifiersForMatch(params: {
   return normalized.flat();
 }
 
-async function originSubjectMatched(input: ChannelIngressStateInput): Promise<boolean> {
+function strongerAuthentication(
+  left: IdentifierAuthentication | undefined,
+  right: IdentifierAuthentication,
+): IdentifierAuthentication {
+  if (!left) {
+    return right;
+  }
+  return weakestIdentifierAuthentication(left, right) === left ? right : left;
+}
+
+function matchedAuthentication(params: {
+  entries: readonly InternalNormalizedEntry[];
+  match: RedactedIngressMatch;
+}): IdentifierAuthentication | undefined {
+  const entries = new Map(params.entries.map((entry) => [entry.opaqueEntryId, entry] as const));
+  let strongest: IdentifierAuthentication | undefined;
+  for (const pair of params.match.matchedPairs ?? []) {
+    const entry = entries.get(pair.opaqueEntryId);
+    if (!entry) {
+      continue;
+    }
+    const entryStrength = identifierAuthenticationFrom(entry);
+    const strength = pair.subjectAuthentication
+      ? weakestIdentifierAuthentication(entryStrength, pair.subjectAuthentication)
+      : entryStrength;
+    strongest = strongerAuthentication(strongest, strength);
+  }
+  if (!strongest) {
+    // Legacy adapters return only matched entry ids. Preserve their asserted/static behavior,
+    // but do not assign a per-message claim without an exact subject edge.
+    for (const entryId of params.match.matchedEntryIds) {
+      const entry = entries.get(entryId);
+      if (entry) {
+        strongest = strongerAuthentication(strongest, identifierAuthenticationFrom(entry));
+      }
+    }
+  }
+  return strongest;
+}
+
+async function originSubjectAuthentication(
+  input: ChannelIngressStateInput,
+): Promise<IdentifierAuthentication | undefined> {
   const origin = input.event.originSubject;
   if (!origin) {
-    return false;
+    return undefined;
   }
-  if (
-    origin.identifiers.some((identifier) =>
-      input.subject.identifiers.some(
-        (current) => current.kind === identifier.kind && current.value === identifier.value,
-      ),
-    )
-  ) {
-    return true;
+  let strongest: IdentifierAuthentication | undefined;
+  for (const originIdentifier of origin.identifiers) {
+    for (const current of input.subject.identifiers) {
+      if (
+        current.opaqueId !== originIdentifier.opaqueId ||
+        current.kind !== originIdentifier.kind ||
+        current.value !== originIdentifier.value
+      ) {
+        continue;
+      }
+      strongest = strongerAuthentication(
+        strongest,
+        weakestIdentifierAuthentication(
+          identifierAuthenticationFrom(originIdentifier),
+          identifierAuthenticationFrom(current),
+        ),
+      );
+    }
   }
 
   const context = eventSubjectMatchContext(input);
@@ -188,7 +268,10 @@ async function originSubjectMatched(input: ChannelIngressStateInput): Promise<bo
       context,
     });
     if (currentMatch.matched) {
-      return true;
+      const authentication = matchedAuthentication({ entries: originEntries, match: currentMatch });
+      if (authentication) {
+        strongest = strongerAuthentication(strongest, authentication);
+      }
     }
   }
 
@@ -198,15 +281,18 @@ async function originSubjectMatched(input: ChannelIngressStateInput): Promise<bo
     context,
     opaquePrefix: "current",
   });
-  if (currentEntries.length === 0) {
-    return false;
+  if (currentEntries.length > 0) {
+    const originMatch = await input.adapter.matchSubject({
+      subject: origin,
+      entries: currentEntries,
+      context,
+    });
+    const authentication = matchedAuthentication({ entries: currentEntries, match: originMatch });
+    if (authentication) {
+      strongest = strongerAuthentication(strongest, authentication);
+    }
   }
-  const originMatch = await input.adapter.matchSubject({
-    subject: origin,
-    entries: currentEntries,
-    context,
-  });
-  return originMatch.matched;
+  return strongest;
 }
 
 async function resolveAccessGroupEntries(params: {
@@ -237,6 +323,15 @@ async function resolveAccessGroupEntries(params: {
     const fact = factByName.get(groupName);
     if (fact?.kind === "matched") {
       accessGroups.matched.push(groupName);
+      for (const opaqueEntryId of fact.matchedEntryIds) {
+        // Dynamic membership proves the group predicate, not a stronger sender identifier.
+        // Model it as asserted so raised authentication thresholds fail closed.
+        normalizedEntries.push({
+          opaqueEntryId,
+          kind: "plugin:access-group-membership",
+          authentication: "asserted",
+        });
+      }
       matches.push({ matched: true, matchedEntryIds: fact.matchedEntryIds });
       continue;
     }
@@ -378,7 +473,7 @@ export async function resolveChannelIngressState(
         context: "command",
       }),
       resolveRouteFacts(input),
-      originSubjectMatched(input),
+      originSubjectAuthentication(input),
     ]);
   return {
     channelId: input.channelId,
@@ -389,7 +484,8 @@ export async function resolveChannelIngressState(
       authMode: input.event.authMode,
       mayPair: input.event.mayPair,
       hasOriginSubject: input.event.originSubject != null,
-      originSubjectMatched: eventOriginMatched,
+      originSubjectMatched: eventOriginMatched !== undefined,
+      ...(eventOriginMatched ? { originSubjectAuthentication: eventOriginMatched } : {}),
     },
     mentionFacts: input.mentionFacts,
     routeFacts,
