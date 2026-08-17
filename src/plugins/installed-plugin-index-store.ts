@@ -533,7 +533,7 @@ function refreshPersistedPolicyState(
   const normalizedConfig = normalizePluginsConfig(params.config?.plugins);
   return {
     ...persisted,
-    policyHash: resolveInstalledPluginIndexPolicyHash(params.config),
+    policyHash: resolveInstalledPluginIndexPolicyHash(params.config, params.env),
     generatedAtMs: (params.now?.() ?? new Date()).getTime(),
     refreshReason: params.reason,
     plugins: persisted.plugins.map((plugin) => ({
