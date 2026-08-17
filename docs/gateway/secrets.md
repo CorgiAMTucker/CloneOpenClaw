@@ -43,7 +43,7 @@ To move supported credentials out of plaintext, follow this three-step workflow:
 
 Do not treat the migration as complete until the re-audit is clean. If the audit still reports plaintext values at rest, the agent-access risk remains even when runtime APIs return redacted values.
 
-If you save a plan instead of applying during `configure`, apply that saved plan with `openclaw secrets apply --from <plan-path>` before the re-audit.
+If you save a plan instead of applying during `configure`, create it with `openclaw secrets configure --plan-out <plan-path>`, then apply that saved plan with `openclaw secrets apply --from <plan-path>` before the re-audit.
 
 For supported credential fields, see [SecretRef Credential Surface](/reference/secretref-credential-surface). For command details, see [Audit and configure workflow](#audit-and-configure-workflow) below.
 
