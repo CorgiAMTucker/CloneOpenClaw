@@ -2250,11 +2250,16 @@ describe("createBackupArchive", () => {
           "sandbox-skills",
           "skills",
         );
+        const generatedDbPath = path.join(skillsRoot, "generated.sqlite");
+        const durableDbPath = state.statePath("plugins", "dedicated", "durable.sqlite");
         await fs.mkdir(outputDir, { recursive: true });
         await fs.mkdir(browserRoot, { recursive: true });
         await fs.mkdir(skillsRoot, { recursive: true });
+        await fs.mkdir(path.dirname(durableDbPath), { recursive: true });
         await fs.writeFile(path.join(browserRoot, "Preferences"), "browser state\n", "utf8");
         await state.writeJson("sandbox/registry.json", { active: true });
+        createEmptySqliteDatabase(generatedDbPath);
+        createEmptySqliteDatabase(durableDbPath);
         await fs.symlink(state.path("chromium-socket"), path.join(browserRoot, "SingletonSocket"));
         await fs.symlink(state.path("project-skill"), path.join(skillsRoot, "project-skill"));
 
@@ -2269,6 +2274,9 @@ describe("createBackupArchive", () => {
           entries.some((entry) => entry.endsWith("/state/browser/openclaw/user-data/Preferences")),
         ).toBe(true);
         expect(entries.some((entry) => entry.endsWith("/state/sandbox/registry.json"))).toBe(true);
+        expect(
+          entries.some((entry) => entry.endsWith("/state/plugins/dedicated/durable.sqlite")),
+        ).toBe(true);
         expect(entries.some((entry) => entry.includes("/SingletonSocket"))).toBe(false);
         expect(entries.some((entry) => entry.includes("/sandbox/skills-workspaces/"))).toBe(false);
         const runtime: RuntimeEnv = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };

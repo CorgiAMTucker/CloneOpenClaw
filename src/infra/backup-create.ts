@@ -463,6 +463,7 @@ async function listStateSqlitePaths(params: {
   const snapshotPaths = new Set<string>();
   const discoveredSourcePaths = new Set<string>();
   const stateFilter = buildStateBackupFilter(params.stateDir, params.preservedStatePaths);
+  const volatilePlan = { stateDirs: [params.stateDir] };
   async function visit(dir: string): Promise<void> {
     let entries: import("node:fs").Dirent[];
     try {
@@ -472,6 +473,9 @@ async function listStateSqlitePaths(params: {
     }
     for (const entry of entries) {
       const entryPath = path.join(dir, entry.name);
+      if (isVolatileBackupPath(entryPath, volatilePlan)) {
+        continue;
+      }
       // Preserve noncanonical state-tree symlinks instead of dereferencing
       // their SQLite-looking targets. Canonical agent DBs mirror the global
       // DB contract: snapshot the target so restore receives a regular file.
