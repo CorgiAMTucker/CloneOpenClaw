@@ -1604,7 +1604,7 @@ export function parseConfiguredModelVisibilityEntries(params: {
     exactModelRefs,
     providerWildcards,
     wildcardModelKeys,
-    hasEntries: configured.refs.length > 0,
+    hasEntries: configured.configPath !== null || configured.refs.length > 0,
     configPath: configured.configPath,
     repairConfigPath: configured.repairConfigPath,
   };
