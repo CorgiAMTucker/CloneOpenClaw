@@ -10,7 +10,7 @@ import {
   addSubagentRunForTests,
   resetSubagentRegistryForTests,
 } from "./subagent-registry.test-helpers.js";
-import type { SubagentRunRecordOverrides } from "./subagent-test-fixtures.test-helpers.js";
+import type { SubagentRunRecordOverrides } from "../../subagent-test-fixtures.test-helpers.js";
 
 beforeEach(() => {
   resetSubagentRegistryForTests();
