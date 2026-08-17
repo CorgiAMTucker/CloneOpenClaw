@@ -7,6 +7,8 @@ import { CURRENT_SESSION_VERSION } from "openclaw/plugin-sdk/agent-sessions";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { replaceTranscriptEvents } from "../../config/sessions/session-accessor.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { MAX_AGENT_HOOK_HISTORY_MESSAGES } from "../harness/hook-history.js";
 import { cliBackendLog } from "./log.js";
@@ -719,6 +721,56 @@ describe("loadCliSessionReseedMessages", () => {
         const prompt = buildCliSessionHistoryPrompt({ messages: reseed, prompt: "next" });
         expect(prompt).toContain("[1970-01-01T00:00:00.026Z] User: raw-25");
         expect(prompt).toContain(RESEED_CURRENCY_GUIDANCE);
+      });
+    } finally {
+      fs.rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  it("reseeds from the transcript store when no legacy session file exists", async () => {
+    // SQLite session stores never write a per-session .jsonl, so a loader that only
+    // reads that file returns no history at all and reseed silently carries nothing.
+    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-cli-state-"));
+    const sessionsDir = path.join(stateDir, "agents", "main", "sessions");
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const storePath = path.join(sessionsDir, "sessions.json");
+    const sessionId = "session-store-only";
+    const sessionFile = path.join(sessionsDir, `${sessionId}.jsonl`);
+
+    await replaceTranscriptEvents(
+      { agentId: "main", sessionId, sessionKey: "agent:main:main", storePath },
+      [
+        {
+          type: "session",
+          version: CURRENT_SESSION_VERSION,
+          id: sessionId,
+          timestamp: new Date(0).toISOString(),
+          cwd: stateDir,
+        },
+        {
+          type: "message",
+          id: "store-only-1",
+          parentId: null,
+          timestamp: "2026-05-01T00:00:01.000Z",
+          message: { role: "user", content: "store-only history" },
+        },
+      ],
+    );
+
+    try {
+      await withCliSessionState(stateDir, async () => {
+        expect(fs.existsSync(sessionFile)).toBe(false);
+        const reseed = await loadCliSessionReseedMessages({
+          sessionId,
+          sessionFile,
+          sessionKey: "agent:main:main",
+          agentId: "main",
+          config: { session: { store: storePath } } as OpenClawConfig,
+          allowRawTranscriptReseed: true,
+          rawTranscriptReseedReason: "missing-transcript",
+        });
+        expect(reseed).toHaveLength(1);
+        expectMessageFields(reseed[0], { role: "user", content: "store-only history" });
       });
     } finally {
       fs.rmSync(stateDir, { recursive: true, force: true });

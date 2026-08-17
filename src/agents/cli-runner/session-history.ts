@@ -11,6 +11,7 @@ import {
   resolveSessionFilePathCore,
   resolveSessionFilePathOptions,
 } from "../../config/sessions/paths.js";
+import { loadTranscriptEvents } from "../../config/sessions/session-accessor.js";
 import {
   parseSessionTranscriptTreeEntry,
   scanSessionTranscriptTree,
@@ -474,7 +475,62 @@ function resolveSafeCliSessionFile(params: {
   };
 }
 
+/**
+ * Reads session entries from the transcript store.
+ *
+ * The legacy per-session JSONL file only exists on old single-agent installs;
+ * on a SQLite session store there is no such file, so the file loader below
+ * always raises ENOENT and reseed would silently carry no history at all.
+ */
 async function loadCliSessionEntries(params: {
+  sessionId: string;
+  sessionFile: string;
+  sessionKey?: string;
+  agentId?: string;
+  config?: OpenClawConfig;
+}): Promise<unknown[]> {
+  const fileEntries = await loadCliSessionEntriesFromFile(params);
+  if (fileEntries.length > 0) {
+    return fileEntries;
+  }
+  return await loadCliSessionEntriesFromStore(params);
+}
+
+/** Reads session entries from the transcript store when no legacy file is present. */
+async function loadCliSessionEntriesFromStore(params: {
+  sessionId: string;
+  sessionKey?: string;
+  agentId?: string;
+  config?: OpenClawConfig;
+}): Promise<unknown[]> {
+  try {
+    const events = await loadTranscriptEvents({
+      sessionId: params.sessionId,
+      ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
+      ...(params.agentId ? { agentId: params.agentId } : {}),
+      ...(params.config?.session?.store ? { storePath: params.config.session.store } : {}),
+    });
+    if (events.length === 0) {
+      return [];
+    }
+    const entries = [...events] as unknown as Parameters<typeof migrateSessionEntries>[0];
+    migrateSessionEntries(entries);
+    const sessionEntries = entries.filter((entry) => entry.type !== "session");
+    if (sessionEntries.length === 0) {
+      return [];
+    }
+    return projectLatestCliHistoryBoundary(
+      selectSessionTranscriptLeafControlledPath(sessionEntries) ?? sessionEntries,
+    );
+  } catch (error) {
+    cliBackendLog.warn(
+      `cli session history transcript-store load failed: ${formatErrorMessage(error)}`,
+    );
+    return [];
+  }
+}
+
+async function loadCliSessionEntriesFromFile(params: {
   sessionId: string;
   sessionFile: string;
   sessionKey?: string;
