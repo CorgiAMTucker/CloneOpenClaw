@@ -9,7 +9,7 @@ import {
   type SubagentSessionStoreCache,
 } from "./subagent-session-reconciliation.js";
 
-export type FrozenSubagentSweepSessionIdentity = {
+type FrozenSubagentSweepSessionIdentity = {
   sessionId: string;
   lifecycleRevision: string;
 };
@@ -19,7 +19,7 @@ export function isDeleteCleanupReceiptAlreadySessionDeleted(entry: SubagentRunRe
   return entry.cleanup === "delete" && typeof entry.deleteCleanupDispatchedAt === "number";
 }
 
-export function freezeSubagentSweepSessionIdentity(
+function freezeSubagentSweepSessionIdentity(
   childSessionKey: string,
   storeCache: SubagentSessionStoreCache,
 ): FrozenSubagentSweepSessionIdentity | undefined {
@@ -45,7 +45,7 @@ export async function deleteOrMarkMissingSubagentSweepSession(params: {
   });
 }
 
-export async function deleteSubagentSweepSession(params: {
+async function deleteSubagentSweepSession(params: {
   callGateway: typeof callGateway;
   childSessionKey: string;
   identity: FrozenSubagentSweepSessionIdentity;
