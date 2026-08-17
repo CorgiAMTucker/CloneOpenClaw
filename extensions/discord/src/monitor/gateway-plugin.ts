@@ -261,8 +261,6 @@ function createGatewayPlugin(params: {
       // close-path crashes during Discord gateway teardown; the ws transport is
       // already our proxy path and behaves predictably for lifecycle cleanup.
       const WebSocketCtor = params.testing?.webSocketCtor ?? ws.default;
-      // handshakeTimeout rides in the shared base options so direct base-class
-      // constructions get the same CONNECTING bound as factory sockets.
       const socket = new WebSocketCtor(url, {
         ...discordGateway.DISCORD_GATEWAY_WS_CLIENT_OPTIONS,
         ...(params.wsAgent ? { agent: params.wsAgent } : {}),
