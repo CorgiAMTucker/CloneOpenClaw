@@ -54,6 +54,7 @@ type ManagedCommandOptions = {
 
 type RunManagedCommandOptions = ManagedCommandOptions & {
   timeoutMs?: number;
+  timeoutKillGraceMs?: number;
   requireProcessTreeExit?: boolean;
   runTaskkill?: TaskkillRunner;
   onReady?: (child: ChildProcess) => void;
@@ -258,6 +259,7 @@ export async function waitForManagedProcessGroupExit(
  *   platform?: NodeJS.Platform;
  *   comSpec?: string;
  *   timeoutMs?: number;
+ *   timeoutKillGraceMs?: number;
  *   requireProcessTreeExit?: boolean;
  *   runTaskkill?: typeof spawnSync;
  *   onReady?: (child: import("node:child_process").ChildProcess) => void;
@@ -275,6 +277,7 @@ export async function runManagedCommand({
   windowsVerbatimArguments,
   comSpec,
   timeoutMs,
+  timeoutKillGraceMs = 0,
   requireProcessTreeExit = false,
   runTaskkill = spawnSync,
   onReady,
@@ -316,8 +319,12 @@ export async function runManagedCommand({
           clearTimeout(timeoutTimer);
           timeoutTimer = null;
         }
-        if (managedChild.forceKillTimer) {
+        if (
+          managedChild.forceKillTimer &&
+          (!timedOut || processGroupStatus(child.pid) === "dead")
+        ) {
           clearTimeout(managedChild.forceKillTimer);
+          managedChild.forceKillTimer = null;
         }
         if (managedChild.receivedSignal) {
           terminateManagedChild(child, "SIGKILL");
@@ -325,6 +332,12 @@ export async function runManagedCommand({
           return;
         }
         if (timedOut) {
+          // The leader can exit on SIGTERM while descendants keep the process group alive.
+          // In that case, let the grace timer own settlement so it can still force-kill the group.
+          if (managedChild.forceKillTimer) {
+            return;
+          }
+          signalTimeout();
           reject(createManagedCommandTimeoutError(timeoutMs));
           return;
         }
@@ -334,11 +347,22 @@ export async function runManagedCommand({
         timeoutTimer = setTimeout(() => {
           timedOut = true;
           // Shell commands may spawn grandchildren, so timeout cleanup owns the whole tree.
-          timeoutTermination = terminateManagedChild(child, "SIGKILL", {
-            platform,
-            runTaskkill,
-          });
-          signalTimeout();
+          const forceTimeout = () => {
+            timeoutTermination = terminateManagedChild(child, "SIGKILL", {
+              platform,
+              runTaskkill,
+            });
+            signalTimeout();
+          };
+          if (timeoutKillGraceMs > 0 && platform !== "win32") {
+            timeoutTermination = terminateManagedChild(child, "SIGTERM", {
+              platform,
+              runTaskkill,
+            });
+            managedChild.forceKillTimer = setTimeout(forceTimeout, timeoutKillGraceMs);
+          } else {
+            forceTimeout();
+          }
         }, timeoutMs);
       }
     });
@@ -388,6 +412,10 @@ export async function runManagedCommand({
   } finally {
     if (timeoutTimer) {
       clearTimeout(timeoutTimer);
+    }
+    if (managedChild.forceKillTimer) {
+      clearTimeout(managedChild.forceKillTimer);
+      managedChild.forceKillTimer = null;
     }
     removeManagedChild(managedChild);
   }
