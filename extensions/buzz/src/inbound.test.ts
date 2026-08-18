@@ -1,3 +1,5 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import { resolveStableChannelMessageIngress } from "openclaw/plugin-sdk/channel-ingress-runtime";
 // Buzz tests cover inbound room admission, mention gating, and reply delivery.
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
@@ -12,6 +14,22 @@ import {
 } from "./message-event.js";
 import { setBuzzRuntime } from "./runtime.js";
 import type { ResolvedBuzzAccount } from "./types.js";
+
+vi.mock("openclaw/plugin-sdk/channel-inbound", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("openclaw/plugin-sdk/channel-inbound")>();
+  return {
+    ...actual,
+    buildChannelInboundEventContext: vi.fn(actual.buildChannelInboundEventContext),
+  };
+});
+vi.mock("openclaw/plugin-sdk/channel-ingress-runtime", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("openclaw/plugin-sdk/channel-ingress-runtime")>();
+  return {
+    ...actual,
+    resolveStableChannelMessageIngress: vi.fn(actual.resolveStableChannelMessageIngress),
+  };
+});
 
 const ROOM_ID = "b25b8e40-eb1a-43a4-b56b-30a4e16df586";
 const BOT_PUBLIC_KEY = "a".repeat(64);
@@ -107,9 +125,16 @@ describe("handleBuzzInbound", () => {
     expect(firstDispatch(runtime).ctxPayload).toMatchObject({
       WasMentioned: true,
       SenderId: SENDER_PUBLIC_KEY,
-      GroupChannel: ROOM_ID,
+      ChatId: ROOM_ID,
+      NativeChannelId: ROOM_ID,
       GroupSubject: ROOM_ID,
     });
+    expect(firstDispatch(runtime).ctxPayload.GroupChannel).toBeUndefined();
+    const resolverResult = await vi.mocked(resolveStableChannelMessageIngress).mock.results[0]
+      ?.value;
+    expect(vi.mocked(buildChannelInboundEventContext).mock.calls[0]?.[0].channelIngress).toBe(
+      resolverResult,
+    );
   });
 
   it("uses current Buzz labels without changing the stable sender identity", async () => {
@@ -171,9 +196,11 @@ describe("handleBuzzInbound", () => {
     expect(firstDispatch(runtime).ctxPayload).toMatchObject({
       SenderId: SENDER_PUBLIC_KEY,
       SenderName: "Alice",
-      GroupChannel: ROOM_ID,
+      ChatId: ROOM_ID,
+      NativeChannelId: ROOM_ID,
       GroupSubject: "Engineering",
     });
+    expect(firstDispatch(runtime).ctxPayload.GroupChannel).toBeUndefined();
   });
 
   it("accepts a configured text mention when no native p tag is present", async () => {
@@ -297,10 +324,10 @@ describe("handleBuzzInbound", () => {
     await dispatch.delivery.deliver({ text: "  " }, { kind: "final" });
     expect(bus.sendText).not.toHaveBeenCalled();
 
-    await dispatch.delivery.deliver({ text: "threaded reply" }, { kind: "final" });
+    await dispatch.delivery.deliver({ text: "threaded reply to @Alice" }, { kind: "final" });
     expect(bus.sendText).toHaveBeenCalledWith({
       channelId: ROOM_ID,
-      text: "threaded reply",
+      text: "threaded reply to @Alice",
       threadId: "event-root",
       replyToId: "event-reply",
     });

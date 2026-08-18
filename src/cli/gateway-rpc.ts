@@ -42,7 +42,24 @@ export async function callGatewayFromCli(
     expectFinal?: boolean;
     progress?: boolean;
     scopes?: OperatorScope[];
+    sharedStateMode?: "read-only";
   },
+) {
+  return await callGatewayFromCliWithTransport(method, opts, params, extra);
+}
+
+/** Resolve whether CLI Gateway options select the implicit local Gateway. */
+export async function isImplicitLocalGatewayTargetFromCli(opts: GatewayRpcOpts): Promise<boolean> {
+  const runtime = await loadGatewayRpcRuntime();
+  return await runtime.isImplicitLocalGatewayTargetFromCliRuntime(opts);
+}
+
+/** Internal CLI facade for callers that need transport or auth policy overrides. */
+export async function callGatewayFromCliWithTransport(
+  method: string,
+  opts: Parameters<GatewayRpcRuntimeModule["callGatewayFromCliRuntime"]>[1],
+  params?: unknown,
+  extra?: Parameters<GatewayRpcRuntimeModule["callGatewayFromCliRuntime"]>[3],
 ) {
   const runtime = await loadGatewayRpcRuntime();
   return await runtime.callGatewayFromCliRuntime(method, opts, params, extra);

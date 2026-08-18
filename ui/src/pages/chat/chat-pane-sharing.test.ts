@@ -2,14 +2,18 @@
 /* @vitest-environment-options {"url":"http://chat-pane-sharing.test/"} */
 
 import { describe, expect, it, vi } from "vitest";
+import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type {
   GatewaySessionRow,
   SessionMembersListResult,
   SessionVisibility,
+  SessionsListResult,
 } from "../../api/types.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import {
+  createGatewayBrowserClientFixture,
+  createSessionCapabilityFixture,
   createSessionContext,
   createTestChatPane,
   type TestChatPane,
@@ -18,35 +22,73 @@ import type { ChatPageHost } from "./chat-state-host.ts";
 import type { ChatSessionSharingState } from "./components/chat-session-sharing.ts";
 
 type SharingPane = TestChatPane & {
+  loadSessionSharing: (row: GatewaySessionRow, force?: boolean) => Promise<void>;
   sessionSharingCacheKey: (sessionKey: string) => string;
   sessionSharingStates: Map<string, ChatSessionSharingState>;
   setSessionMember: (row: GatewaySessionRow, identityId: string, member: boolean) => Promise<void>;
   setSessionVisibility: (row: GatewaySessionRow, visibility: SessionVisibility) => Promise<void>;
 };
 
-type Deferred<T> = {
-  promise: Promise<T>;
-  reject: (error: unknown) => void;
-  resolve: (value: T) => void;
-};
+const SHARING_METHODS = [
+  "session.visibility.set",
+  "session.members.list",
+  "session.members.add",
+  "session.members.remove",
+];
 
-function createDeferred<T>(): Deferred<T> {
-  let resolve!: (value: T) => void;
-  let reject!: (error: unknown) => void;
-  const promise = new Promise<T>((nextResolve, nextReject) => {
-    resolve = nextResolve;
-    reject = nextReject;
-  });
-  return { promise, reject, resolve };
+function setSharingAuthorization(
+  pane: SharingPane,
+  params: {
+    methods?: string[];
+    phase?: "connected" | "reconnecting";
+    scopes?: string[];
+  } = {},
+): void {
+  const snapshot = pane.context.gateway.snapshot;
+  snapshot.phase = params.phase ?? "connected";
+  snapshot.hello = {
+    ...snapshot.hello,
+    auth: {
+      role: "operator",
+      scopes: params.scopes ?? ["operator.admin"],
+    },
+    features: {
+      ...snapshot.hello?.features,
+      methods: params.methods ?? SHARING_METHODS,
+    },
+  } as typeof snapshot.hello;
+}
+
+function createSharingTestChatPane(params: Parameters<typeof createTestChatPane>[0]) {
+  const result = createTestChatPane(params);
+  setSharingAuthorization(result.pane as SharingPane);
+  result.state.sessionsResult = sharingSessionsResult(sessionRow());
+  result.state.sessionsResultAgentId = "main";
+  return result;
 }
 
 function sessionRow(): GatewaySessionRow {
   return {
     key: "agent:main:current",
     kind: "direct",
+    sessionId: "session-current",
     updatedAt: 1,
     visibility: "draft",
     sharingRole: "owner",
+  };
+}
+
+function sharingSessionsResult(row: GatewaySessionRow): SessionsListResult {
+  return {
+    ts: 1,
+    path: "",
+    count: 1,
+    defaults: {
+      modelProvider: null,
+      model: null,
+      contextTokens: null,
+    },
+    sessions: [row],
   };
 }
 
@@ -68,6 +110,7 @@ function replaceConnection(
 ): void {
   pane.connectionGeneration += 1;
   pane.context = createSessionContext(client, sessions);
+  setSharingAuthorization(pane);
   pane.state = state;
   state.client = client;
   state.connected = true;
@@ -81,10 +124,10 @@ function installReplacementConnection(
   row: GatewaySessionRow,
 ) {
   const request = vi.fn();
-  const sessions = {
+  const sessions = createSessionCapabilityFixture({
     refreshReplacement: vi.fn(),
-  } as unknown as SessionCapability;
-  replaceConnection(pane, state, { request } as unknown as GatewayBrowserClient, sessions);
+  });
+  replaceConnection(pane, state, createGatewayBrowserClientFixture({ request }), sessions);
   const cacheKey = pane.sessionSharingCacheKey(row.key);
   const sharingState: ChatSessionSharingState = {
     loading: false,
@@ -108,6 +151,211 @@ const mutations = [
   },
 ] as const;
 
+describe("chat pane sharing authorization", () => {
+  it("allows read-scoped owners to load sharing data but not mutate it", async () => {
+    const row = sessionRow();
+    const request = vi.fn(async (method: string) => {
+      if (method === "session.members.list") {
+        return sharingResult(row);
+      }
+      throw new Error(`unexpected request: ${method}`);
+    });
+    const sessions = createSessionCapabilityFixture({
+      refreshReplacement: vi.fn(),
+    });
+    const { pane: testPane } = createSharingTestChatPane({
+      client: createGatewayBrowserClientFixture({ request }),
+      sessions,
+    });
+    const pane = testPane as SharingPane;
+    setSharingAuthorization(pane, { scopes: ["operator.read"] });
+
+    await pane.loadSessionSharing(row);
+    await pane.setSessionVisibility(row, "shared");
+    await pane.setSessionMember(row, "identity-alice", true);
+
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledWith(
+      "session.members.list",
+      expect.objectContaining({ sessionKey: row.key }),
+    );
+    expect(sessions.refreshReplacement).not.toHaveBeenCalled();
+  });
+
+  it("allows write and admin scoped owners to mutate sharing", async () => {
+    for (const scope of ["operator.write", "operator.admin"]) {
+      const row = sessionRow();
+      const request = vi.fn(async (method: string) => {
+        if (method === "session.members.list") {
+          return sharingResult(row);
+        }
+        return {};
+      });
+      const sessions = createSessionCapabilityFixture({
+        refreshReplacement: vi.fn(async () => undefined),
+      });
+      const { pane: testPane } = createSharingTestChatPane({
+        client: createGatewayBrowserClientFixture({ request }),
+        sessions,
+      });
+      const pane = testPane as SharingPane;
+      setSharingAuthorization(pane, { scopes: [scope] });
+
+      await pane.setSessionVisibility(row, "shared");
+      await pane.setSessionMember(row, "identity-alice", true);
+
+      expect(request).toHaveBeenCalledWith(
+        "session.visibility.set",
+        expect.objectContaining({ sessionKey: row.key }),
+      );
+      expect(request).toHaveBeenCalledWith(
+        "session.members.add",
+        expect.objectContaining({ sessionKey: row.key }),
+      );
+    }
+  });
+
+  it("refuses sharing requests for non-managers and disconnected snapshots", async () => {
+    for (const authorization of [
+      { row: { ...sessionRow(), sharingRole: "member" as const } },
+      { row: sessionRow(), phase: "reconnecting" as const },
+    ]) {
+      const request = vi.fn();
+      const sessions = createSessionCapabilityFixture({
+        refreshReplacement: vi.fn(),
+      });
+      const { pane: testPane } = createSharingTestChatPane({
+        client: createGatewayBrowserClientFixture({ request }),
+        sessions,
+      });
+      const pane = testPane as SharingPane;
+      setSharingAuthorization(pane, {
+        phase: authorization.phase,
+        scopes: ["operator.admin"],
+      });
+
+      await pane.loadSessionSharing(authorization.row);
+      await pane.setSessionVisibility(authorization.row, "shared");
+      await pane.setSessionMember(authorization.row, "identity-alice", true);
+
+      expect(request).not.toHaveBeenCalled();
+      expect(sessions.refreshReplacement).not.toHaveBeenCalled();
+    }
+  });
+
+  it("refuses explicitly unadvertised sharing methods", async () => {
+    const row = sessionRow();
+    const request = vi.fn(async () => sharingResult(row));
+    const sessions = createSessionCapabilityFixture({
+      refreshReplacement: vi.fn(),
+    });
+    const { pane: testPane } = createSharingTestChatPane({
+      client: createGatewayBrowserClientFixture({ request }),
+      sessions,
+    });
+    const pane = testPane as SharingPane;
+    setSharingAuthorization(pane, {
+      methods: ["session.members.list"],
+      scopes: ["operator.admin"],
+    });
+
+    await pane.loadSessionSharing(row);
+    await pane.setSessionVisibility(row, "shared");
+    await pane.setSessionMember(row, "identity-alice", true);
+
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledWith(
+      "session.members.list",
+      expect.objectContaining({ sessionKey: row.key }),
+    );
+  });
+
+  it.each([
+    {
+      name: "a replacement session",
+      current: { ...sessionRow(), sessionId: "session-replacement" },
+    },
+    {
+      name: "a current non-manager role",
+      current: { ...sessionRow(), sharingRole: "member" as const },
+    },
+  ])("refuses callbacks retained from $name", async ({ current }) => {
+    const request = vi.fn();
+    const sessions = createSessionCapabilityFixture({
+      refreshReplacement: vi.fn(),
+    });
+    const { pane: testPane, state } = createSharingTestChatPane({
+      client: createGatewayBrowserClientFixture({ request }),
+      sessions,
+    });
+    const pane = testPane as SharingPane;
+    const stale = sessionRow();
+    state.sessionsResult = sharingSessionsResult(current);
+
+    await pane.loadSessionSharing(stale);
+    await pane.setSessionVisibility(stale, "shared");
+    await pane.setSessionMember(stale, "identity-alice", true);
+
+    expect(request).not.toHaveBeenCalled();
+    expect(sessions.refreshReplacement).not.toHaveBeenCalled();
+  });
+
+  it("releases a stale same-key sharing load for the replacement session", async () => {
+    const stale = sessionRow();
+    const replacement = { ...sessionRow(), sessionId: "session-replacement" };
+    const listed = createDeferred<SessionMembersListResult>();
+    const request = vi.fn((method: string) => {
+      if (method !== "session.members.list") {
+        throw new Error(`unexpected request: ${method}`);
+      }
+      return request.mock.calls.length === 1
+        ? listed.promise
+        : Promise.resolve(sharingResult(replacement));
+    });
+    const sessions = createSessionCapabilityFixture({
+      refreshReplacement: vi.fn(),
+    });
+    const { pane: testPane, state } = createSharingTestChatPane({
+      client: createGatewayBrowserClientFixture({ request }),
+      sessions,
+    });
+    const pane = testPane as SharingPane;
+    const pending = pane.loadSessionSharing(stale);
+    state.sessionsResult = sharingSessionsResult(replacement);
+    listed.resolve(sharingResult(stale));
+    await pending;
+
+    expect(pane.sessionSharingStates.has(pane.sessionSharingCacheKey(stale.key))).toBe(false);
+
+    await pane.loadSessionSharing(replacement);
+
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(pane.sessionSharingStates.get(pane.sessionSharingCacheKey(replacement.key))).toEqual({
+      loading: false,
+      result: sharingResult(replacement),
+    });
+  });
+
+  it("drops a sharing load failure after leaving and returning", async () => {
+    const row = sessionRow();
+    const listed = createDeferred<SessionMembersListResult>();
+    const request = vi.fn(() => listed.promise);
+    const { pane: testPane } = createSharingTestChatPane({
+      client: createGatewayBrowserClientFixture({ request }),
+      sessions: createSessionCapabilityFixture(),
+    });
+    const pane = testPane as SharingPane;
+    const pending = pane.loadSessionSharing(row);
+    pane.presented = false;
+    pane.presented = true;
+
+    listed.reject(new Error("stale sharing load failed"));
+    await pending;
+
+    expect(pane.sessionSharingStates.get(pane.sessionSharingCacheKey(row.key))).toBeUndefined();
+  });
+});
+
 describe.each(mutations)("chat pane $name mutation connection ownership", (mutation) => {
   it.each(["resolve", "reject"] as const)(
     "drops a stale mutation when the previous connection later %s",
@@ -119,11 +367,11 @@ describe.each(mutations)("chat pane $name mutation connection ownership", (mutat
         }
         return response.promise;
       });
-      const oldSessions = {
+      const oldSessions = createSessionCapabilityFixture({
         refreshReplacement: vi.fn(),
-      } as unknown as SessionCapability;
-      const { pane: testPane, state } = createTestChatPane({
-        client: { request: oldRequest } as unknown as GatewayBrowserClient,
+      });
+      const { pane: testPane, state } = createSharingTestChatPane({
+        client: createGatewayBrowserClientFixture({ request: oldRequest }),
         sessions: oldSessions,
       });
       const pane = testPane as SharingPane;
@@ -146,8 +394,131 @@ describe.each(mutations)("chat pane $name mutation connection ownership", (mutat
       expect(replacement.request).not.toHaveBeenCalled();
       expect(replacement.sessions.refreshReplacement).not.toHaveBeenCalled();
       expect(pane.sessionSharingStates.get(replacement.cacheKey)).toBe(replacement.sharingState);
+      expect(state.lastError).toBeNull();
+      expect(state.chatError).toBeNull();
     },
   );
+
+  it.each(["resolve", "reject"] as const)(
+    "drops a stale same-key mutation when the replaced session later %s",
+    async (completion) => {
+      const response = createDeferred<unknown>();
+      const request = vi.fn((method: string) => {
+        if (method !== mutation.method) {
+          throw new Error(`unexpected request: ${method}`);
+        }
+        return response.promise;
+      });
+      const sessions = createSessionCapabilityFixture({
+        refreshReplacement: vi.fn(),
+      });
+      const { pane: testPane, state } = createSharingTestChatPane({
+        client: createGatewayBrowserClientFixture({ request }),
+        sessions,
+      });
+      const pane = testPane as SharingPane;
+      const stale = sessionRow();
+      const pending = mutation.invoke(pane, stale);
+      expect(request).toHaveBeenCalledWith(
+        mutation.method,
+        expect.objectContaining({ sessionKey: stale.key }),
+      );
+
+      const replacement = { ...stale, sessionId: "session-replacement" };
+      state.sessionsResult = sharingSessionsResult(replacement);
+      const cacheKey = pane.sessionSharingCacheKey(replacement.key);
+      const replacementState: ChatSessionSharingState = {
+        loading: false,
+        result: sharingResult(replacement),
+      };
+      pane.sessionSharingStates = new Map([[cacheKey, replacementState]]);
+
+      if (completion === "resolve") {
+        response.resolve({});
+      } else {
+        response.reject(new Error("stale mutation failed"));
+      }
+      await pending;
+
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(sessions.refreshReplacement).not.toHaveBeenCalled();
+      expect(pane.sessionSharingStates.get(cacheKey)).toBe(replacementState);
+      expect(state.lastError).toBeNull();
+      expect(state.chatError).toBeNull();
+    },
+  );
+
+  it("keeps a previous-session failure out of the newly selected session", async () => {
+    const response = createDeferred<unknown>();
+    const request = vi.fn((method: string) => {
+      if (method !== mutation.method) {
+        throw new Error(`unexpected request: ${method}`);
+      }
+      return response.promise;
+    });
+    const sessions = createSessionCapabilityFixture({
+      refreshReplacement: vi.fn(),
+    });
+    const { pane: testPane, state } = createSharingTestChatPane({
+      client: createGatewayBrowserClientFixture({ request }),
+      sessions,
+    });
+    const pane = testPane as SharingPane;
+    const previous = sessionRow();
+    const selected = {
+      ...sessionRow(),
+      key: "agent:main:selected",
+      sessionId: "session-selected",
+    };
+    state.sessionsResult = {
+      ...sharingSessionsResult(previous),
+      count: 2,
+      sessions: [previous, selected],
+    };
+    const pending = mutation.invoke(pane, previous);
+    state.sessionKey = selected.key;
+
+    response.reject(new Error(`${mutation.name} failed after session switch`));
+    await pending;
+
+    expect(pane.sessionSharingStates.get(pane.sessionSharingCacheKey(previous.key))).toMatchObject({
+      loading: false,
+      error: `${mutation.name} failed after session switch`,
+    });
+    expect(state.lastError).toBeNull();
+    expect(state.chatError).toBeNull();
+    expect(sessions.refreshReplacement).not.toHaveBeenCalled();
+  });
+
+  it("drops a failure after leaving and returning to the retained pane", async () => {
+    const response = createDeferred<unknown>();
+    const request = vi.fn((method: string) => {
+      if (method !== mutation.method) {
+        throw new Error(`unexpected request: ${method}`);
+      }
+      return response.promise;
+    });
+    const sessions = createSessionCapabilityFixture({
+      refreshReplacement: vi.fn(),
+    });
+    const { pane: testPane, state } = createSharingTestChatPane({
+      client: createGatewayBrowserClientFixture({ request }),
+      sessions,
+    });
+    const pane = testPane as SharingPane;
+    const row = sessionRow();
+    const pending = mutation.invoke(pane, row);
+    pane.presented = false;
+    pane.presented = true;
+
+    response.reject(new Error(`stale ${mutation.name} failed`));
+    await pending;
+
+    expect(pane.sessionSharingStates.get(pane.sessionSharingCacheKey(row.key))).toBeUndefined();
+    expect(state.lastError).toBeNull();
+    expect(state.chatError).toBeNull();
+    expect(sessions.refreshReplacement).not.toHaveBeenCalled();
+  });
 
   it("preserves the current connection failure in the sharing cache", async () => {
     const request = vi.fn(async (method: string) => {
@@ -156,11 +527,11 @@ describe.each(mutations)("chat pane $name mutation connection ownership", (mutat
       }
       throw new Error(`unexpected request: ${method}`);
     });
-    const sessions = {
+    const sessions = createSessionCapabilityFixture({
       refreshReplacement: vi.fn(),
-    } as unknown as SessionCapability;
-    const { pane: testPane } = createTestChatPane({
-      client: { request } as unknown as GatewayBrowserClient,
+    });
+    const { pane: testPane, state } = createSharingTestChatPane({
+      client: createGatewayBrowserClientFixture({ request }),
       sessions,
     });
     const pane = testPane as SharingPane;
@@ -170,8 +541,10 @@ describe.each(mutations)("chat pane $name mutation connection ownership", (mutat
 
     expect(pane.sessionSharingStates.get(pane.sessionSharingCacheKey(row.key))).toMatchObject({
       loading: false,
-      error: `Error: ${mutation.name} failed`,
+      error: `${mutation.name} failed`,
     });
+    expect(state.lastError).toBe(`${mutation.name} failed`);
+    expect(state.chatError).toBe(state.lastError);
     expect(sessions.refreshReplacement).not.toHaveBeenCalled();
   });
 });
@@ -180,18 +553,18 @@ describe("chat pane sharing mutation phase ownership", () => {
   it.each(["resolve", "reject"] as const)(
     "drops a stale visibility session refresh when it later %s",
     async (completion) => {
-      const refreshed = createDeferred<void>();
+      const refreshed = createDeferred();
       const request = vi.fn(async (method: string) => {
         if (method === "session.visibility.set") {
           return {};
         }
         throw new Error(`unexpected old-connection request: ${method}`);
       });
-      const oldSessions = {
+      const oldSessions = createSessionCapabilityFixture({
         refreshReplacement: vi.fn(() => refreshed.promise),
-      } as unknown as SessionCapability;
-      const { pane: testPane, state } = createTestChatPane({
-        client: { request } as unknown as GatewayBrowserClient,
+      });
+      const { pane: testPane, state } = createSharingTestChatPane({
+        client: createGatewayBrowserClientFixture({ request }),
         sessions: oldSessions,
       });
       const pane = testPane as SharingPane;
@@ -229,11 +602,11 @@ describe("chat pane sharing mutation phase ownership", () => {
           }
           throw new Error(`unexpected old-connection request: ${requestMethod}`);
         });
-        const oldSessions = {
+        const oldSessions = createSessionCapabilityFixture({
           refreshReplacement: vi.fn(async () => undefined),
-        } as unknown as SessionCapability;
-        const { pane: testPane, state } = createTestChatPane({
-          client: { request } as unknown as GatewayBrowserClient,
+        });
+        const { pane: testPane, state } = createSharingTestChatPane({
+          client: createGatewayBrowserClientFixture({ request }),
           sessions: oldSessions,
         });
         const pane = testPane as SharingPane;
@@ -263,7 +636,7 @@ describe("chat pane sharing mutation phase ownership", () => {
   });
 
   it("drops a stale member session refresh failure", async () => {
-    const refreshed = createDeferred<void>();
+    const refreshed = createDeferred();
     const row = sessionRow();
     const request = vi.fn(async (method: string) => {
       if (method === "session.members.list") {
@@ -274,11 +647,11 @@ describe("chat pane sharing mutation phase ownership", () => {
       }
       throw new Error(`unexpected old-connection request: ${method}`);
     });
-    const oldSessions = {
+    const oldSessions = createSessionCapabilityFixture({
       refreshReplacement: vi.fn(() => refreshed.promise),
-    } as unknown as SessionCapability;
-    const { pane: testPane, state } = createTestChatPane({
-      client: { request } as unknown as GatewayBrowserClient,
+    });
+    const { pane: testPane, state } = createSharingTestChatPane({
+      client: createGatewayBrowserClientFixture({ request }),
       sessions: oldSessions,
     });
     const pane = testPane as SharingPane;
@@ -308,13 +681,13 @@ describe("chat pane current sharing mutation refresh order", () => {
       }
       return {};
     });
-    const sessions = {
+    const sessions = createSessionCapabilityFixture({
       refreshReplacement: vi.fn(async () => {
         calls.push("sessions.refreshReplacement");
       }),
-    } as unknown as SessionCapability;
-    const { pane: testPane } = createTestChatPane({
-      client: { request } as unknown as GatewayBrowserClient,
+    });
+    const { pane: testPane } = createSharingTestChatPane({
+      client: createGatewayBrowserClientFixture({ request }),
       sessions,
     });
     const pane = testPane as SharingPane;
@@ -341,13 +714,13 @@ describe("chat pane current sharing mutation refresh order", () => {
       }
       return {};
     });
-    const sessions = {
+    const sessions = createSessionCapabilityFixture({
       refreshReplacement: vi.fn(async () => {
         calls.push("sessions.refreshReplacement");
       }),
-    } as unknown as SessionCapability;
-    const { pane: testPane } = createTestChatPane({
-      client: { request } as unknown as GatewayBrowserClient,
+    });
+    const { pane: testPane } = createSharingTestChatPane({
+      client: createGatewayBrowserClientFixture({ request }),
       sessions,
     });
     const pane = testPane as SharingPane;

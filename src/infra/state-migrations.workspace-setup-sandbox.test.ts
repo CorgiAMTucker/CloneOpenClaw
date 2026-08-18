@@ -13,7 +13,7 @@ import {
 } from "../agents/workspace-state-store.js";
 import {
   listSessionEntryKeysReadOnly,
-  upsertSessionEntry,
+  upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
@@ -41,7 +41,9 @@ describe("sandbox workspace Doctor migration", () => {
   });
 
   function setup() {
-    const homeDir = tempDirs.make("openclaw-sandbox-workspace-migration-home-");
+    // macOS os.tmpdir() is a /var -> /private/var symlink; prod resolvers return
+    // canonical paths, so expectations must build from the realpathed root.
+    const homeDir = fs.realpathSync(tempDirs.make("openclaw-sandbox-workspace-migration-home-"));
     const stateDir = path.join(homeDir, ".openclaw");
     const workspaceDir = path.join(homeDir, "workspace");
     fs.mkdirSync(workspaceDir, { recursive: true });
@@ -59,7 +61,7 @@ describe("sandbox workspace Doctor migration", () => {
   async function registerSandboxSession(sessionKey: string) {
     const agentId = parseAgentSessionKey(sessionKey)?.agentId ?? "main";
     const sessionHash = createHash("sha256").update(sessionKey).digest("hex").slice(0, 12);
-    await upsertSessionEntry(
+    await upsertSessionEntryCore(
       { agentId, env: process.env, sessionKey },
       { sessionId: `workspace-migration-proof-${sessionHash}`, updatedAt: 1 },
     );

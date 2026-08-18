@@ -1,4 +1,5 @@
 import { emitTrustedDiagnosticEvent } from "openclaw/plugin-sdk/diagnostic-runtime";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
   CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS,
   closeCodexStartupClientBestEffort,
@@ -59,13 +60,15 @@ export function createCodexAttemptTurnState(resources: CodexAttemptResources) {
     turnWatchTimeoutDetails: undefined as Record<string, unknown> | undefined,
     turnCompletionIdleTimeoutMessage: undefined as string | undefined,
     clientClosedPromptError: undefined as string | undefined,
+    clientClosedDiagnostic: undefined as string | undefined,
     clientClosedAbort: false,
     shouldDelayNativeHookRelayUnregister: false,
     lifecycleStarted: false,
     lifecycleTerminalEmitted: false,
-    resolveCompletion: undefined as (() => void) | undefined,
     nativeHookRelayLastRenewedAt: 0,
     activeAppServerTurnRequests: 0,
+    // Requests without their own deadline must leave the attempt watchdog armed.
+    activeAppServerTurnRequestsWithoutTimeout: 0,
     unsettledFinalizationHookCount: 0,
     rejectedFinalizationHookAssistant: undefined as { itemId?: string } | undefined,
     turnCrossedToolHandoff: false,
@@ -79,9 +82,7 @@ export function createCodexAttemptTurnState(resources: CodexAttemptResources) {
     terminalDynamicToolReleaseCheckScheduled: false,
     currentTurnHadNonTerminalDynamicToolResult: false,
   };
-  const completion = new Promise<void>((resolve) => {
-    state.resolveCompletion = resolve;
-  });
+  const { promise: completion, resolve: resolveCompletion } = createDeferred<void>();
   const turnCompletionIdleTimeoutMs = resolveCodexTurnCompletionIdleTimeoutMs(
     options.turnCompletionIdleTimeoutMs ?? appServer.turnCompletionIdleTimeoutMs,
   );
@@ -110,6 +111,32 @@ export function createCodexAttemptTurnState(resources: CodexAttemptResources) {
   const turnIdRef: { current?: string } = {};
   const userInputBridgeRef: { current?: ReturnType<typeof createCodexUserInputBridge> } = {};
   const steeringQueueRef: { current?: ReturnType<typeof createCodexSteeringQueue> } = {};
+  const completeTurn = () => {
+    if (state.completed) {
+      return;
+    }
+    state.completed = true;
+    steeringQueueRef.current?.cancel();
+    turnWatches.clearAllTimers();
+    resolveCompletion();
+  };
+  const interruptTurn = async (
+    turnId: string,
+    completionOptions?: { locallyCompleted?: boolean; timeoutMs?: number },
+  ) => {
+    if (completionOptions?.locallyCompleted) {
+      state.localCompletionRequested = true;
+    }
+    const completed = await interruptCodexTurnAndWaitBestEffort(resourceState.client, {
+      threadId: resourceState.thread.threadId,
+      turnId,
+      timeoutMs: completionOptions?.timeoutMs,
+    });
+    if (!completed) {
+      await closeCodexStartupClientBestEffort(resourceState.client);
+    }
+    return completed;
+  };
   const renewNativeHookRelayForTurnProgress = () => {
     if (!resourceState.nativeHookRelay || options.nativeHookRelay?.ttlMs !== undefined) {
       return;
@@ -139,6 +166,8 @@ export function createCodexAttemptTurnState(resources: CodexAttemptResources) {
     isCompleted: () => state.completed,
     isTerminalTurnNotificationQueued: () => state.terminalTurnNotificationQueued,
     getActiveAppServerTurnRequests: () => state.activeAppServerTurnRequests,
+    getActiveAppServerTurnRequestsWithoutTimeout: () =>
+      state.activeAppServerTurnRequestsWithoutTimeout,
     getActiveTurnItemCount: () => activeTurnItemIds.size,
     getActiveCompletionBlockerItemCount: () => activeCompletionBlockerItemIds.size,
     getActiveFinalizationHookCount: () => state.unsettledFinalizationHookCount,
@@ -149,14 +178,8 @@ export function createCodexAttemptTurnState(resources: CodexAttemptResources) {
     turnAttemptIdleTimeoutMs,
     turnTerminalIdleTimeoutMs,
     interruptTimeoutMs: CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS,
-    onInterruptTurn: async (input) => {
-      state.localCompletionRequested = true;
-      const completed = await interruptCodexTurnAndWaitBestEffort(resourceState.client, input);
-      if (!completed) {
-        await closeCodexStartupClientBestEffort(resourceState.client);
-      }
-      return completed;
-    },
+    onInterruptTurn: ({ turnId, timeoutMs }) =>
+      interruptTurn(turnId, { locallyCompleted: true, timeoutMs }),
     onTimeout: (timeout) => {
       state.timedOut = true;
       state.turnCompletionIdleTimedOut = true;
@@ -167,13 +190,10 @@ export function createCodexAttemptTurnState(resources: CodexAttemptResources) {
       state.turnWatchTimeoutDetails = timeout.details;
       state.turnCompletionIdleTimeoutMessage =
         "codex app-server turn idle timed out waiting for turn/completed";
+      projectorRef.current?.markTimedOut();
     },
-    onMarkTimedOut: () => projectorRef.current?.markTimedOut(),
     onAbort: (reason) => runAbortController.abort(reason),
-    onCompleted: () => {
-      state.completed = true;
-    },
-    onResolveCompletion: () => state.resolveCompletion?.(),
+    onCompleted: completeTurn,
     onRecordEvent: (name, fields) => trajectoryRecorder?.recordEvent(name, fields),
     onAttemptProgress: (reason) => {
       renewNativeHookRelayForTurnProgress();
@@ -211,6 +231,8 @@ export function createCodexAttemptTurnState(resources: CodexAttemptResources) {
     turnIdRef,
     userInputBridgeRef,
     steeringQueueRef,
+    completeTurn,
+    interruptTurn,
     renewNativeHookRelayForTurnProgress,
     turnWatches,
   };

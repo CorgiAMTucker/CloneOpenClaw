@@ -1,5 +1,5 @@
 import { isSettingsNavigationRoute } from "../app-navigation.ts";
-import { routeIdFromPath, type RouteId } from "../app-route-paths.ts";
+import { isSessionRouteId, routeIdFromPath, type RouteId } from "../app-route-paths.ts";
 import {
   COMMAND_PALETTE_OPEN_EVENT,
   COMMAND_PALETTE_TARGET_EVENT,
@@ -13,13 +13,16 @@ import type { OpenClawModalDialog } from "../components/modal-dialog.ts";
 import {
   BROWSER_PANEL_TOGGLE_EVENT,
   CUSTODIAN_PANEL_TOGGLE_EVENT,
+  DESKTOP_PANEL_TOGGLE_EVENT,
   isTerminalPanelShortcut,
   TERMINAL_PANEL_TOGGLE_EVENT,
   type PanelToggleElement,
 } from "../components/panel-toggle-contract.ts";
+import { rememberSessionPanelToggle } from "../components/session-panel-toggle-buffer.ts";
 import type { BoardFace } from "../lib/board/settings.ts";
-import { isGatewayMethodAdvertised } from "../lib/gateway-methods.ts";
+import { canCallGatewayMethod, isGatewayMethodAdvertised } from "../lib/gateway-methods.ts";
 import { resolveAsciiShortcutKey } from "../lib/keyboard-shortcuts.ts";
+import { readSessionMethodAccess } from "../lib/session-method-access.ts";
 import { isTerminalAvailable } from "../lib/terminal-availability.ts";
 import type { ShellRouteState } from "./app-host-route-state.ts";
 import type { ApplicationContext, ApplicationNavigationOptions } from "./context.ts";
@@ -51,17 +54,29 @@ export function isBrowserPanelAvailable(
   );
 }
 
+export function isDesktopPanelAvailable(
+  snapshot: ApplicationContext["gateway"]["snapshot"],
+): boolean {
+  return (
+    snapshot.phase === "connected" &&
+    hasOperatorAdminAccess(snapshot.hello?.auth ?? null) &&
+    isGatewayMethodAdvertised(snapshot, "desktop.observe") === true
+  );
+}
+
 export interface ShellChromeHost extends HTMLElement {
   readonly context: ApplicationContext<RouteId> | undefined;
+  readonly activeSessionKey: string;
   readonly onboardingMode: boolean;
   readonly updateComplete: Promise<boolean>;
   readonly commandPaletteElement: OptionalCustomElement;
   readonly terminalPanelElement: OptionalCustomElement;
   readonly browserPanelElement: OptionalCustomElement;
+  readonly desktopPanelElement: OptionalCustomElement;
   readonly custodianPanelElement: OptionalCustomElement;
   readonly execApprovalElement: OptionalCustomElement;
   readonly commandPalette: CommandPaletteElement | undefined;
-  readonly approvalOverlay: (HTMLElement & { show(): void }) | undefined;
+  readonly approvalOverlay: (HTMLElement & { show(): void; dialogOpen?: boolean }) | undefined;
   routeState: ShellRouteState;
   navDrawerOpen: boolean;
   desktopNavigationExpanded: boolean;
@@ -83,6 +98,14 @@ export interface ShellChromeHost extends HTMLElement {
 export class ShellChromeOwner {
   constructor(private readonly host: ShellChromeHost) {}
 
+  private isSessionRoute(): boolean {
+    const locationRouteId = routeIdFromPath(
+      globalThis.location?.pathname ?? "",
+      this.host.context?.basePath ?? "",
+    );
+    return isSessionRouteId(locationRouteId ?? this.host.routeState.routeId);
+  }
+
   connect(): void {
     const host = this.host;
     host.nativeHistoryState = readNativeHistoryState();
@@ -102,6 +125,7 @@ export class ShellChromeOwner {
     window.addEventListener("openclaw:native-navigate", this.handleNativeNavigate);
     window.addEventListener(TERMINAL_PANEL_TOGGLE_EVENT, this.handleDeferredTerminalToggle);
     window.addEventListener(BROWSER_PANEL_TOGGLE_EVENT, this.handleDeferredBrowserToggle);
+    window.addEventListener(DESKTOP_PANEL_TOGGLE_EVENT, this.handleDeferredDesktopToggle);
     window.addEventListener(CUSTODIAN_PANEL_TOGGLE_EVENT, this.handleDeferredCustodianToggle);
   }
 
@@ -122,6 +146,7 @@ export class ShellChromeOwner {
     window.removeEventListener("openclaw:native-navigate", this.handleNativeNavigate);
     window.removeEventListener(TERMINAL_PANEL_TOGGLE_EVENT, this.handleDeferredTerminalToggle);
     window.removeEventListener(BROWSER_PANEL_TOGGLE_EVENT, this.handleDeferredBrowserToggle);
+    window.removeEventListener(DESKTOP_PANEL_TOGGLE_EVENT, this.handleDeferredDesktopToggle);
     window.removeEventListener(CUSTODIAN_PANEL_TOGGLE_EVENT, this.handleDeferredCustodianToggle);
   }
 
@@ -235,11 +260,20 @@ export class ShellChromeOwner {
       host.pendingNativeNewSession = true;
       return;
     }
+    if (
+      !readSessionMethodAccess(context.gateway.snapshot, {
+        method: "sessions.create",
+        params: {},
+      }).allowed
+    ) {
+      return;
+    }
     host.openNewSession(context.agentSelection.state.selectedId ?? "");
   };
 
   readonly handleNativeNavigate = (event: Event): void => {
-    const path = (event as CustomEvent<{ path?: unknown }>).detail?.path;
+    const detail = (event as CustomEvent<{ path?: unknown; search?: unknown }>).detail;
+    const path = detail?.path;
     const schemeCandidate = typeof path === "string" ? path.slice(1) : "";
     if (
       typeof path !== "string" ||
@@ -255,6 +289,13 @@ export class ShellChromeOwner {
       return;
     }
     event.preventDefault();
+    // Native callers may request route chrome via a query (e.g. the macOS
+    // onboarding handoff lands on /custodian?onboarding=1).
+    const search = detail?.search;
+    if (typeof search === "string" && search.startsWith("?") && !search.includes("#")) {
+      this.host.navigate(routeId, { search });
+      return;
+    }
     this.host.navigate(routeId);
   };
 
@@ -324,7 +365,11 @@ export class ShellChromeOwner {
       this.togglePalette();
       return;
     }
-    if (!isOptionalElementDefined(host.terminalPanelElement) && isTerminalPanelShortcut(event)) {
+    if (
+      !isSessionRouteId(host.routeState.routeId) &&
+      !isOptionalElementDefined(host.terminalPanelElement) &&
+      isTerminalPanelShortcut(event)
+    ) {
       event.preventDefault();
       this.handleDeferredTerminalToggle(new CustomEvent(TERMINAL_PANEL_TOGGLE_EVENT));
       return;
@@ -366,7 +411,7 @@ export class ShellChromeOwner {
     if (
       host.commandPalette?.isOpen ||
       overlaySnapshot?.devicePairSetupOpen ||
-      (overlaySnapshot?.approvalQueue.length ?? 0) > 0 ||
+      host.approvalOverlay?.dialogOpen === true ||
       document.querySelector("dialog[open]")
     ) {
       return true;
@@ -443,6 +488,10 @@ export class ShellChromeOwner {
 
   readonly handleDeferredTerminalToggle = (event: Event): void => {
     const host = this.host;
+    if (this.isSessionRoute()) {
+      rememberSessionPanelToggle("terminal", event);
+      return;
+    }
     if (isOptionalElementDefined(host.terminalPanelElement)) {
       return;
     }
@@ -459,6 +508,10 @@ export class ShellChromeOwner {
 
   readonly handleDeferredBrowserToggle = (event: Event): void => {
     const host = this.host;
+    if (this.isSessionRoute()) {
+      rememberSessionPanelToggle("browser", event);
+      return;
+    }
     if (isOptionalElementDefined(host.browserPanelElement)) {
       return;
     }
@@ -468,13 +521,30 @@ export class ShellChromeOwner {
     }
   };
 
+  readonly handleDeferredDesktopToggle = (event: Event): void => {
+    const host = this.host;
+    if (this.isSessionRoute()) {
+      rememberSessionPanelToggle("desktop", event);
+      return;
+    }
+    const context = host.context;
+    if (!context || !isDesktopPanelAvailable(context.gateway.snapshot)) {
+      event.stopImmediatePropagation();
+      return;
+    }
+    if (isOptionalElementDefined(host.desktopPanelElement)) {
+      return;
+    }
+    this.deliverPanelEventAfterLoad(host.desktopPanelElement, event);
+  };
+
   readonly handleDeferredCustodianToggle = (event: Event): void => {
     const host = this.host;
     if (isOptionalElementDefined(host.custodianPanelElement)) {
       return;
     }
     const snapshot = host.context?.gateway?.snapshot;
-    if (snapshot && isGatewayMethodAdvertised(snapshot, "openclaw.chat") === true) {
+    if (canCallGatewayMethod(snapshot, "openclaw.chat", "operator.admin")) {
       this.deliverPanelEventAfterLoad(host.custodianPanelElement, event);
     }
   };

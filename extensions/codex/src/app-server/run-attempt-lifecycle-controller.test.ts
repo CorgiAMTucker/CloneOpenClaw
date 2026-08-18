@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { interruptCodexTurnAndWaitBestEffort } from "./attempt-client-cleanup.js";
 import { createCodexAttemptLifecycleController } from "./run-attempt-lifecycle-controller.js";
 import { buildCodexLifecycleTerminalMeta } from "./run-attempt-lifecycle-terminal.js";
 
@@ -19,6 +20,15 @@ function createTerminalReleaseHarness() {
     terminalDynamicToolReleaseCheckScheduled: false,
     resolveCompletion,
   };
+  const client = {
+    request,
+    addNotificationHandler: (handler: (notification: unknown) => void) => {
+      notificationHandlers.add(handler);
+      return () => notificationHandlers.delete(handler);
+    },
+    addRequestHandler: () => () => undefined,
+    addCloseHandler: () => () => undefined,
+  };
   const controller = createCodexAttemptLifecycleController(
     {
       prompt: {
@@ -33,27 +43,21 @@ function createTerminalReleaseHarness() {
           },
         },
       },
-      state: {
-        client: {
-          request,
-          addNotificationHandler: (handler: (notification: unknown) => void) => {
-            notificationHandlers.add(handler);
-            return () => notificationHandlers.delete(handler);
-          },
-          addRequestHandler: () => () => undefined,
-          addCloseHandler: () => () => undefined,
-        },
-      },
+      state: { client },
     } as never,
     {
       state,
       activeTurnItemIds: new Set(),
       pendingOpenClawDynamicToolCompletionIds: new Set(),
       steeringQueueRef: { current: { cancel } },
-      turnWatches: {
-        clearCompletionIdleTimer: vi.fn(),
-        clearAssistantCompletionIdleTimer: vi.fn(),
-        clearTerminalIdleTimer: vi.fn(),
+      interruptTurn: (turnId: string) =>
+        interruptCodexTurnAndWaitBestEffort(client as never, {
+          threadId: "thread-1",
+          turnId,
+        }),
+      completeTurn: () => {
+        state.completed = true;
+        resolveCompletion();
       },
     } as never,
   );
@@ -126,7 +130,7 @@ describe("buildCodexLifecycleTerminalMeta", () => {
 });
 
 describe("Codex terminal dynamic-tool release", () => {
-  it("fences unconsumed steering before interrupting a successful yield", async () => {
+  it("completes a successful yield before native interrupt completion", async () => {
     const harness = createTerminalReleaseHarness();
 
     harness.controller.scheduleTurnReleaseAfterTerminalDynamicTool(terminalYieldResult(true));
@@ -141,13 +145,17 @@ describe("Codex terminal dynamic-tool release", () => {
       { timeoutMs: 5_000 },
     );
     expect(harness.order.indexOf("cancel")).toBeLessThan(harness.order.indexOf("turn/interrupt"));
-    expect(harness.state.completed).toBe(false);
-    expect(harness.resolveCompletion).not.toHaveBeenCalled();
+    expect(harness.state.completed).toBe(true);
+    expect(harness.resolveCompletion).toHaveBeenCalledOnce();
 
     harness.completeTurn();
-    await vi.waitFor(() => expect(harness.resolveCompletion).toHaveBeenCalledOnce());
+    harness.controller.scheduleTurnReleaseAfterTerminalDynamicTool(terminalYieldResult(true));
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
 
-    expect(harness.state.completed).toBe(true);
+    expect(harness.request).toHaveBeenCalledOnce();
+    expect(harness.resolveCompletion).toHaveBeenCalledOnce();
   });
 
   it("keeps steering open when the yield result fails", async () => {

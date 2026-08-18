@@ -10,7 +10,6 @@ const loadPluginManifestRegistryForInstalledIndexMock = vi.fn();
 const startupInfo: InstalledPluginStartupInfo = {
   sidecar: false,
   memory: false,
-  deferConfiguredChannelFullLoadUntilAfterListen: false,
   agentHarnesses: [],
 };
 
@@ -160,6 +159,36 @@ describe("listPersistedBundledPluginLocationBridges", () => {
         npmSpec: "@openclaw/diagnostics-otel",
         clawhubSpec: "clawhub:@openclaw/diagnostics-otel",
         channelIds: ["diagnostics-otel"],
+      },
+    ]);
+  });
+
+  it("targets the renamed official plugin id when externalizing a bundled plugin", async () => {
+    readPersistedInstalledPluginIndexMock.mockResolvedValue(
+      makeIndex({
+        pluginId: "qqbot",
+        manifestPath: "/app/dist/extensions/qqbot/openclaw.plugin.json",
+        manifestHash: "hash",
+        source: "/app/dist/extensions/qqbot/index.js",
+        rootDir: "/app/dist/extensions/qqbot",
+        origin: "bundled",
+        enabled: true,
+        startup: startupInfo,
+        compat: [],
+        packageInstall: { warnings: [] },
+      }),
+    );
+    loadPluginManifestRegistryForInstalledIndexMock.mockReturnValue(makeRegistry("qqbot"));
+
+    await expect(listPersistedBundledPluginLocationBridges({})).resolves.toEqual([
+      {
+        bundledPluginId: "qqbot",
+        pluginId: "openclaw-qqbot",
+        preferredSource: "npm",
+        npmSpec: "@tencent-connect/openclaw-qqbot@2.0.1",
+        expectedIntegrity:
+          "sha512-2010PaCummeQaxerLtaGfQ/5HChiXaW/KpTERid7V/1zyTs46S2ACi0hgZQ1SB7tH0t1InWr8tzVBJV/pLss3Q==",
+        channelIds: ["qqbot"],
       },
     ]);
   });

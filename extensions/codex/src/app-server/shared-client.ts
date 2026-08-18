@@ -59,6 +59,7 @@ type SharedCodexAppServerClientStartup = {
 
 type SharedCodexAppServerClientState = {
   clients: Map<string, SharedCodexAppServerClientEntry>;
+  liveClients: Set<CodexAppServerClient>;
   entriesByClient: WeakMap<CodexAppServerClient, SharedCodexAppServerClientEntry>;
   leasedReleases: WeakMap<CodexAppServerClient, Array<() => void>>;
   warmClientsByConfig?: WeakMap<
@@ -103,10 +104,6 @@ type CodexAppServerSpawnIdentity = Omit<
   "clientId" | "serverVersion" | "userAgent"
 >;
 
-// Clients we already force-closed for suspect retirement; a repeat retire must
-// report closed:false instead of pretending to close the corpse again.
-const suspectClosedClients = new WeakSet<CodexAppServerClient>();
-
 // Symbol.for shares one client table across duplicate module copies (dist +
 // src bundles in one process). Plugin updates restart the gateway, so every
 // copy writing this state runs the same code and the shape never migrates.
@@ -122,6 +119,7 @@ function getSharedCodexAppServerClientState(): SharedCodexAppServerClientState {
   };
   globalState[SHARED_CODEX_APP_SERVER_CLIENT_STATE] ??= {
     clients: new Map(),
+    liveClients: new Set(),
     entriesByClient: new WeakMap(),
     leasedReleases: new WeakMap(),
   };
@@ -269,6 +267,7 @@ export type CodexAppServerClientOptions = {
   expectedRuntimeArtifact?: AgentHarnessRuntimeArtifactBinding;
   preparedAuth?: CodexAppServerPreparedAuth;
   authRequirement?: CodexAppServerAuthRequirement;
+  agentId?: string;
   agentDir?: string;
   config?: Parameters<typeof resolveCodexAppServerAuthProfileIdForAgent>[0]["config"];
   onStartedClient?: (client: CodexAppServerClient) => void;
@@ -392,9 +391,11 @@ async function resolveCodexAppServerClientStartContext(
   const managedStartOptions = await resolveManagedCodexAppServerStartOptions(agentStartOptions);
   const startOptions = await bridgeCodexAppServerStartOptions({
     startOptions: managedStartOptions,
+    agentId: options?.agentId,
     agentDir,
     authProfileId: usesNativeAuth || preparedAuth?.kind === "api-key" ? null : authProfileId,
     ...(resolvedPreparedAuth ? { preparedAuth: resolvedPreparedAuth } : {}),
+    authRequirement,
     config: options?.config,
     pluginConfig: options?.pluginConfig,
     ...(authProfileStore ? { authProfileStore } : {}),
@@ -844,8 +845,17 @@ function createSharedCodexAppServerClientStartup(params: {
     runtimeArtifactSignal: params.runtimeArtifactSignal,
     config: params.config,
     onStartedClient: (startedClient) => {
+      const state = getSharedCodexAppServerClientState();
       params.entry.client = startedClient;
-      getSharedCodexAppServerClientState().entriesByClient.set(startedClient, params.entry);
+      // Graceful retirement detaches active clients from the acquisition map,
+      // so global teardown tracks physical lifetime until the close notification.
+      state.liveClients.add(startedClient);
+      startedClient.addCloseHandler((closedClient) => {
+        state.liveClients.delete(closedClient);
+        if (state.entriesByClient.get(closedClient) === params.entry) {
+          clearSharedClientEntryIfCurrent(params.key, closedClient);
+        }
+      });
       for (const callback of params.entry.onStartedClientCallbacks) {
         callback(startedClient);
       }
@@ -854,10 +864,9 @@ function createSharedCodexAppServerClientStartup(params: {
     onInitializedClient: () => initialized.resolve(),
   }).then(
     (client) => {
+      const state = getSharedCodexAppServerClientState();
       params.entry.client = client;
-      client.addCloseHandler((closedClient) =>
-        clearSharedClientEntryIfCurrent(params.key, closedClient),
-      );
+      state.entriesByClient.set(client, params.entry);
       return client;
     },
     (error: unknown) => {
@@ -1145,23 +1154,6 @@ export function clearSharedCodexAppServerClientIfCurrent(
   return false;
 }
 
-/** Detaches the shared entry without closing the client when it still matches. */
-export function detachSharedCodexAppServerClientIfCurrent(
-  client: CodexAppServerClient | undefined,
-): boolean {
-  if (!client) {
-    return false;
-  }
-  const state = getSharedCodexAppServerClientState();
-  for (const [key, entry] of state.clients) {
-    if (entry.client === client) {
-      state.clients.delete(key);
-      return true;
-    }
-  }
-  return false;
-}
-
 /** Retains the matching shared client and returns a release callback. */
 export function retainSharedCodexAppServerClientIfCurrent(
   client: CodexAppServerClient | undefined,
@@ -1219,22 +1211,20 @@ export function retireSharedCodexAppServerClientIfCurrent(
       entry.closeWhenIdle = true;
       if (opts?.failActiveLeases) {
         entry.closeError = new Error("codex app-server client is closed");
-        const closed = closeRetiredSharedClientEntry(entry);
-        if (closed) {
-          suspectClosedClients.add(client);
-        }
-        return { activeLeases: entry.activeLeases, closed };
+        return {
+          activeLeases: entry.activeLeases,
+          closed: closeRetiredSharedClientEntry(entry),
+        };
       }
       const closed = closeRetiredSharedClientEntryIfIdle(entry);
       return { activeLeases: entry.activeLeases, closed };
     }
   }
   const detachedEntry = state.entriesByClient.get(client);
-  if (detachedEntry && (detachedEntry.client === client || suspectClosedClients.has(client))) {
+  if (detachedEntry && (detachedEntry.client === client || detachedEntry.closeError)) {
     // Explicit native-subagent retains are not listed in leasedReleases; the
-    // detached entry remains the sole authoritative owner of every lease.
-    if (opts?.failActiveLeases && !suspectClosedClients.has(client)) {
-      suspectClosedClients.add(client);
+    // detached entry owns every lease and records an already-forced closure.
+    if (opts?.failActiveLeases && !detachedEntry.closeError) {
       detachedEntry.closeError = new Error("codex app-server client is closed");
       return {
         activeLeases: detachedEntry.activeLeases,
@@ -1422,12 +1412,6 @@ function retirePendingSharedClientEntryIfUnclaimed(
 }
 
 function collectSharedClients(state: SharedCodexAppServerClientState): CodexAppServerClient[] {
-  return [
-    ...new Set(
-      [...state.clients.values()]
-        .map((entry) => entry.client)
-        .filter((client): client is CodexAppServerClient => Boolean(client)),
-    ),
-  ];
+  return [...state.liveClients];
 }
 /* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

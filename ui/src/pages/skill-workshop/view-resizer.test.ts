@@ -48,6 +48,13 @@ const proposal: SkillWorkshopProposal = {
 
 function createProps(): SkillWorkshopProps {
   return {
+    access: {
+      canApply: true,
+      canEvaluate: true,
+      canReject: true,
+      canRevise: true,
+      canScanHistory: true,
+    },
     loading: false,
     error: null,
     inspectingKey: null,

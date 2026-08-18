@@ -1,6 +1,7 @@
 import { t } from "../../i18n/index.ts";
 import {
-  buildAnnotationPrompt,
+  buildBrowserAnnotationContent,
+  type BrowserAnnotationDispatchResult,
   composeAnnotatedImage,
   dispatchBrowserAnnotation,
   paintAnnotations,
@@ -37,48 +38,6 @@ export type BrowserPanelView = {
   url: string;
   metrics: BrowserPageMetrics | null;
 };
-
-export type BrowserPanelDrawingGesture = {
-  pointerId: number;
-  captureTarget: HTMLElement;
-  stroke: AnnotationStroke;
-};
-
-export function beginBrowserPanelDrawingGesture(
-  event: PointerEvent,
-  point: { x: number; y: number },
-): BrowserPanelDrawingGesture | null {
-  const captureTarget =
-    event.currentTarget instanceof HTMLElement
-      ? event.currentTarget
-      : event.target instanceof HTMLElement
-        ? event.target
-        : null;
-  if (!captureTarget) {
-    return null;
-  }
-  event.preventDefault();
-  try {
-    captureTarget.setPointerCapture(event.pointerId);
-  } catch {
-    // Detached or synthetic targets may reject capture; owner filtering still applies.
-  }
-  return {
-    pointerId: event.pointerId,
-    captureTarget,
-    stroke: { points: [point] },
-  };
-}
-
-export function releaseBrowserPanelDrawingGesture(gesture: BrowserPanelDrawingGesture): void {
-  try {
-    if (gesture.captureTarget.hasPointerCapture(gesture.pointerId)) {
-      gesture.captureTarget.releasePointerCapture(gesture.pointerId);
-    }
-  } catch {
-    // Capture may already be gone because the canvas was detached.
-  }
-}
 
 export function loadBrowserPanelImage(dataUrl: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
@@ -177,10 +136,10 @@ export function dispatchCompositedBrowserAnnotation(
   strokes: AnnotationStroke[],
   element: BrowserInspectedNode | null,
   highlight: AnnotationRegion | null,
-): boolean {
+): BrowserAnnotationDispatchResult {
   const url = view.metrics?.url || view.url || tab?.url || "";
   const title = view.metrics?.title || tab?.title || "";
-  const text = buildAnnotationPrompt({ url, title, strokes, element });
+  const content = buildBrowserAnnotationContent({ url, title, strokes, element });
   const dataUrl = composeAnnotatedImage({
     image: view.image,
     width: view.image.naturalWidth,
@@ -188,5 +147,5 @@ export function dispatchCompositedBrowserAnnotation(
     strokes,
     highlight,
   });
-  return dispatchBrowserAnnotation({ text, dataUrl, fileName: "annotated-page.png" });
+  return dispatchBrowserAnnotation({ ...content, dataUrl, fileName: "annotated-page.png" });
 }
