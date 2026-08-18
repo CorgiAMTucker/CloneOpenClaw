@@ -132,7 +132,7 @@ describe("describeBrowserScreenshot", () => {
     expect(request.agentDir).toBeUndefined();
   });
 
-  it("prefers the effective agent id over the session key", async () => {
+  it("resolves a matching effective agent id together with the session key", async () => {
     const describeEntry = vi.fn().mockResolvedValue({ text: "A dashboard." });
 
     await withTempImage(async (filePath) => {
@@ -140,7 +140,7 @@ describe("describeBrowserScreenshot", () => {
         {
           cfg: {},
           filePath,
-          agentId: "worker",
+          agentId: "main",
           mediaScope: {
             sessionKey: "agent:main:telegram:dm:123",
             channel: "telegram",
@@ -151,8 +151,31 @@ describe("describeBrowserScreenshot", () => {
     });
 
     const request = expectDefined(describeEntry.mock.calls[0]?.[0], "browser vision request");
-    expect(request.agentId).toBe("worker");
+    expect(request.agentId).toBe("main");
     expect(request.agentDir).toBeUndefined();
+  });
+
+  it("rejects a direct agent id that conflicts with the agent-scoped session key", async () => {
+    const describeEntry = vi.fn().mockResolvedValue({ text: "A dashboard." });
+
+    await withTempImage(async (filePath) => {
+      await expect(
+        describeBrowserScreenshot(
+          {
+            cfg: {},
+            filePath,
+            agentId: "worker",
+            mediaScope: {
+              sessionKey: "agent:main:telegram:dm:123",
+              channel: "telegram",
+            },
+          },
+          makeDeps(describeEntry),
+        ),
+      ).rejects.toThrow(/belongs to "main", not "worker"/);
+    });
+
+    expect(describeEntry).not.toHaveBeenCalled();
   });
 
   it("resizes screenshots before image understanding when image sanitization is configured", async () => {

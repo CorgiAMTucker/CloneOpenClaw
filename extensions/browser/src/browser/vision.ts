@@ -90,7 +90,9 @@ async function resolveImageUnderstandingFilePath(
  * tool) previously left both empty here, which made every screenshot
  * description fail with "Image understanding requires agentDir". The media
  * runtime owns the canonical agentId -> agentDir/auth resolution, so only the
- * identity is derived here.
+ * identity is derived here. Both the explicit agent id and the session key go
+ * through the canonical resolver together so a conflicting pair keeps being
+ * rejected instead of silently selecting the explicit agent's directory.
  *
  * The agent-runtime import stays dynamic so this module adds nothing to the
  * startup bundle (the startup JS size budget is exact).
@@ -98,15 +100,13 @@ async function resolveImageUnderstandingFilePath(
 async function resolveScreenshotAgentId(
   ctx: BrowserScreenshotDescriptionContext,
 ): Promise<string | undefined> {
-  if (ctx.agentId) {
-    return ctx.agentId;
-  }
   if (ctx.agentDir) {
     // An explicit directory wins in the media runtime; no id needed.
     return undefined;
   }
   const { resolveSessionAgentIds } = await import("openclaw/plugin-sdk/agent-runtime");
   return resolveSessionAgentIds({
+    ...(ctx.agentId ? { agentId: ctx.agentId } : {}),
     sessionKey: ctx.mediaScope?.sessionKey,
     config: ctx.cfg,
   }).sessionAgentId;
