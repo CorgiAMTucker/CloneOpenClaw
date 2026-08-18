@@ -25,6 +25,9 @@ export function describeExecTool(params?: { agentId?: string; hasCronTool?: bool
     "Use yieldMs/background, then process for logs/status/input/intervention.",
     "Long run: automatic completion wake when enabled and output/failure occurs; otherwise process confirms completion.",
     params?.hasCronTool ? "No sleep/delay loops for reminders/follow-ups; use cron." : undefined,
+    process.platform === "win32"
+      ? undefined
+      : "Quote arguments containing shell metacharacters, including URL query strings with `?` or `&`.",
     "TTY CLI/UI/coding agent: pty=true.",
   ]
     .filter(Boolean)
