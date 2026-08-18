@@ -2110,7 +2110,7 @@ src/agents/tool-policy-pipeline.ts	1
 src/agents/tool-policy-shared.ts	1
 src/agents/tool-result-error.ts	3
 src/agents/tool-schema-hints.ts	1
-src/agents/tool-search-catalog.ts	6
+src/agents/tool-search-catalog.ts	4
 src/agents/tool-search-directory.ts	1
 src/agents/tool-search-runtime.ts	6
 src/agents/tool-search-transcript.ts	3
