@@ -31,6 +31,12 @@ export type TuiResult = {
   systemAgentMessage?: string;
 };
 
+/**
+ * Auth wizard target for local /auth. Picker intent is a distinct kind so it
+ * can never be reinterpreted as "no provider" by session-derived delegation.
+ */
+export type TuiAuthFlowRequest = { kind: "provider"; provider: string } | { kind: "picker" };
+
 export type TuiHistoryLoadResult =
   | { loaded: true; inFlightRunId: string | null }
   | { loaded: false };

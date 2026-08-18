@@ -83,6 +83,7 @@ import { createTuiTaskSuggestionController } from "./tui-task-suggestions.js";
 import type {
   SessionInfo,
   SessionScope,
+  TuiAuthFlowRequest,
   TuiOptions,
   TuiResult,
   TuiStateAccess,
@@ -1372,16 +1373,16 @@ async function runTuiUnlocked(opts: RunTuiOptions): Promise<TuiResult> {
   };
 
   const runAuthFlow = isLocalMode
-    ? async (params: { provider?: string }) =>
+    ? async (params: { request: TuiAuthFlowRequest }) =>
         await withTuiSuspended(async () => {
-          const provider = params.provider?.trim() || undefined;
+          const provider =
+            params.request.kind === "provider"
+              ? params.request.provider.trim() || undefined
+              : undefined;
 
-          // Codex owns its auth store; delegate when the CLI is available.
-          const codexBin =
-            provider === OPENAI_CODEX_PROVIDER ||
-            (!provider && state.sessionInfo.modelProvider === OPENAI_CODEX_PROVIDER)
-              ? await resolveCodexCliBin()
-              : null;
+          // Codex owns its auth store; delegate only on an explicit OpenAI target —
+          // a picker request must never be reinterpreted as Codex delegation.
+          const codexBin = provider === OPENAI_CODEX_PROVIDER ? await resolveCodexCliBin() : null;
 
           return await new Promise<{
             exitCode: number | null;

@@ -56,6 +56,7 @@ import {
 import type {
   AgentSummary,
   GatewayStatusSummary,
+  TuiAuthFlowRequest,
   TuiResult,
   TuiOptions,
   TuiStateAccess,
@@ -93,7 +94,7 @@ type CommandHandlerContext = {
   consumeCompletedRunForPendingSend?: (runId: string) => boolean;
   isRunObserved?: (runId: string) => boolean;
   flushPendingHistoryRefreshIfIdle?: () => void;
-  runAuthFlow?: (params: { provider?: string }) => Promise<{
+  runAuthFlow?: (params: { request: TuiAuthFlowRequest }) => Promise<{
     exitCode: number | null;
     signal: NodeJS.Signals | null;
     commandLine: string;
@@ -485,15 +486,19 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         chatLog.addSystem("abort the current run before /auth");
         return;
       }
-      let provider = args.trim() || state.sessionInfo.modelProvider || undefined;
-      if (provider && isCliBackedAuthProvider?.(provider)) {
+      const resolved = args.trim() || state.sessionInfo.modelProvider || undefined;
+      let request: TuiAuthFlowRequest = resolved
+        ? { kind: "provider", provider: resolved }
+        : { kind: "picker" };
+      if (resolved && isCliBackedAuthProvider?.(resolved)) {
         // CLI-backed providers reuse their own CLI login; a --provider wizard
         // for them exits immediately with "Unknown provider".
         chatLog.addSystem(
-          `provider ${provider} reuses its own CLI login; opening the provider picker instead`,
+          `provider ${resolved} reuses its own CLI login; opening the provider picker instead`,
         );
-        provider = undefined;
+        request = { kind: "picker" };
       }
+      const provider = request.kind === "provider" ? request.provider : undefined;
       chatLog.addSystem(
         provider
           ? `opening auth flow for ${provider}; TUI will resume when it exits`
@@ -502,7 +507,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       tui.requestRender();
       setActivityStatus("auth");
       try {
-        const result = await runAuthFlow({ provider });
+        const result = await runAuthFlow({ request });
         await refreshSessionInfo();
         if (result.exitCode === 0 && !result.signal) {
           chatLog.addSystem(provider ? `auth flow finished for ${provider}` : "auth flow finished");

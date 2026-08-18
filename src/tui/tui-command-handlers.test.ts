@@ -2414,7 +2414,7 @@ describe("tui command handlers", () => {
 
     await handleCommand("/auth openai");
 
-    expect(runAuthFlow).toHaveBeenCalledWith({ provider: "openai" });
+    expect(runAuthFlow).toHaveBeenCalledWith({ request: { kind: "provider", provider: "openai" } });
     expect(refreshSessionInfo).toHaveBeenCalledTimes(1);
     expect(addSystem).toHaveBeenCalledWith(
       "opening auth flow for openai; TUI will resume when it exits",
@@ -2479,11 +2479,35 @@ describe("tui command handlers", () => {
 
     await handleCommand("/auth");
 
-    expect(runAuthFlow).toHaveBeenCalledWith({ provider: undefined });
+    expect(runAuthFlow).toHaveBeenCalledWith({ request: { kind: "picker" } });
     expect(addSystem).toHaveBeenCalledWith(
       "provider claude-cli reuses its own CLI login; opening the provider picker instead",
     );
     expect(addSystem).toHaveBeenCalledWith("opening auth flow; TUI will resume when it exits");
+  });
+
+  it("keeps picker intent for an explicit CLI-backed provider in an OpenAI-backed session", async () => {
+    const runAuthFlow = vi.fn().mockResolvedValue({
+      exitCode: 0,
+      signal: null,
+      commandLine: "openclaw models auth login",
+      pasteable: true,
+    });
+    const { handleCommand, addSystem } = createHarness({
+      opts: { local: true },
+      runAuthFlow,
+      isCliBackedAuthProvider: (provider) => provider === "claude-cli",
+      sessionInfo: { modelProvider: "openai" },
+    });
+
+    await handleCommand("/auth claude-cli");
+
+    // A picker request must stay a picker request — never an absent provider
+    // that session-derived rules could reinterpret as Codex delegation.
+    expect(runAuthFlow).toHaveBeenCalledWith({ request: { kind: "picker" } });
+    expect(addSystem).toHaveBeenCalledWith(
+      "provider claude-cli reuses its own CLI login; opening the provider picker instead",
+    );
   });
 
   it("rejects /auth in non-local mode", async () => {
