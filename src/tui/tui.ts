@@ -18,6 +18,7 @@ import {
   resolveSessionAgentId,
   tryResolveDefaultAgentId,
 } from "../agents/agent-scope.js";
+import { isCliProvider } from "../agents/model-selection-cli.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.shared.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { getRuntimeConfig, type OpenClawConfig } from "../config/config.js";
@@ -32,6 +33,7 @@ import { tryProcessCwd } from "../infra/safe-cwd.js";
 import { registerUncaughtExceptionHandler } from "../infra/unhandled-rejections.js";
 import { setConsoleSubsystemFilter } from "../logging/console.js";
 import { loggingState } from "../logging/state.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import {
   buildWindowsCmdExeCommandLine,
@@ -96,6 +98,7 @@ export {
 } from "./tui-submit.js";
 
 const OPENAI_CODEX_PROVIDER = "openai";
+const tuiAuthLog = createSubsystemLogger("tui/auth");
 const CODEX_CLI_LOOKUP_TIMEOUT_MS = 5_000;
 const SESSION_SUBSCRIPTION_MAX_ATTEMPTS = 5;
 const SESSION_SUBSCRIPTION_RETRY_DELAY_MS = 25;
@@ -1343,33 +1346,51 @@ async function runTuiUnlocked(opts: RunTuiOptions): Promise<TuiResult> {
               ? await resolveCodexCliBin()
               : null;
 
-          return await new Promise<{ exitCode: number | null; signal: NodeJS.Signals | null }>(
-            (resolve, reject) => {
-              let command: string;
-              let args: string[];
-              let cwd: string;
-              if (codexBin) {
-                command = codexBin;
-                args = ["login"];
-                cwd = resolveUsableCwd();
-              } else {
-                const invocation = resolveTuiLocalAuthCliInvocation({ provider });
-                ({ command, args, cwd } = invocation);
-              }
+          return await new Promise<{
+            exitCode: number | null;
+            signal: NodeJS.Signals | null;
+            commandLine: string;
+          }>((resolve, reject) => {
+            let command: string;
+            let args: string[];
+            let cwd: string;
+            if (codexBin) {
+              command = codexBin;
+              args = ["login"];
+              cwd = resolveUsableCwd();
+            } else {
+              const invocation = resolveTuiLocalAuthCliInvocation({ provider });
+              ({ command, args, cwd } = invocation);
+            }
 
-              const invocation = resolveLocalAuthSpawnInvocation({ command, args });
-              const child = spawn(invocation.command, invocation.args, {
-                cwd,
-                env: process.env,
-                stdio: "inherit",
-                ...invocation.options,
-              });
-              child.once("error", reject);
-              child.once("exit", (exitCode, signal) => {
-                resolve({ exitCode, signal });
-              });
-            },
-          );
+            const commandLine = [command, ...args].join(" ");
+            const invocation = resolveLocalAuthSpawnInvocation({ command, args });
+            tuiAuthLog.info(
+              `auth wizard spawn: provider=${provider ?? "(picker)"} command=${commandLine} cwd=${cwd}`,
+            );
+            const child = spawn(invocation.command, invocation.args, {
+              cwd,
+              env: process.env,
+              stdio: "inherit",
+              ...invocation.options,
+            });
+            child.once("error", (err) => {
+              tuiAuthLog.error(
+                `auth wizard spawn failed: command=${commandLine} error=${String(err)}`,
+              );
+              reject(err);
+            });
+            child.once("exit", (exitCode, signal) => {
+              if (exitCode === 0 && !signal) {
+                tuiAuthLog.info(`auth wizard finished: command=${commandLine}`);
+              } else {
+                tuiAuthLog.error(
+                  `auth wizard failed: command=${commandLine} exitCode=${String(exitCode)} signal=${String(signal)}`,
+                );
+              }
+              resolve({ exitCode, signal, commandLine });
+            });
+          });
         })
     : undefined;
 
@@ -1596,6 +1617,8 @@ async function runTuiUnlocked(opts: RunTuiOptions): Promise<TuiResult> {
     isRunObserved,
     flushPendingHistoryRefreshIfIdle,
     runAuthFlow,
+    isCliBackedAuthProvider: (candidate: string) =>
+      candidate !== OPENAI_CODEX_PROVIDER && isCliProvider(candidate, config),
     requestExit,
   });
 

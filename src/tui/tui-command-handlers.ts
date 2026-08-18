@@ -95,7 +95,8 @@ type CommandHandlerContext = {
   flushPendingHistoryRefreshIfIdle?: () => void;
   runAuthFlow?: (params: {
     provider?: string;
-  }) => Promise<{ exitCode: number | null; signal: NodeJS.Signals | null }>;
+  }) => Promise<{ exitCode: number | null; signal: NodeJS.Signals | null; commandLine: string }>;
+  isCliBackedAuthProvider?: (provider: string) => boolean;
   requestExit: (result?: Partial<TuiResult>) => void;
 };
 
@@ -145,6 +146,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     isRunObserved,
     flushPendingHistoryRefreshIfIdle,
     runAuthFlow,
+    isCliBackedAuthProvider,
     requestExit,
   } = context;
   let sessionTransition = {
@@ -480,7 +482,15 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         chatLog.addSystem("abort the current run before /auth");
         return;
       }
-      const provider = args.trim() || state.sessionInfo.modelProvider || undefined;
+      let provider = args.trim() || state.sessionInfo.modelProvider || undefined;
+      if (provider && isCliBackedAuthProvider?.(provider)) {
+        // CLI-backed providers reuse their own CLI login; a --provider wizard
+        // for them exits immediately with "Unknown provider".
+        chatLog.addSystem(
+          `provider ${provider} reuses its own CLI login; opening the provider picker instead`,
+        );
+        provider = undefined;
+      }
       chatLog.addSystem(
         provider
           ? `opening auth flow for ${provider}; TUI will resume when it exits`
@@ -500,7 +510,9 @@ export function createCommandHandlers(context: CommandHandlerContext) {
             : typeof result.exitCode === "number"
               ? ` (exit ${String(result.exitCode)})`
               : "";
-          chatLog.addSystem(`auth flow failed${failureSuffix}`);
+          chatLog.addSystem(
+            `auth flow failed${failureSuffix} — rerun \`${result.commandLine}\` in a regular terminal to see its output`,
+          );
           setActivityStatus("error");
         }
       } catch (err) {

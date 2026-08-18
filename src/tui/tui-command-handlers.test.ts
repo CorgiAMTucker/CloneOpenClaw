@@ -104,6 +104,7 @@ function createHarness(params?: {
   resetSession?: ReturnType<typeof vi.fn>;
   runGoalCommand?: ReturnType<typeof vi.fn>;
   runAuthFlow?: RunAuthFlow;
+  isCliBackedAuthProvider?: (provider: string) => boolean;
   setSession?: SetSessionMock;
   loadHistory?: LoadHistoryMock;
   refreshSessionInfo?: ReturnType<typeof vi.fn>;
@@ -175,7 +176,11 @@ function createHarness(params?: {
   const runAuthFlow: RunAuthFlow | undefined =
     params?.runAuthFlow ??
     (params?.opts?.local
-      ? (vi.fn().mockResolvedValue({ exitCode: 0, signal: null }) as unknown as RunAuthFlow)
+      ? (vi.fn().mockResolvedValue({
+          exitCode: 0,
+          signal: null,
+          commandLine: "openclaw models auth login",
+        }) as unknown as RunAuthFlow)
       : undefined);
   const state = {
     agentDefaultId: params?.agentDefaultId ?? "main",
@@ -242,6 +247,7 @@ function createHarness(params?: {
     isRunObserved: params?.isRunObserved,
     flushPendingHistoryRefreshIfIdle: params?.flushPendingHistoryRefreshIfIdle,
     runAuthFlow,
+    isCliBackedAuthProvider: params?.isCliBackedAuthProvider,
     requestExit,
   });
 
@@ -2393,7 +2399,9 @@ describe("tui command handlers", () => {
 
   it("runs /auth through the local auth flow and refreshes session info", async () => {
     const refreshSessionInfo = vi.fn().mockResolvedValue(undefined);
-    const runAuthFlow = vi.fn().mockResolvedValue({ exitCode: 0, signal: null });
+    const runAuthFlow = vi
+      .fn()
+      .mockResolvedValue({ exitCode: 0, signal: null, commandLine: "openclaw models auth login" });
     const { handleCommand, addSystem, setActivityStatus } = createHarness({
       opts: { local: true },
       refreshSessionInfo,
@@ -2411,6 +2419,45 @@ describe("tui command handlers", () => {
     expect(setActivityStatus).toHaveBeenLastCalledWith("idle");
   });
 
+  it("surfaces the failed auth command with a terminal retry hint", async () => {
+    const runAuthFlow = vi.fn().mockResolvedValue({
+      exitCode: 1,
+      signal: null,
+      commandLine: "openclaw models auth login --provider openai",
+    });
+    const { handleCommand, addSystem, setActivityStatus } = createHarness({
+      opts: { local: true },
+      runAuthFlow,
+    });
+
+    await handleCommand("/auth openai");
+
+    expect(addSystem).toHaveBeenCalledWith(
+      "auth flow failed (exit 1) — rerun `openclaw models auth login --provider openai` in a regular terminal to see its output",
+    );
+    expect(setActivityStatus).toHaveBeenLastCalledWith("error");
+  });
+
+  it("falls back to the provider picker for CLI-backed session providers", async () => {
+    const runAuthFlow = vi
+      .fn()
+      .mockResolvedValue({ exitCode: 0, signal: null, commandLine: "openclaw models auth login" });
+    const { handleCommand, addSystem } = createHarness({
+      opts: { local: true },
+      runAuthFlow,
+      isCliBackedAuthProvider: (provider) => provider === "claude-cli",
+      sessionInfo: { modelProvider: "claude-cli" },
+    });
+
+    await handleCommand("/auth");
+
+    expect(runAuthFlow).toHaveBeenCalledWith({ provider: undefined });
+    expect(addSystem).toHaveBeenCalledWith(
+      "provider claude-cli reuses its own CLI login; opening the provider picker instead",
+    );
+    expect(addSystem).toHaveBeenCalledWith("opening auth flow; TUI will resume when it exits");
+  });
+
   it("rejects /auth in non-local mode", async () => {
     const { handleCommand, addSystem } = createHarness();
 
@@ -2420,7 +2467,9 @@ describe("tui command handlers", () => {
   });
 
   it("blocks /auth while an optimistic run is still pending", async () => {
-    const runAuthFlow = vi.fn().mockResolvedValue({ exitCode: 0, signal: null });
+    const runAuthFlow = vi
+      .fn()
+      .mockResolvedValue({ exitCode: 0, signal: null, commandLine: "openclaw models auth login" });
     const { handleCommand, addSystem } = createHarness({
       opts: { local: true },
       pendingSubmit: {
