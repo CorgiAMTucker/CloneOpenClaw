@@ -176,6 +176,33 @@ describe("DockLayoutController", () => {
     expect(setPointerCapture).toHaveBeenLastCalledWith(8);
   });
 
+  it("cancels the owner when closed so a reopened dock can resize immediately", () => {
+    const { controller, save } = createController();
+    const { capturedPointers, resizer, setPointerCapture } = createResizer(controller);
+
+    resizer.dispatchEvent(pointer("pointerdown", 7, 500));
+    window.dispatchEvent(pointer("pointermove", 7, 450));
+    expect(controller.width).toBe(550);
+    expect(capturedPointers.has(7)).toBe(true);
+
+    controller.setOpen(false);
+    expect(capturedPointers.has(7)).toBe(false);
+
+    controller.setOpen(true);
+    resizer.dispatchEvent(pointer("pointerdown", 8, 450));
+    expect(setPointerCapture).toHaveBeenLastCalledWith(8);
+    window.dispatchEvent(pointer("pointermove", 8, 400));
+    window.dispatchEvent(pointer("pointerup", 8, 400));
+
+    expect(controller.width).toBe(600);
+    expect(save).toHaveBeenLastCalledWith({
+      open: true,
+      dock: "right",
+      height: 420,
+      width: 600,
+    });
+  });
+
   it("does not persist a temporary suppressed state when resize capture is lost", () => {
     const { controller, save } = createController();
     const { capturedPointers, resizer } = createResizer(controller);

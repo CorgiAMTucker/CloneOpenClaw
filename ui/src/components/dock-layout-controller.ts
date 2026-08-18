@@ -71,6 +71,11 @@ export class DockLayoutController<TDock extends DockPanelPlacement> implements R
   }
 
   setOpen(open: boolean, persist = true): void {
+    if (!open) {
+      // Closing removes the resizer, so release its owner before an immediate
+      // reopen; otherwise the stale session blocks the next pointer gesture.
+      this.clearResizeListeners();
+    }
     this.open = open;
     this.syncReservation();
     if (persist) {
@@ -80,7 +85,6 @@ export class DockLayoutController<TDock extends DockPanelPlacement> implements R
   }
 
   hideWithoutPersisting(): void {
-    this.clearResizeListeners();
     this.setOpen(false, false);
   }
 
