@@ -971,8 +971,6 @@ describe("maybeRepairGatewayDaemon", () => {
 
     await runNonInteractiveRepair();
 
-    expect(service.isLoaded).not.toHaveBeenCalled();
-    expect(service.readRuntime).not.toHaveBeenCalled();
     expect(service.install).not.toHaveBeenCalled();
     expect(service.restart).not.toHaveBeenCalled();
     expect(note).toHaveBeenCalledWith(

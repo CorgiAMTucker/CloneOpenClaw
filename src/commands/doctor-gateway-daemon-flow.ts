@@ -205,13 +205,6 @@ export async function maybeRepairGatewayDaemon(params: {
     note(NON_DEFAULT_INSTALL_SERVICE_SKIP_REASON, "Gateway");
     return;
   }
-  if (isContainerEnvironment()) {
-    note(
-      "Container lifecycle is externally managed; skipping host service installation.",
-      "Gateway",
-    );
-    return;
-  }
   if (params.healthOk) {
     await maybeReportEstablishedGatewayClients({
       cfg: params.cfg,
@@ -340,6 +333,14 @@ export async function maybeRepairGatewayDaemon(params: {
         note(`Last gateway error: ${lastError}`, "Gateway");
       }
     }
+  }
+
+  if (isContainerEnvironment()) {
+    note(
+      "Container lifecycle is externally managed; skipping host service installation.",
+      "Gateway",
+    );
+    return;
   }
 
   if (!loaded) {
