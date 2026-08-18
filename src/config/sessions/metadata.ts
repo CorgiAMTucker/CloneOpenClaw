@@ -193,9 +193,13 @@ function deriveGroupSessionPatch(params: {
   };
   if (nextSubject) {
     patch.subject = nextSubject;
+    // These fields are alternate presentations of the same chat. Clear the stale channel title
+    // when ingress now owns a human subject, or an old opaque route id will keep winning in UI.
+    patch.groupChannel = undefined;
   }
   if (nextGroupChannel) {
     patch.groupChannel = nextGroupChannel;
+    patch.subject = undefined;
   }
   if (space) {
     patch.space = space;
@@ -203,8 +207,8 @@ function deriveGroupSessionPatch(params: {
 
   const displayName = buildGroupDisplayName({
     provider: channel,
-    subject: nextSubject ?? params.existing?.subject,
-    groupChannel: nextGroupChannel ?? params.existing?.groupChannel,
+    subject: nextSubject ?? (nextGroupChannel ? undefined : params.existing?.subject),
+    groupChannel: nextGroupChannel ?? (nextSubject ? undefined : params.existing?.groupChannel),
     space: space ?? params.existing?.space,
     id: resolution.id,
     key: params.sessionKey,
@@ -282,11 +286,11 @@ export function deriveSessionMetaPatch(params: {
   return Object.keys(patch).length > 0 ? patch : null;
 }
 
-function removeThreadFromDeliveryContext(context?: DeliveryContext): DeliveryContext | undefined {
-  if (!context || context.threadId == null) {
-    return context;
+function withoutThread<T extends { threadId?: string | number }>(identity?: T): T | undefined {
+  if (!identity || identity.threadId == null) {
+    return identity;
   }
-  const next: DeliveryContext = { ...context };
+  const next: T = { ...identity };
   delete next.threadId;
   return next;
 }
@@ -340,8 +344,11 @@ export function deriveLastRoutePatch(params: {
   );
   const clearThreadFromFallback = explicitRouteProvided && explicitThreadValue == null;
   const fallbackContext = clearThreadFromFallback
-    ? removeThreadFromDeliveryContext(deliveryContextFromSession(existing))
+    ? withoutThread(deliveryContextFromSession(existing))
     : deliveryContextFromSession(existing);
+  const existingOrigin = sessionDeliveryOrigin(existing);
+  // Explicit thread absence owns both fallbacks, so origin cannot restore a stale thread.
+  const fallbackOrigin = clearThreadFromFallback ? withoutThread(existingOrigin) : existingOrigin;
   const merged = mergeDeliveryContext(mergedInput, fallbackContext);
   const delivery = normalizeSessionDeliveryState({
     route: params.route,
@@ -351,7 +358,7 @@ export function deriveLastRoutePatch(params: {
       accountId: merged?.accountId,
       threadId: merged?.threadId,
     },
-    origin: sessionDeliveryOrigin(existing),
+    origin: fallbackOrigin,
   });
   const nextEntry = existing ? { ...existing, delivery } : ({ delivery } as SessionEntry);
   const metaPatch = ctx

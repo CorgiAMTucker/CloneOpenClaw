@@ -7,6 +7,7 @@ import { uniqueStrings } from "@openclaw/normalization-core/string-normalization
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isPrimaryBootstrapRun } from "./bootstrap-routing.js";
 import { isToolAllowedByPolicyName } from "./tool-policy-match.js";
+import { expandShippedCoreToolPolicyNames } from "./tool-policy.js";
 import type { AnyAgentTool } from "./tools/common.js";
 
 /**
@@ -22,35 +23,22 @@ export function collectPresentOpenClawTools(
   return candidates.filter((tool): tool is AnyAgentTool => tool !== null && tool !== undefined);
 }
 
-/** Resolves the default-on update_plan switch with an explicit kill switch. */
-function isUpdatePlanToolEnabledForOpenClawTools(params: {
+/** Decides whether progress_card should be included in the assembled OpenClaw tool set. */
+export function shouldIncludeProgressCardToolForOpenClawTools(params: {
   config?: OpenClawConfig;
-  agentSessionKey?: string;
-  agentId?: string | null;
-  modelProvider?: string;
-  modelId?: string;
-}): boolean {
-  return params.config?.tools?.experimental?.planTool !== false;
-}
-
-/** Decides whether update_plan should be included in the assembled OpenClaw tool set. */
-export function shouldIncludeUpdatePlanToolForOpenClawTools(params: {
-  config?: OpenClawConfig;
-  agentSessionKey?: string;
-  agentId?: string | null;
-  modelProvider?: string;
-  modelId?: string;
-  pluginToolAllowlist?: string[];
   pluginToolDenylist?: string[];
 }): boolean {
+  // `tools.updatePlan` is the shipped kill switch for the replacement progress_card tool.
+  if (params.config?.tools?.updatePlan === false) {
+    return false;
+  }
   const deny = uniqueStrings([
     ...(params.config?.tools?.deny ?? []),
     ...(params.pluginToolDenylist ?? []),
   ]);
-  return (
-    isUpdatePlanToolEnabledForOpenClawTools(params) &&
-    isToolAllowedByPolicyName("update_plan", { deny })
-  );
+  return isToolAllowedByPolicyName("progress_card", {
+    deny: expandShippedCoreToolPolicyNames(deny),
+  });
 }
 
 /** Includes ask_user only on a primary session and when normal deny policy permits it. */

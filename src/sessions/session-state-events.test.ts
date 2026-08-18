@@ -1,7 +1,7 @@
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { cleanupTempDirs, makeTempDir } from "../../test/helpers/temp-dir.js";
 import { drainFormattedSystemEvents } from "../auto-reply/reply/session-system-events.js";
-import { upsertSessionEntry } from "../config/sessions/session-accessor.js";
+import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { setHeartbeatWakeHandler } from "../infra/heartbeat-wake.js";
 import {
@@ -104,7 +104,7 @@ async function createWatcherSession(
   database: ReturnType<typeof createDatabaseOptions>,
   watcherSessionKey = watcher,
 ) {
-  await upsertSessionEntry(
+  await upsertSessionEntryCore(
     { sessionKey: watcherSessionKey, env: database.env },
     { sessionId: `session-${watcherSessionKey}`, updatedAt: Date.now() },
   );
@@ -443,6 +443,7 @@ describe("session state events", () => {
 
     await drainFormattedSystemEvents({
       cfg,
+      agentId: "main",
       sessionKey: watcher,
       isMainSession: false,
       isNewSession: false,
@@ -454,6 +455,7 @@ describe("session state events", () => {
     enqueueSystemEvent("Exec completed", { sessionKey: watcher, contextKey: "exec:job-1" });
     await drainFormattedSystemEvents({
       cfg,
+      agentId: "main",
       sessionKey: watcher,
       isMainSession: false,
       isNewSession: false,
@@ -532,31 +534,20 @@ describe("session state events", () => {
     });
   });
 
-  it("registers the main watcher once only under dmScope main", () => {
+  it("registers one ambient main watcher for a distinct group session", () => {
     const database = createDatabaseOptions();
     expect(
       registerMainSessionGroupWatch(
-        { sessionKey: group, agentId: "main", dmScope: "main" },
+        { sessionKey: group, agentId: "main" },
         { ...database, now: 100 },
       ),
     ).toBe(true);
     expect(
       registerMainSessionGroupWatch(
-        { sessionKey: group, agentId: "main", dmScope: "main" },
+        { sessionKey: group, agentId: "main" },
         { ...database, now: 200 },
       ),
     ).toBe(true);
-    expect(
-      registerMainSessionGroupWatch(
-        {
-          sessionKey: "agent:main:slack:channel:room-2",
-          agentId: "main",
-          dmScope: "per-channel-peer",
-        },
-        database,
-      ),
-    ).toBe(false);
-
     const rows = openOpenClawStateDatabase(database)
       .db.prepare(
         `SELECT watcher_session_key, target_session_key, provenance, updated_at
@@ -582,29 +573,22 @@ describe("session state events", () => {
     expect(listAmbientGroupWatchTargets(watcher, database)).toEqual(new Set());
   });
 
-  it("revokes ambient watches outside main scope but preserves explicit watches", () => {
+  it("does not register a group routed into the configured main session", () => {
     const database = createDatabaseOptions();
-    registerMainSessionGroupWatch(
-      { sessionKey: group, agentId: "main", dmScope: "main" },
-      database,
-    );
-    expect(
-      registerMainSessionGroupWatch(
-        { sessionKey: group, agentId: "main", dmScope: "per-channel-peer" },
-        database,
-      ),
-    ).toBe(false);
-    expect(listAmbientGroupWatchTargets(watcher, database)).toEqual(new Set());
-    expect(readCursor(database, watcher, group)).toBeUndefined();
+    const mainSessionKey = "agent:main:work";
 
-    registerSessionStateWatch({ watcherSessionKey: watcher, targetSessionKey: group }, database);
     expect(
       registerMainSessionGroupWatch(
-        { sessionKey: group, agentId: "main", dmScope: "per-channel-peer" },
+        {
+          sessionKey: mainSessionKey,
+          agentId: "main",
+          mainKey: "work",
+          entry: { sessionId: "session-main", updatedAt: 100, chatType: "group" },
+        },
         database,
       ),
     ).toBe(false);
-    expect(readCursor(database, watcher, group)).toBeDefined();
+    expect(listAmbientGroupWatchTargets(mainSessionKey, database)).toEqual(new Set());
   });
 
   it("records and coalesces group activity without an immediate wake", async () => {
@@ -614,10 +598,7 @@ describe("session state events", () => {
     await vi.advanceTimersByTimeAsync(300);
     wakes.mockClear();
     const database = createDatabaseOptions();
-    registerMainSessionGroupWatch(
-      { sessionKey: group, agentId: "main", dmScope: "main" },
-      database,
-    );
+    registerMainSessionGroupWatch({ sessionKey: group, agentId: "main" }, database);
 
     for (const actorId of ["human-1", "human-2"]) {
       recordSessionHumanDirectMessage(
@@ -646,11 +627,11 @@ describe("session state events", () => {
     const dormantGroup = "agent:main:slack:channel:dormant";
     const registeredAt = 100;
     registerMainSessionGroupWatch(
-      { sessionKey: group, agentId: "main", dmScope: "main" },
+      { sessionKey: group, agentId: "main" },
       { ...database, now: registeredAt },
     );
     registerMainSessionGroupWatch(
-      { sessionKey: dormantGroup, agentId: "main", dmScope: "main" },
+      { sessionKey: dormantGroup, agentId: "main" },
       { ...database, now: registeredAt },
     );
 
@@ -710,10 +691,7 @@ describe("session state events", () => {
     await vi.advanceTimersByTimeAsync(300);
     wakes.mockClear();
     const database = createDatabaseOptions();
-    registerMainSessionGroupWatch(
-      { sessionKey: group, agentId: "main", dmScope: "main" },
-      database,
-    );
+    registerMainSessionGroupWatch({ sessionKey: group, agentId: "main" }, database);
     expect(listAmbientGroupWatchTargets(watcher, database)).toEqual(new Set([group]));
 
     registerSessionStateWatch({ watcherSessionKey: watcher, targetSessionKey: group }, database);
@@ -727,10 +705,7 @@ describe("session state events", () => {
         .get(watcher, group),
     ).toEqual({ provenance: "explicit" });
     // Later inbound group registration must not downgrade the explicit watch.
-    registerMainSessionGroupWatch(
-      { sessionKey: group, agentId: "main", dmScope: "main" },
-      database,
-    );
+    registerMainSessionGroupWatch({ sessionKey: group, agentId: "main" }, database);
 
     recordSessionHumanDirectMessage(
       {

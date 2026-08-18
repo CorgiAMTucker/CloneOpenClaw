@@ -1,5 +1,6 @@
 /** Collects core config secret refs during runtime preparation. */
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
+import { listAgentEntriesWithSource } from "../agents/agent-scope-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { MediaUnderstandingModelConfig } from "../config/types.tools.js";
 import {
@@ -206,6 +207,7 @@ function collectGatewayAssignments(params: {
   }
   const auth = isRecord(gateway.auth) ? gateway.auth : undefined;
   const remote = isRecord(gateway.remote) ? gateway.remote : undefined;
+  const controlUi = isRecord(gateway.controlUi) ? gateway.controlUi : undefined;
   const gatewaySurfaceStates = evaluateGatewayAuthSurfaceStates({
     config: params.config,
     env: params.context.env,
@@ -269,6 +271,26 @@ function collectGatewayAssignments(params: {
       inactiveReason: gatewaySurfaceStates["gateway.remote.password"].reason,
       apply: (value) => {
         remote.password = value;
+      },
+    });
+  }
+  const controlUiGitHub = controlUi && isRecord(controlUi.github) ? controlUi.github : undefined;
+  if (controlUiGitHub) {
+    collectRuntimeSecretInputAssignment({
+      value: controlUiGitHub.token,
+      path: "gateway.controlUi.github.token",
+      expected: "string",
+      defaults: params.defaults,
+      context: params.context,
+      owner: {
+        ownerKind: "capability",
+        ownerId: "control-ui-github",
+        requiredForGateway: false,
+        disposition: "isolate",
+        contract: controlUiGitHub,
+      },
+      apply: (value) => {
+        controlUiGitHub.token = value;
       },
     });
   }
@@ -500,18 +522,16 @@ function collectAgentTtsAssignments(params: {
   defaults: SecretDefaults | undefined;
   context: ResolverContext;
 }): void {
-  const agents = params.config.agents as Record<string, unknown> | undefined;
-  const entries = isRecord(agents?.entries) ? agents.entries : undefined;
-  if (!entries) {
-    return;
-  }
-  for (const [entryId, entry] of Object.entries(entries)) {
-    if (!isRecord(entry) || !isRecord(entry.tts)) {
+  for (const { entry, source } of listAgentEntriesWithSource(params.config)) {
+    if (!isRecord(entry.tts)) {
       continue;
     }
     collectTtsApiKeyAssignments({
       tts: entry.tts,
-      pathPrefix: `agents.entries.${entryId}.tts`,
+      pathPrefix:
+        source.kind === "entries"
+          ? `agents.entries.${source.key}.tts`
+          : `agents.list.${source.index}.tts`,
       defaults: params.defaults,
       context: params.context,
     });
@@ -551,6 +571,7 @@ export function collectCoreConfigAssignments(params: {
   config: OpenClawConfig;
   defaults: SecretDefaults | undefined;
   context: ResolverContext;
+  agentId?: string;
 }): void {
   const providers = params.config.models?.providers as Record<string, ProviderLike> | undefined;
   if (providers) {

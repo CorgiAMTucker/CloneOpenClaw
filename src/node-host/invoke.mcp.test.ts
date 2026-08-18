@@ -29,7 +29,6 @@ async function invokeMcp(manager: NodeHostMcpManager, params: unknown) {
 
 function managerWith(callMcpTool: NodeHostMcpManager["callMcpTool"]): NodeHostMcpManager {
   return {
-    configuredServerCount: 1,
     descriptors: [],
     callMcpTool,
     close: async () => undefined,
@@ -37,7 +36,7 @@ function managerWith(callMcpTool: NodeHostMcpManager["callMcpTool"]): NodeHostMc
 }
 
 describe("mcp.tools.call.v1", () => {
-  it("dispatches validated params and preserves text/image content", async () => {
+  it("dispatches validated params and preserves raw MCP content for one final projection", async () => {
     const callMcpTool = vi.fn<NodeHostMcpManager["callMcpTool"]>().mockResolvedValue({
       content: [
         { type: "text", text: "pong" },
@@ -68,20 +67,35 @@ describe("mcp.tools.call.v1", () => {
       content: [
         { type: "text", text: "pong" },
         { type: "image", data: "aW1hZ2U=", mimeType: "image/png" },
-        { type: "text", text: "[Report] https://example.com/report" },
+        {
+          type: "resource_link",
+          uri: "https://example.com/report",
+          name: "report",
+          title: "Report",
+        },
       ],
       structuredContent: { ok: true },
     });
   });
 
-  it("maps MCP tool errors and unavailable servers to failed invokes", async () => {
+  it("returns MCP tool errors as results while thrown failures fail the invoke", async () => {
     const toolError = await invokeMcp(
-      managerWith(async () => ({ isError: true, content: [{ type: "text", text: "bad query" }] })),
+      managerWith(async () => ({
+        isError: true,
+        content: [{ type: "text", text: "bad query" }],
+        structuredContent: { retryable: true },
+      })),
       { server: "docs", tool: "search" },
     );
-    expect(toolError).toMatchObject({
-      ok: false,
-      error: { code: "MCP_TOOL_ERROR", message: "bad query" },
+    expect(toolError).toEqual({
+      id: "invoke-mcp",
+      nodeId: "node-1",
+      ok: true,
+      payload: {
+        content: [{ type: "text", text: "bad query" }],
+        structuredContent: { retryable: true },
+        isError: true,
+      },
     });
 
     const unavailable = await invokeMcp(
@@ -103,6 +117,42 @@ describe("mcp.tools.call.v1", () => {
     );
     expect(unexpected.error?.code).toBe("MCP_TOOL_ERROR");
     expect(unexpected.error?.message).toHaveLength(1_024);
+  });
+
+  it("does not publish an MCP result after its invocation is canceled", async () => {
+    const controller = new AbortController();
+    let resolveTool:
+      | ((result: { content: Array<{ type: "text"; text: string }> }) => void)
+      | undefined;
+    const callMcpTool = vi.fn<NodeHostMcpManager["callMcpTool"]>(
+      () =>
+        new Promise((resolve) => {
+          resolveTool = resolve;
+        }),
+    );
+    const request = vi.fn<GatewayClient["request"]>().mockResolvedValue(null);
+
+    const invoking = handleInvoke(
+      {
+        id: "invoke-mcp-canceled",
+        nodeId: "node-1",
+        command: "mcp.tools.call.v1",
+        paramsJSON: JSON.stringify({ server: "docs", tool: "search" }),
+        timeoutMs: 321,
+      },
+      { request } as unknown as GatewayClient,
+      { current: async () => [] },
+      managerWith(callMcpTool),
+      { signal: controller.signal },
+    );
+    await vi.waitFor(() => expect(callMcpTool).toHaveBeenCalledOnce());
+    expect(callMcpTool.mock.calls[0]?.[0].signal).toBe(controller.signal);
+
+    controller.abort();
+    resolveTool?.({ content: [{ type: "text", text: "stale MCP result" }] });
+    await invoking;
+
+    expect(request).not.toHaveBeenCalled();
   });
 
   it("caps aggregate MCP text content at one megabyte with a truncation note", async () => {

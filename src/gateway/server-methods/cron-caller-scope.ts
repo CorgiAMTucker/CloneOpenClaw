@@ -1,12 +1,19 @@
+import { resolveCronJobEffectiveAgentId } from "../../cron/agent-id.js";
 import {
   createAccountCronScheduledToolPolicy,
   createTrustedCronScheduledToolPolicy,
   type CronScheduledToolPolicy,
 } from "../../cron/scheduled-tool-policy.js";
-import type { CronJob, CronJobCreate, CronJobPatch } from "../../cron/types.js";
+import type {
+  CronJob,
+  CronJobCreate,
+  CronJobPatch,
+  CronToolsAllowProvenance,
+} from "../../cron/types.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
-import { DEFAULT_AGENT_ID, normalizeAgentId } from "../../routing/session-key.js";
+import { normalizeAgentId } from "../../routing/session-key.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
+import type { CronCreatorAuthorityGrant } from "../cron-creator-authority-grant.js";
 import type { GatewayClient } from "./types.js";
 
 export type CronCallerScope = {
@@ -15,6 +22,8 @@ export type CronCallerScope = {
   sessionKey?: string;
   accountId: string;
   currentJobId?: string;
+  toolsAllowProvenance?: CronToolsAllowProvenance;
+  cronCreatorAuthorityGrant?: CronCreatorAuthorityGrant;
 };
 
 export function readCronCallerScope(
@@ -29,12 +38,30 @@ export function readCronCallerScope(
     cronSelfManagementContext && Date.now() < cronSelfManagementContext.expiresAtMs
       ? cronSelfManagementContext.jobId.trim() || undefined
       : undefined;
+  const sourceChannel = identity.turnSourceChannel?.trim().toLowerCase();
+  const callerOrigin = sourceChannel
+    ? ({ kind: "external", channel: sourceChannel } as const)
+    : identity.turnSourceLocal === true
+      ? ({ kind: "local" } as const)
+      : ({ kind: "unknown" } as const);
   return {
     kind: "agentTool",
     agentId: normalizeAgentId(identity.agentId),
     sessionKey: identity.sessionKey?.trim() || undefined,
     accountId: normalizeAccountId(identity.turnSourceAccountId),
     currentJobId,
+    ...(identity.cronToolsAllowCapture === "final-executable-surface"
+      ? {
+          toolsAllowProvenance: {
+            version: 1 as const,
+            source: "final-executable-surface" as const,
+            callerOrigin,
+          },
+        }
+      : {}),
+    ...(identity.cronCreatorAuthorityGrant
+      ? { cronCreatorAuthorityGrant: identity.cronCreatorAuthorityGrant }
+      : {}),
   };
 }
 
@@ -58,34 +85,39 @@ export function resolveCronScheduledToolPolicyForCaller(
   }
   return policy;
 }
-
-function resolveCronJobEffectiveAgentId(job: CronJob, defaultAgentId?: string): string {
-  return normalizeAgentId(job.agentId ?? defaultAgentId ?? DEFAULT_AGENT_ID);
-}
-
-function parseAgentIdFromSessionRef(value: string | undefined | null): string | undefined {
+function parseAgentIdFromSessionRef(
+  value: string | undefined | null,
+  fallbackAgentId?: string,
+): string | undefined {
   const trimmed = value?.trim();
-  return trimmed ? parseAgentSessionKey(trimmed)?.agentId : undefined;
+  return trimmed ? (parseAgentSessionKey(trimmed)?.agentId ?? fallbackAgentId) : undefined;
 }
 
-function parseAgentIdFromCronSessionTarget(value: string | undefined | null): string | undefined {
+function parseAgentIdFromCronSessionTarget(
+  value: string | undefined | null,
+  fallbackAgentId?: string,
+): string | undefined {
   const trimmed = value?.trim();
   return trimmed?.startsWith("session:")
-    ? parseAgentIdFromSessionRef(trimmed.slice("session:".length))
+    ? parseAgentIdFromSessionRef(trimmed.slice("session:".length), fallbackAgentId)
     : undefined;
 }
 
 function cronJobSessionRefsMatchCaller(job: CronJob, callerScope: CronCallerScope): boolean {
-  const sessionAgentId = parseAgentIdFromSessionRef(job.sessionKey);
+  const sessionAgentId = parseAgentIdFromSessionRef(job.sessionKey, callerScope.agentId);
   if (sessionAgentId && normalizeAgentId(sessionAgentId) !== callerScope.agentId) {
     return false;
   }
-  const sessionTargetAgentId = parseAgentIdFromCronSessionTarget(job.sessionTarget);
+  const sessionTargetAgentId = parseAgentIdFromCronSessionTarget(
+    job.sessionTarget,
+    callerScope.agentId,
+  );
   return !sessionTargetAgentId || normalizeAgentId(sessionTargetAgentId) === callerScope.agentId;
 }
 
 function resolveCronJobOwnerAgentId(job: CronJob): string | undefined {
-  const ownerAgentId = job.owner?.agentId ?? parseAgentIdFromSessionRef(job.owner?.sessionKey);
+  const ownerAgentId =
+    job.owner?.agentId?.trim() || parseAgentIdFromSessionRef(job.owner?.sessionKey);
   return ownerAgentId ? normalizeAgentId(ownerAgentId) : undefined;
 }
 
@@ -209,19 +241,17 @@ export function cronJobMatchesDeclarationScope(params: {
   }
   const inputOwnerSessionKey = params.input.owner?.sessionKey;
   const inputOwnerAgentId =
-    params.input.owner?.agentId ?? parseAgentIdFromSessionRef(inputOwnerSessionKey);
+    params.input.owner?.agentId?.trim() || parseAgentIdFromSessionRef(inputOwnerSessionKey);
   if (inputOwnerSessionKey && !inputOwnerAgentId) {
     return params.job.owner?.sessionKey === inputOwnerSessionKey;
   }
-  const inputAgentId = normalizeAgentId(
-    inputOwnerAgentId ?? params.input.agentId ?? params.defaultAgentId ?? DEFAULT_AGENT_ID,
-  );
-  const jobAgentId = normalizeAgentId(
-    resolveCronJobOwnerAgentId(params.job) ??
-      params.job.agentId ??
-      params.defaultAgentId ??
-      DEFAULT_AGENT_ID,
-  );
+  const inputAgentId = inputOwnerAgentId
+    ? normalizeAgentId(inputOwnerAgentId)
+    : resolveCronJobEffectiveAgentId(params.input, params.defaultAgentId);
+  const jobOwnerAgentId = resolveCronJobOwnerAgentId(params.job);
+  const jobAgentId = jobOwnerAgentId
+    ? normalizeAgentId(jobOwnerAgentId)
+    : resolveCronJobEffectiveAgentId(params.job, params.defaultAgentId);
   return jobAgentId === inputAgentId;
 }
 
@@ -233,17 +263,21 @@ export function cronCreateMatchesCallerScope(params: {
   if (!params.callerScope) {
     return true;
   }
-  const effectiveAgentId = normalizeAgentId(
-    params.job.agentId ?? params.defaultAgentId ?? DEFAULT_AGENT_ID,
-  );
+  const effectiveAgentId = resolveCronJobEffectiveAgentId(params.job, params.defaultAgentId);
   if (effectiveAgentId !== params.callerScope.agentId) {
     return false;
   }
-  const sessionAgentId = parseAgentIdFromSessionRef(params.job.sessionKey);
+  const sessionAgentId = parseAgentIdFromSessionRef(
+    params.job.sessionKey,
+    params.callerScope.agentId,
+  );
   if (sessionAgentId && normalizeAgentId(sessionAgentId) !== params.callerScope.agentId) {
     return false;
   }
-  const sessionTargetAgentId = parseAgentIdFromCronSessionTarget(params.job.sessionTarget);
+  const sessionTargetAgentId = parseAgentIdFromCronSessionTarget(
+    params.job.sessionTarget,
+    params.callerScope.agentId,
+  );
   return (
     !sessionTargetAgentId || normalizeAgentId(sessionTargetAgentId) === params.callerScope.agentId
   );
@@ -258,7 +292,7 @@ export function applyCronCreateCallerScopeDefault(
   }
   return {
     ...job,
-    agentId: job.agentId ?? callerScope.agentId,
+    agentId: job.agentId?.trim() ? job.agentId : callerScope.agentId,
     owner: {
       agentId: callerScope.agentId,
       ...(callerScope.sessionKey ? { sessionKey: callerScope.sessionKey } : {}),
@@ -276,14 +310,14 @@ export function cronPatchSessionRefsMatchCaller(
   }
   const sessionAgentId =
     "sessionKey" in patch && typeof patch.sessionKey === "string"
-      ? parseAgentIdFromSessionRef(patch.sessionKey)
+      ? parseAgentIdFromSessionRef(patch.sessionKey, callerScope.agentId)
       : undefined;
   if (sessionAgentId && normalizeAgentId(sessionAgentId) !== callerScope.agentId) {
     return false;
   }
   const sessionTargetAgentId =
     "sessionTarget" in patch && typeof patch.sessionTarget === "string"
-      ? parseAgentIdFromCronSessionTarget(patch.sessionTarget)
+      ? parseAgentIdFromCronSessionTarget(patch.sessionTarget, callerScope.agentId)
       : undefined;
   return !sessionTargetAgentId || normalizeAgentId(sessionTargetAgentId) === callerScope.agentId;
 }

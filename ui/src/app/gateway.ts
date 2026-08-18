@@ -1,3 +1,4 @@
+import type { ControlUiBootstrapProfileHint } from "../../../src/gateway/control-ui-contract.js";
 import type { EventLogEntry } from "../api/event-log.ts";
 import type { GatewayBrowserClient, GatewayEventListener, GatewayHelloOk } from "../api/gateway.ts";
 import type { AuthenticatedUser } from "./user-profile.ts";
@@ -5,8 +6,10 @@ import type { AuthenticatedUser } from "./user-profile.ts";
 export type ApplicationGatewayPhase =
   | "stopped"
   | "connecting"
+  | "starting"
   | "connected"
   | "reconnecting"
+  | "reload-required"
   | "offline";
 
 export type ApplicationGatewaySnapshot = {
@@ -14,6 +17,7 @@ export type ApplicationGatewaySnapshot = {
   phase: ApplicationGatewayPhase;
   offlineStable: boolean;
   hello: GatewayHelloOk | null;
+  canvasPluginSurfaceUrl: string | null;
   assistantAgentId: string | null;
   sessionKey: string;
   lastError: string | null;
@@ -26,6 +30,7 @@ export type ApplicationGatewayConnection = {
   gatewayUrl: string;
   token: string;
   bootstrapToken: string;
+  bootstrapProfile?: ControlUiBootstrapProfileHint;
   password: string;
 };
 

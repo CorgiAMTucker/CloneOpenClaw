@@ -1,10 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { AgentsListResult } from "../../api/types.ts";
+import { sessionRefFromPath } from "../../app-session-route-paths.ts";
+import type { ApplicationGatewaySnapshot } from "../../app/context.ts";
+import { CUSTODIAN_PANEL_TOGGLE_EVENT } from "../../components/panel-toggle-contract.ts";
 import {
   clearSessionBoardAvailability,
   recordSessionBoardAvailability,
 } from "../../lib/board/provider.ts";
+import {
+  SESSION_FACE_PREFERENCE_PARAM,
+  SESSION_NAVIGATION_KEY_PARAM,
+} from "../../lib/sessions/route-navigation.ts";
 import {
   createGateway,
   createGatewayHarness,
@@ -13,6 +20,7 @@ import {
   mountSidebar,
   TWO_AGENTS,
 } from "../app-sidebar.ts";
+import { installDialogPolyfill, nextFrame, waitForRenderedModalDialog } from "../modal-dialog.ts";
 import "../../components/app-sidebar.ts";
 
 await import("../../components/viewer-facepile.ts");
@@ -23,18 +31,22 @@ describe("AppSidebar update card wiring", () => {
     const { sidebar } = await mountSidebar(gateway, createSessions("main", ["agent:main:main"]));
 
     expect(sidebar.querySelector('.nav-item[href="/custodian"]')).toBeNull();
+    expect(sidebar.querySelector('.nav-item[href="/settings/secrets"]')).toBeNull();
   });
 
   it("renders the update card in the footer after the attention slot and forwards its action", async () => {
     const gateway = createGateway({} as GatewayBrowserClient);
     const { sidebar } = await mountSidebar(gateway, createSessions("main", ["agent:main:main"]));
     const onUpdate = vi.fn();
+    const onRefresh = vi.fn();
     sidebar.updateAvailable = {
       currentVersion: "1.0.0",
       latestVersion: "2.0.0",
       channel: "stable",
     };
+    sidebar.canUpdate = true;
     sidebar.onUpdate = onUpdate;
+    sidebar.onRefresh = onRefresh;
     await sidebar.updateComplete;
 
     const footer = sidebar.querySelector(".sidebar-shell__footer");
@@ -42,12 +54,102 @@ describe("AppSidebar update card wiring", () => {
     expect(footer?.firstElementChild?.localName).toBe("openclaw-sidebar-attention");
     const card = footer?.querySelector("openclaw-sidebar-update-card");
     expect(card).not.toBeNull();
+    const restoreDialogPolyfill = installDialogPolyfill();
     card?.querySelector<HTMLButtonElement>(".sidebar-update-card__action")?.click();
+    const { modal } = await waitForRenderedModalDialog(document.body);
+    [...modal.querySelectorAll("button")]
+      .find((button) => button.textContent?.trim() === "Update and restart")
+      ?.click();
+    await nextFrame();
+    restoreDialogPolyfill();
+    expect(onUpdate).toHaveBeenCalledOnce();
+
+    sidebar.refreshRequired = true;
+    await sidebar.updateComplete;
+    const refreshCard = footer?.querySelector<HTMLElement & { updateComplete: Promise<boolean> }>(
+      "openclaw-sidebar-update-card",
+    );
+    await refreshCard?.updateComplete;
+    expect(refreshCard?.textContent).toContain("Server updated");
+    refreshCard?.querySelector<HTMLButtonElement>(".sidebar-update-card__action")?.click();
+    expect(onRefresh).toHaveBeenCalledOnce();
     expect(onUpdate).toHaveBeenCalledOnce();
   });
 });
 
 describe("AppSidebar viewer presence", () => {
+  it("shows only other online identities with active-first ordering and idle dimming", async () => {
+    const client = { instanceId: "self-instance" } as GatewayBrowserClient;
+    const gatewayHarness = createGatewayHarness(client);
+    const { sidebar } = await mountSidebar(
+      gatewayHarness.gateway,
+      createSessions("main", ["agent:main:main"]),
+    );
+    const onNavigate = vi.fn();
+    sidebar.onNavigate = onNavigate;
+
+    expect(sidebar.querySelector(".sidebar-online")).toBeNull();
+    gatewayHarness.publishEvent("presence", {
+      presence: [
+        {
+          instanceId: "self-instance",
+          user: { id: "self", name: "Self" },
+          lastInputSeconds: 0,
+          ts: 1,
+        },
+      ],
+    });
+    await sidebar.updateComplete;
+    expect(sidebar.querySelector(".sidebar-online")).toBeNull();
+
+    gatewayHarness.publishEvent("presence", {
+      presence: [
+        {
+          instanceId: "self-instance",
+          user: { id: "self", name: "Self" },
+          lastInputSeconds: 0,
+          ts: 1,
+        },
+        {
+          instanceId: "zed-instance",
+          user: { id: "zed", name: "Zed" },
+          lastInputSeconds: 20,
+          ts: 1,
+        },
+        {
+          instanceId: "alice-instance",
+          user: { id: "alice", name: "Alice" },
+          lastInputSeconds: 600,
+          ts: 1,
+        },
+        {
+          instanceId: "bob-instance",
+          user: { id: "bob", name: "Bob" },
+          ts: 1,
+        },
+      ],
+    });
+
+    await vi.waitFor(() => {
+      const rows = [...sidebar.querySelectorAll<HTMLElement>(".sidebar-online__person")];
+      expect(
+        rows.map((row) => row.querySelector(".sidebar-online__person-name")?.textContent?.trim()),
+      ).toEqual(["Bob", "Zed", "Alice"]);
+      expect(rows.map((row) => row.classList.contains("sidebar-online__person--away"))).toEqual([
+        false,
+        false,
+        true,
+      ]);
+    });
+    expect(sidebar.querySelector('[data-online-user-id="self"]')).toBeNull();
+
+    sidebar.querySelector<HTMLAnchorElement>('[data-online-user-id="alice"]')?.click();
+    expect(onNavigate).toHaveBeenCalledWith("activity", {
+      pathname: "/activity",
+      search: "?person=alice",
+    });
+  });
+
   it("renders the self user's avatar route in the footer identity chip", async () => {
     const client = { instanceId: "self-instance" } as GatewayBrowserClient;
     const gatewayHarness = createGatewayHarness(client);
@@ -167,7 +269,7 @@ describe("AppSidebar viewer presence", () => {
     ).toEqual(["Alice", "bob@example.test", "Carol", "Dave\nErin\nFrank"]);
 
     const identityCard = sidebar.querySelector<HTMLButtonElement>(".sidebar-identity-card");
-    expect(identityCard?.querySelector(".sidebar-identity-card__name")?.textContent).toBe(
+    expect(identityCard?.querySelector(".sidebar-identity-card__name")?.textContent?.trim()).toBe(
       "Self User",
     );
     expect(identityCard?.querySelector('[data-viewer-id="00-self"]')).not.toBeNull();
@@ -180,7 +282,7 @@ describe("AppSidebar viewer presence", () => {
     expect(footer?.querySelector(".sidebar-brand__logo-slot")).toBeNull();
     expect([...(footer?.children ?? [])].map((element) => element.localName)).toEqual([
       "openclaw-tooltip",
-      "span",
+      "openclaw-tooltip",
     ]);
     gatewayHarness.gateway.updateSelfUser?.({
       name: "Augusta Ada",
@@ -189,14 +291,16 @@ describe("AppSidebar viewer presence", () => {
     await sidebar.updateComplete;
 
     // Profile mutations update gateway state directly; no presence event follows them.
-    expect(identityCard?.querySelector(".sidebar-identity-card__name")?.textContent).toBe(
+    expect(identityCard?.querySelector(".sidebar-identity-card__name")?.textContent?.trim()).toBe(
       "Augusta Ada",
     );
     expect(avatar?.getAttribute("src")).toBe("/api/users/00-self/avatar?v=4");
 
     sidebar.connected = false;
     await sidebar.updateComplete;
-    expect(sidebar.querySelector(".sidebar-identity-card__name")?.textContent).toBe("Augusta Ada");
+    expect(sidebar.querySelector(".sidebar-identity-card__name")?.textContent?.trim()).toBe(
+      "Augusta Ada",
+    );
   });
 
   it("renders an Account fallback for an unidentified connection", async () => {
@@ -216,7 +320,7 @@ describe("AppSidebar viewer presence", () => {
     await sidebar.updateComplete;
 
     const identityCard = sidebar.querySelector(".sidebar-identity-card");
-    expect(identityCard?.querySelector(".sidebar-identity-card__name")?.textContent).toBe(
+    expect(identityCard?.querySelector(".sidebar-identity-card__name")?.textContent?.trim()).toBe(
       "Account",
     );
     expect(identityCard?.querySelector('[data-viewer-id="account"]')?.textContent).toContain("A");
@@ -229,7 +333,7 @@ describe("AppSidebar brand actions", () => {
     const agentsList = {
       defaultId: "main",
       mainKey: "main",
-      scope: "agent",
+      scope: "per-sender",
       agents: [{ id: "main" }, { id: "research" }],
     } as AgentsListResult;
     const { sidebar } = await mountSidebar(
@@ -248,7 +352,7 @@ describe("AppSidebar brand actions", () => {
     expect(actions?.firstElementChild?.querySelector(".sidebar-brand__new-thread")).toBe(
       brandButton,
     );
-    expect(brandButton?.getAttribute("aria-label")).toBe("New thread");
+    expect(brandButton?.getAttribute("aria-label")).toBe("New session");
     expect(brandButton?.disabled).toBe(true);
     expect(actions?.querySelectorAll("button")).toHaveLength(1);
     expect(sidebar.querySelector(".sidebar-search")).toBeNull();
@@ -263,19 +367,105 @@ describe("AppSidebar brand actions", () => {
     const headerButton = sidebar.querySelector<HTMLButtonElement>(
       '[data-session-section="ungrouped"] .sidebar-new-session',
     );
-    expect(headerButton?.getAttribute("aria-label")).toBe("New thread");
+    expect(headerButton?.getAttribute("aria-label")).toBe("New session");
+  });
+});
+
+describe("AppSidebar footer actions", () => {
+  it("gates Ask OpenClaw on the advertised method and admin scope", async () => {
+    const gatewayHarness = createGatewayHarness({} as GatewayBrowserClient);
+    const { sidebar } = await mountSidebar(
+      gatewayHarness.gateway,
+      createSessions("main", ["agent:main:main"]),
+    );
+
+    gatewayHarness.publish({
+      hello: {
+        auth: { role: "operator", scopes: ["operator.admin"] },
+        features: { methods: ["openclaw.chat"] },
+      } as ApplicationGatewaySnapshot["hello"],
+    });
+    await sidebar.updateComplete;
+    const toggle = sidebar.querySelector<HTMLButtonElement>(".sidebar-footer-bar__custodian");
+    expect(toggle?.getAttribute("aria-label")).toBe("Ask OpenClaw");
+    const toggleListener = vi.fn();
+    window.addEventListener(CUSTODIAN_PANEL_TOGGLE_EVENT, toggleListener);
+    toggle?.click();
+    window.removeEventListener(CUSTODIAN_PANEL_TOGGLE_EVENT, toggleListener);
+    expect(toggleListener).toHaveBeenCalledOnce();
+
+    gatewayHarness.publish({
+      hello: {
+        auth: { role: "operator", scopes: ["operator.admin"] },
+        features: { methods: [] as string[] },
+      } as ApplicationGatewaySnapshot["hello"],
+    });
+    await sidebar.updateComplete;
+    expect(sidebar.querySelector(".sidebar-footer-bar__custodian")).toBeNull();
+
+    gatewayHarness.publish({
+      hello: {
+        auth: { role: "operator", scopes: ["operator.read"] },
+        features: { methods: ["openclaw.chat"] },
+      } as ApplicationGatewaySnapshot["hello"],
+    });
+    await sidebar.updateComplete;
+    expect(sidebar.querySelector(".sidebar-footer-bar__custodian")).toBeNull();
   });
 });
 
 describe("AppSidebar agent chip", () => {
+  it("qualifies unscoped session rows with the selected agent", async () => {
+    const gateway = createGateway({} as GatewayBrowserClient);
+    const { sidebar } = await mountSidebar(
+      gateway,
+      createSessions("research", ["agent:research:main", "telegram:12345"]),
+      "panel",
+      { ...TWO_AGENTS, defaultId: "research" },
+    );
+    sidebar.sessionKey = "agent:research:main";
+    await sidebar.updateComplete;
+
+    const href = sidebar
+      .querySelector<HTMLAnchorElement>(
+        '[data-session-key="telegram:12345"] .sidebar-recent-session__link',
+      )
+      ?.getAttribute("href");
+    expect(href).toBe("/chat/research/telegram/12345");
+    expect(sessionRefFromPath(href ?? "")).toMatchObject({
+      kind: "literal",
+      sessionKey: "agent:research:telegram:12345",
+    });
+  });
+
+  it("opens an ambiguous one-segment literal session through its escaped path", async () => {
+    const sessionKey = "agent:main:release-deadbeef";
+    const gateway = createGateway({} as GatewayBrowserClient);
+    const { sidebar } = await mountSidebar(gateway, createSessions("main", [sessionKey]));
+    const onNavigate = vi.fn();
+    sidebar.onNavigate = onNavigate;
+    await sidebar.updateComplete;
+
+    sidebar
+      .querySelector<HTMLAnchorElement>(
+        `[data-session-key="${sessionKey}"] .sidebar-recent-session__link`,
+      )
+      ?.click();
+
+    expect(onNavigate).toHaveBeenCalledWith("chat", {
+      pathname: "/chat/main/~key/release-deadbeef",
+    });
+  });
+
   it("resumes the newest session when the menu switches to an agent with cached rows", async () => {
+    const taskKey = "agent:main:dashboard:00000002-0000-4000-8000-000000000000";
     const gatewayHarness = createGatewayHarness({} as GatewayBrowserClient);
     const setSessionKey = vi.fn();
     (gatewayHarness.gateway as { setSessionKey: (key: string) => void }).setSessionKey =
       setSessionKey;
     const { sidebar } = await mountSidebar(
       gatewayHarness.gateway,
-      createSessions("main", ["agent:main:main", "agent:main:task"]),
+      createSessions("main", ["agent:main:main", taskKey]),
       "panel",
       TWO_AGENTS,
     );
@@ -293,8 +483,11 @@ describe("AppSidebar agent chip", () => {
     ];
     rows.find((row) => row.textContent?.includes("Molty"))?.click();
     // createSessionState stamps ascending updatedAt, so the last key is newest.
-    expect(setSessionKey).toHaveBeenCalledWith("agent:main:task");
-    expect(onNavigate).toHaveBeenCalledWith("chat", { search: "?session=agent%3Amain%3Atask" });
+    expect(setSessionKey).not.toHaveBeenCalled();
+    expect(onNavigate).toHaveBeenCalledWith("chat", {
+      pathname: "/chat/main/00000002",
+      search: `?${SESSION_NAVIGATION_KEY_PARAM}=${encodeURIComponent(taskKey)}`,
+    });
   });
 
   it("keeps agent ids distinct from utility command values", async () => {
@@ -305,7 +498,7 @@ describe("AppSidebar agent chip", () => {
     const agents = {
       defaultId: "main",
       mainKey: "main",
-      scope: "agent",
+      scope: "per-sender",
       agents: [{ id: "main" }, { id: "settings" }],
     } as AgentsListResult;
     const { sidebar } = await mountSidebar(
@@ -330,11 +523,14 @@ describe("AppSidebar agent chip", () => {
     );
     await sidebar.updateComplete;
 
+    // Uncached agent main session: the face is a guess, so the navigation carries the
+    // marker that lets the chat loader re-derive it from the gateway.
     expect(setSessionKey).toHaveBeenCalledWith("agent:settings:main");
     expect(onNavigate).toHaveBeenCalledWith("chat", {
-      search: "?session=agent%3Asettings%3Amain",
+      pathname: "/chat/settings",
+      search: `?${SESSION_FACE_PREFERENCE_PARAM}=1`,
     });
-    expect(onNavigate).not.toHaveBeenCalledWith("config");
+    expect(onNavigate).not.toHaveBeenCalledWith("appearance");
   });
 
   it("keeps the identity card available offline with reconnect and retry actions", async () => {
@@ -354,7 +550,9 @@ describe("AppSidebar agent chip", () => {
     sidebar.offline = true;
     await sidebar.updateComplete;
     const card = sidebar.querySelector<HTMLButtonElement>(".sidebar-identity-card");
-    expect(card?.querySelector(".sidebar-identity-card__name")?.textContent).toBe("Account");
+    expect(card?.querySelector(".sidebar-identity-card__name")?.textContent?.trim()).toBe(
+      "Account",
+    );
     expect(card?.querySelector(".sidebar-identity-card__subtitle")?.textContent).toBe(
       "Reconnecting…",
     );
@@ -403,12 +601,14 @@ describe("AppSidebar agent chip", () => {
     expect(sidebar.querySelector(".sidebar-agent-card__subtitle")?.textContent).toContain(
       "Working",
     );
-    const spinner = sidebar.querySelector(".nav-item--home .session-run-spinner");
-    expect(spinner?.hasAttribute("title")).toBe(false);
-    expect(
-      (spinner?.closest("openclaw-tooltip") as (HTMLElement & { content?: string }) | null)
-        ?.content,
-    ).toBe("Active run");
+    // Run state uses the session spinner at the row edge without changing the Home icon.
+    const spinner = sidebar.querySelector(".nav-item--home .nav-item__state .session-run-spinner");
+    expect(spinner).not.toBeNull();
+    expect(sidebar.querySelector(".nav-item--home .nav-item__icon")).not.toBeNull();
+    expect(sidebar.querySelector(".nav-item--home .session-glyph__ring")).toBeNull();
+    expect(spinner?.getAttribute("role")).toBe("img");
+    expect(spinner?.getAttribute("aria-label")).toBe("Active run");
+    expect(spinner?.getAttribute("title")).toBe("Active run");
   });
 
   it("uses the shared tooltip for the Home dashboard glyph", async () => {
@@ -507,7 +707,7 @@ describe("AppSidebar agent chip", () => {
 
     home?.click();
     expect(setSessionKey).toHaveBeenCalledWith("agent:main:main");
-    expect(navigate).toHaveBeenCalledWith("chat", { search: "?session=agent%3Amain%3Amain" });
+    expect(navigate).toHaveBeenCalledWith("chat", { pathname: "/chat/main" });
   });
 
   it("treats the global key as the main session under global scope", async () => {
@@ -539,7 +739,7 @@ describe("AppSidebar agent chip", () => {
     // the global row's unread state.
     expect(sidebar.querySelector('[data-session-key="global"]')).toBeNull();
     expect(sidebar.querySelector('[data-session-key="agent:main:side-quest"]')).not.toBeNull();
-    expect(sidebar.querySelector(".nav-item--home .session-unread-dot")).not.toBeNull();
+    expect(sidebar.querySelector(".nav-item--home .session-glyph__badge--unread")).not.toBeNull();
   });
 
   it("promotes main-session children to top-level threads, including alias parent keys", async () => {

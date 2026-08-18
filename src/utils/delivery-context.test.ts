@@ -5,8 +5,6 @@ import {
   deliveryContextFromSession,
   mergeDeliveryContext,
   normalizeDeliveryContext,
-} from "./delivery-context.js";
-import {
   normalizeSessionDeliveryState,
   projectSessionDeliveryFields,
 } from "./delivery-context.shared.js";
@@ -180,6 +178,17 @@ describe("delivery context helpers", () => {
         threadId: "177000.123",
         chatType: "channel",
       },
+    });
+
+    expect(
+      normalizeSessionDeliveryState({
+        route: { channel: "webchat", target: { to: "dashboard" } },
+        context: { channel: "room-chat", to: "room:ops" },
+      }),
+    ).toMatchObject({
+      kind: "external",
+      route: { channel: "room-chat", target: { to: "room:ops" } },
+      context: { channel: "room-chat", to: "room:ops" },
     });
   });
 

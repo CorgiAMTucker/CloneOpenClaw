@@ -14,6 +14,7 @@ import {
   shouldResolveConfiguredLocalOriginManagedProxyBypass,
   type ConfiguredLocalOriginManagedProxyBypass,
 } from "./configured-local-origin-bypass.js";
+import { PinnedDispatcherPool, type PinnedDispatcherLease } from "./pinned-dispatcher-pool.js";
 import { shouldUseEnvHttpProxyForUrl } from "./proxy-env.js";
 import { retainSafeHeadersForCrossOriginRedirect as retainSafeRedirectHeaders } from "./redirect-headers.js";
 import {
@@ -33,6 +34,7 @@ import {
   SsrFBlockedError,
   type SsrFPolicy,
 } from "./ssrf.js";
+import { resolveUndiciAutoSelectFamilyConnectOptions } from "./undici-family-policy.js";
 import { globalUndiciStreamTimeoutMs } from "./undici-global-dispatcher.js";
 import {
   createHttp1Agent,
@@ -71,6 +73,7 @@ export type GuardedFetchOptions = {
     | {
         flowId?: string;
         meta?: Record<string, unknown>;
+        sensitiveRequestHeaderNames?: readonly string[];
       };
   maxRedirects?: number;
   /**
@@ -95,17 +98,20 @@ export type GuardedFetchOptions = {
    */
   dangerouslyAllowEnvProxyWithoutPinnedDns?: boolean;
   auditContext?: string;
+  /** Internal opt-in for reusing freshly revalidated, direct pinned dispatchers. */
+  dispatcherPool?: PinnedDispatcherPool;
 };
 
 export type GuardedFetchResult = {
   response: Response;
   finalUrl: string;
   /**
-   * Releases the guarded transport and cancels any unread response body.
-   * Callers must finish consuming, or intentionally discard, the body before releasing it.
+   * Releases the guarded transport and starts best-effort cancellation of an unread body.
+   * A caller-held reader must cancel unread data and release its lock before this runs.
    */
   release: () => Promise<void>;
   refreshTimeout?: () => void;
+  dispatcherReused?: boolean;
 };
 
 type GuardedFetchInternalOptions = GuardedFetchOptions & {
@@ -170,6 +176,8 @@ function getRedirectVisitKey(url: string, init: RequestInit | undefined): string
 }
 
 function isTruthyEnvValue(value: string | undefined): boolean {
+  // This flag relaxes an outbound-network security boundary. Keep exact lowercase
+  // tokens so whitespace or case variation cannot accidentally widen access.
   return value === "1" || value === "true" || value === "yes" || value === "on";
 }
 
@@ -302,8 +310,8 @@ function isRedirectStatus(status: number): boolean {
 }
 
 function cancelResponseBodyBestEffort(response: Response | undefined): void {
-  // Debug capture can tee the body, and cancelling one branch may not settle until
-  // its sibling finishes. Start cleanup without letting it delay release or errors.
+  // Debug capture can tee the body, so cancellation may wait for a sibling branch.
+  // Reader-locked bodies reject here; their reader owner must cancel and unlock them.
   void response?.body?.cancel().catch(() => undefined);
 }
 
@@ -355,6 +363,9 @@ async function captureGuardedFetchExchange(params: {
       captureOrigin: "guarded-fetch",
       ...(params.auditContext ? { auditContext: params.auditContext } : {}),
       ...params.capture?.meta,
+      ...(params.capture?.sensitiveRequestHeaderNames
+        ? { sensitiveRequestHeaderNames: params.capture.sensitiveRequestHeaderNames }
+        : {}),
     },
   });
 }
@@ -510,19 +521,18 @@ async function fetchWithSsrFGuardInternal(
     url: params.url,
   });
 
-  let released = false;
-  let responseToRelease: Response | undefined;
-  const release = async (dispatcher?: Dispatcher | null) => {
-    if (released) {
+  let finished = false;
+  const finishRequest = async (
+    response?: Response,
+    releaseDispatcher?: () => Promise<void>,
+  ) => {
+    if (finished) {
       return;
     }
-    released = true;
-    cancelResponseBodyBestEffort(responseToRelease);
-    responseToRelease = undefined;
+    finished = true;
+    cancelResponseBodyBestEffort(response);
     cleanup();
-    // closeDispatcher bounds graceful shutdown and falls back to destroy, so release
-    // remains coupled to transport cleanup without waiting on an unread body forever.
-    await closeDispatcher(dispatcher ?? undefined);
+    await releaseDispatcher?.();
   };
 
   let currentUrl = params.url;
@@ -537,19 +547,23 @@ async function fetchWithSsrFGuardInternal(
     try {
       parsedUrl = new URL(currentUrl);
     } catch {
-      await release();
+      await finishRequest();
       throw new Error("Invalid URL: must be http or https");
     }
     if (!["http:", "https:"].includes(parsedUrl.protocol)) {
-      await release();
+      await finishRequest();
       throw new Error("Invalid URL: must be http or https");
     }
     if (params.requireHttps === true && parsedUrl.protocol !== "https:") {
-      await release();
+      await finishRequest();
       throw new Error("URL must use https");
     }
 
     let dispatcher: Dispatcher | null = null;
+    let dispatcherLease: PinnedDispatcherLease | undefined;
+    let activeResponse: Response | undefined;
+    const releaseDispatcher = async () =>
+      await (dispatcherLease ? dispatcherLease.release() : closeDispatcher(dispatcher));
     // Resolve inside the redirect loop so exact-origin trust never carries across origins.
     const policyForUrl = resolveSsrFPolicyForUrl(parsedUrl, params.policy);
     const dispatcherPolicy = params.resolveDispatcherPolicy?.(parsedUrl) ?? params.dispatcherPolicy;
@@ -614,7 +628,18 @@ async function fetchWithSsrFGuardInternal(
             resolvedAddresses: pinned.addresses,
           })
             ? createPinnedDispatcher(pinned, dispatcherPolicy, policyForUrl, timeoutMs)
-            : createHttp1EnvHttpProxyAgent(undefined, timeoutMs);
+            : createHttp1EnvHttpProxyAgent(
+                {
+                  // An explicitly proxied loopback must not inherit Undici's ambient bypass list.
+                  noProxy: "",
+                  // Target certificate trust belongs to the tunneled endpoint,
+                  // never to the separately authenticated managed proxy.
+                  ...(dispatcherPolicy?.mode === "direct" && dispatcherPolicy.connect
+                    ? { requestTls: { ...dispatcherPolicy.connect } }
+                    : {}),
+                },
+                timeoutMs,
+              );
         } else {
           dispatcher = createHttp1EnvHttpProxyAgent(undefined, timeoutMs);
         }
@@ -632,7 +657,38 @@ async function fetchWithSsrFGuardInternal(
         dispatcher = createPolicyDispatcherWithoutPinnedDns(dispatcherPolicy, timeoutMs);
       } else {
         const pinned = await resolvePinnedHostname();
-        dispatcher = createPinnedDispatcher(pinned, dispatcherPolicy, policyForUrl, timeoutMs);
+        if (
+          params.dispatcherPool &&
+          mode === GUARDED_FETCH_MODE.STRICT &&
+          dispatcherPolicy === undefined
+        ) {
+          const familyConnect = resolveUndiciAutoSelectFamilyConnectOptions();
+          const key = JSON.stringify({
+            origin: parsedUrl.origin,
+            addresses: [...pinned.addresses].toSorted(),
+            timeoutMs: timeoutMs ?? null,
+            familyConnect: familyConnect ?? null,
+            policy: policyForUrl ?? null,
+          });
+          dispatcherLease = params.dispatcherPool.acquire({
+            key,
+            groupKey: parsedUrl.origin,
+            createDispatcher: () =>
+              createPinnedDispatcher(
+                pinned,
+                familyConnect ? { mode: "direct", connect: familyConnect } : undefined,
+                policyForUrl,
+                timeoutMs,
+              ),
+          });
+          if (!dispatcherLease) {
+            dispatcher = createPinnedDispatcher(pinned, undefined, policyForUrl, timeoutMs);
+          } else {
+            dispatcher = dispatcherLease.dispatcher;
+          }
+        } else {
+          dispatcher = createPinnedDispatcher(pinned, dispatcherPolicy, policyForUrl, timeoutMs);
+        }
       }
 
       const init: DispatcherAwareRequestInit = {
@@ -657,7 +713,7 @@ async function fetchWithSsrFGuardInternal(
       const response = shouldUseRuntimeFetch
         ? await fetchWithRuntimeDispatcher(parsedUrl.toString(), init)
         : await defaultFetch(parsedUrl.toString(), init);
-      responseToRelease = response;
+      activeResponse = response;
       const capturedByGlobalFetchPatch =
         !shouldUseRuntimeFetch &&
         isAmbientGlobalFetch({
@@ -712,8 +768,8 @@ async function fetchWithSsrFGuardInternal(
         }
         visited.add(nextVisitKey);
         cancelResponseBodyBestEffort(response);
-        responseToRelease = undefined;
-        await closeDispatcher(dispatcher);
+        activeResponse = undefined;
+        await releaseDispatcher();
         currentUrl = nextUrl;
         continue;
       }
@@ -721,8 +777,9 @@ async function fetchWithSsrFGuardInternal(
       return {
         response,
         finalUrl: currentUrl,
-        release: async () => release(dispatcher),
+        release: async () => finishRequest(response, releaseDispatcher),
         refreshTimeout: refresh,
+        dispatcherReused: dispatcherLease?.reused,
       };
     } catch (err) {
       if (err instanceof SsrFBlockedError) {
@@ -731,7 +788,7 @@ async function fetchWithSsrFGuardInternal(
           `security: blocked URL fetch (${context}) targetOrigin=${parsedUrl.origin} reason=${err.message}`,
         );
       }
-      await release(dispatcher);
+      await finishRequest(activeResponse, releaseDispatcher);
       throw err;
     }
   }

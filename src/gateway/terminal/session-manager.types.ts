@@ -9,7 +9,7 @@ export type TerminalExitReason = "process_exit" | "closed" | "disconnected" | "d
 
 export type TerminalOwner =
   | { kind: "conn"; connId: string }
-  | { kind: "agent"; agentSessionKey: string };
+  | { kind: "agent"; agentSessionKey: string; agentId?: string };
 
 export type TerminalSession = {
   id: string;
@@ -29,6 +29,10 @@ export type TerminalSession = {
   /** Kills the session when a detach outlives the grace period. */
   reaper: ReturnType<typeof setTimeout> | null;
   detachedAtMs: number | null;
+  /** Last PTY input/output timestamp; drives idle eviction under pool pressure. */
+  lastActivityAtMs: number;
+  /** Claimed by an in-flight open; killed only after its replacement spawns. */
+  evictionClaimed?: boolean;
 };
 
 export type TerminalSessionManagerOptions = {
@@ -61,6 +65,10 @@ export type TerminalOpenRequest = {
 export type TerminalOpenOutcome =
   | { ok: true; sessionId: string; agentId: string; cwd: string; shell: string }
   | { ok: false; code: "limit" | "spawn_failed" | "closed"; message: string };
+
+export type TerminalAgentActionOutcome =
+  | { ok: true }
+  | { ok: false; code: "session_unavailable" | "backend_failed" };
 
 /** Abort state shared between a pending open and lifecycle/policy teardown. */
 export type TerminalPendingOpen = {

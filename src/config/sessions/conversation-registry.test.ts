@@ -16,7 +16,7 @@ import {
 } from "./conversation-registry.js";
 import {
   deleteSessionEntryLifecycle,
-  upsertSessionEntry as upsertCanonicalSessionEntry,
+  upsertSessionEntryCore as upsertCanonicalSessionEntry,
 } from "./session-accessor.js";
 import {
   getSessionKysely,
@@ -234,6 +234,7 @@ describe("conversation registry", () => {
     expect(linked?.sessionId).toBe("deleted-session");
 
     await deleteSessionEntryLifecycle({
+      agentId: "main",
       storePath,
       target: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
       archiveTranscript: false,
