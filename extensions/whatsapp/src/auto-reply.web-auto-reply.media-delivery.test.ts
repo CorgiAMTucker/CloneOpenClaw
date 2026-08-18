@@ -146,7 +146,7 @@ describe("web auto-reply media delivery", () => {
   }
 
   function fetchResponse(body: Buffer | null, mime: string, status = 200): Response {
-    return new Response(body, {
+    return new Response(body ? new Uint8Array(body) : null, {
       headers: { "content-type": mime },
       status,
     });
