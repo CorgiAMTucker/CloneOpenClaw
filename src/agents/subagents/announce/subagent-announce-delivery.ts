@@ -270,11 +270,10 @@ export async function deliverSubagentAnnouncement(params: {
   const failedDirectError = delivery.phases?.find(
     (phase) => phase.phase === "direct-primary" && !phase.delivered && phase.path === "direct",
   )?.error;
-  const directError = delivery.delivered
-    ? (failedDirectError ?? transientDirectError)
-    : delivery.path === "direct"
-      ? (delivery.error ?? transientDirectError)
-      : undefined;
+  const directError =
+    failedDirectError ??
+    transientDirectError ??
+    (!delivery.delivered && delivery.path === "direct" ? delivery.error : undefined);
   if (params.expectsCompletionMessage && directError) {
     const source = params.sourceRunId
       ? ` for run ${params.sourceRunId}`

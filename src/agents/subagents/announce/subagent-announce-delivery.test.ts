@@ -4360,28 +4360,46 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
   });
 
   it("stops a direct Gateway retry when source ownership changes after the first attempt", async () => {
+    const previousTestFast = process.env.OPENCLAW_TEST_FAST;
+    process.env.OPENCLAW_TEST_FAST = "1";
+    const logSpy = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
     let sourceEffectsAllowed = true;
     const callGatewaySpy = vi.fn();
     const callGateway: typeof runtimeCallGateway = async <
       T = Record<string, unknown>,
     >(): Promise<T> => {
       callGatewaySpy();
-      sourceEffectsAllowed = false;
+      setTimeout(() => {
+        sourceEffectsAllowed = false;
+      }, 0);
       throw new Error("gateway not connected");
     };
-    const result = await deliverSlackChannelAnnouncement({
-      callGateway,
-      directIdempotencyKey: "announce-retry-source-owner-changed",
-      isSourceSessionEffectsAllowed: () => sourceEffectsAllowed,
-    });
+    try {
+      const result = await deliverSlackChannelAnnouncement({
+        callGateway,
+        directIdempotencyKey: "announce-retry-source-owner-changed",
+        isSourceSessionEffectsAllowed: () => sourceEffectsAllowed,
+      });
 
-    expect(result).toMatchObject({
-      delivered: false,
-      path: "none",
-      reason: "source_owner_changed",
-      terminal: true,
-    });
-    expect(callGatewaySpy).toHaveBeenCalledOnce();
+      expect(result).toMatchObject({
+        delivered: false,
+        path: "none",
+        reason: "source_owner_changed",
+        terminal: true,
+      });
+      expect(callGatewaySpy).toHaveBeenCalledOnce();
+      expect(logSpy).toHaveBeenCalledOnce();
+      expect(logSpy).toHaveBeenCalledWith(
+        "[warn] Subagent completion direct announce failed for run run-generated-media: gateway not connected",
+      );
+    } finally {
+      logSpy.mockRestore();
+      if (previousTestFast === undefined) {
+        delete process.env.OPENCLAW_TEST_FAST;
+      } else {
+        process.env.OPENCLAW_TEST_FAST = previousTestFast;
+      }
+    }
   });
 
   it("does not text-fallback when source ownership changes during the Gateway attempt", async () => {
