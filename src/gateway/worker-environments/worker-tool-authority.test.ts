@@ -1,6 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { resolveNodeExecutionTarget } from "../../agents/bash-tools.exec-host-node-phases.js";
+import type { ExecuteNodeHostCommandParams } from "../../agents/bash-tools.exec-host-node.types.js";
 import type { SessionPlacementTurnParams } from "../../agents/session-placement-admission.js";
 import { resolveWorkerToolAuthority } from "./worker-tool-authority.js";
+
+const gatewayMocks = vi.hoisted(() => ({ callGatewayTool: vi.fn() }));
+
+vi.mock("../../agents/tools/gateway.js", () => ({
+  callGatewayTool: gatewayMocks.callGatewayTool,
+}));
 
 function turn(overrides: Partial<SessionPlacementTurnParams> = {}): SessionPlacementTurnParams {
   return {
@@ -25,7 +33,106 @@ function authority(overrides: Partial<SessionPlacementTurnParams> = {}) {
   }).allowedToolNames;
 }
 
+function resolvedAuthority(overrides: Partial<SessionPlacementTurnParams> = {}) {
+  return resolveWorkerToolAuthority({
+    modelRef: { provider: "openai", model: "gpt-test" },
+    turn: turn(overrides),
+  });
+}
+
+afterEach(() => {
+  gatewayMocks.callGatewayTool.mockReset();
+});
+
 describe("resolveWorkerToolAuthority", () => {
+  it.each([
+    {
+      name: "explicit deny",
+      exec: { security: "deny" as const, ask: "off" as const },
+      expected: { security: "deny", ask: "off" },
+    },
+    {
+      name: "allowlist mode",
+      exec: { mode: "allowlist" as const },
+      expected: { security: "allowlist", ask: "off" },
+    },
+  ])(
+    "carries effective exec authority for $name instead of only the tool name",
+    ({ exec, expected }) => {
+      const resolved = resolvedAuthority({
+        config: { tools: { exec } },
+        toolsAllow: ["exec", "process"],
+      });
+
+      expect(resolved.allowedToolNames).toEqual(["exec", "process"]);
+      expect(resolved.exec).toMatchObject(expected);
+    },
+  );
+
+  it.each(["sandbox", "node"] as const)(
+    "emits reachable %s-host authority that the worker consumer must honor",
+    (host) => {
+      expect(
+        resolvedAuthority({
+          config: { tools: { exec: { host, mode: "full" } } },
+          toolsAllow: ["exec", "process"],
+        }),
+      ).toMatchObject({
+        allowedToolNames: ["exec", "process"],
+        exec: { host, security: "full", ask: "off" },
+      });
+    },
+  );
+
+  it("keeps the resolved node binding authoritative when a worker request names another node", async () => {
+    gatewayMocks.callGatewayTool.mockResolvedValue({
+      nodes: [
+        {
+          nodeId: "bound-node",
+          displayName: "Bound Node",
+          platform: process.platform,
+          commands: ["system.run"],
+        },
+        {
+          nodeId: "other-node",
+          displayName: "Other Node",
+          platform: process.platform,
+          commands: ["system.run"],
+        },
+      ],
+    });
+    const resolved = resolvedAuthority({
+      config: { tools: { exec: { host: "node", mode: "full", node: "bound-node" } } },
+      toolsAllow: ["exec", "process"],
+    });
+    if (resolved.exec?.host !== "node") {
+      throw new Error("expected node-host worker authority");
+    }
+    const request = {
+      command: "echo worker-node-binding",
+      workdir: undefined,
+      env: {},
+      requestedNode: "other-node",
+      boundNode: resolved.exec.node,
+      security: "full",
+      ask: "off",
+      defaultTimeoutSec: 30,
+      approvalRunningNoticeMs: 0,
+      warnings: [],
+    } satisfies ExecuteNodeHostCommandParams;
+
+    await expect(resolveNodeExecutionTarget(request)).rejects.toThrow(
+      "exec node not allowed (bound to bound-node, requested resolved to other-node)",
+    );
+  });
+
+  it("still carries exec authority when every tool is withheld", () => {
+    expect(resolvedAuthority({ disableTools: true })).toMatchObject({
+      allowedToolNames: [],
+      exec: { security: "full", ask: "off" },
+    });
+  });
+
   it("keeps the deterministic complete worker surface when no policy narrows it", () => {
     expect(authority()).toEqual([
       "read",
