@@ -56,6 +56,7 @@ import {
 import type {
   AgentSummary,
   GatewayStatusSummary,
+  TuiAuthFlowRequest,
   TuiResult,
   TuiOptions,
   TuiStateAccess,
@@ -93,9 +94,13 @@ type CommandHandlerContext = {
   consumeCompletedRunForPendingSend?: (runId: string) => boolean;
   isRunObserved?: (runId: string) => boolean;
   flushPendingHistoryRefreshIfIdle?: () => void;
-  runAuthFlow?: (params: {
-    provider?: string;
-  }) => Promise<{ exitCode: number | null; signal: NodeJS.Signals | null }>;
+  runAuthFlow?: (params: { request: TuiAuthFlowRequest }) => Promise<{
+    exitCode: number | null;
+    signal: NodeJS.Signals | null;
+    commandLine: string;
+    pasteable: boolean;
+  }>;
+  isCliBackedAuthProvider?: (provider: string) => boolean;
   requestExit: (result?: Partial<TuiResult>) => void;
 };
 
@@ -145,6 +150,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     isRunObserved,
     flushPendingHistoryRefreshIfIdle,
     runAuthFlow,
+    isCliBackedAuthProvider,
     requestExit,
   } = context;
   let sessionTransition = {
@@ -480,7 +486,19 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         chatLog.addSystem("abort the current run before /auth");
         return;
       }
-      const provider = args.trim() || state.sessionInfo.modelProvider || undefined;
+      const resolved = args.trim() || state.sessionInfo.modelProvider || undefined;
+      let request: TuiAuthFlowRequest = resolved
+        ? { kind: "provider", provider: resolved }
+        : { kind: "picker" };
+      if (resolved && isCliBackedAuthProvider?.(resolved)) {
+        // CLI-backed providers reuse their own CLI login; a --provider wizard
+        // for them exits immediately with "Unknown provider".
+        chatLog.addSystem(
+          `provider ${resolved} reuses its own CLI login; opening the provider picker instead`,
+        );
+        request = { kind: "picker" };
+      }
+      const provider = request.kind === "provider" ? request.provider : undefined;
       chatLog.addSystem(
         provider
           ? `opening auth flow for ${provider}; TUI will resume when it exits`
@@ -489,7 +507,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       tui.requestRender();
       setActivityStatus("auth");
       try {
-        const result = await runAuthFlow({ provider });
+        const result = await runAuthFlow({ request });
         await refreshSessionInfo();
         if (result.exitCode === 0 && !result.signal) {
           chatLog.addSystem(provider ? `auth flow finished for ${provider}` : "auth flow finished");
@@ -500,7 +518,11 @@ export function createCommandHandlers(context: CommandHandlerContext) {
             : typeof result.exitCode === "number"
               ? ` (exit ${String(result.exitCode)})`
               : "";
-          chatLog.addSystem(`auth flow failed${failureSuffix}`);
+          chatLog.addSystem(
+            result.pasteable
+              ? `auth flow failed${failureSuffix} — rerun \`${result.commandLine}\` in a regular terminal to see its output`
+              : `auth flow failed${failureSuffix} — failed command (quote it for your shell before rerunning): ${result.commandLine}`,
+          );
           setActivityStatus("error");
         }
       } catch (err) {

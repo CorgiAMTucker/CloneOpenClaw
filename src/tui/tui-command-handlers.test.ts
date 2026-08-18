@@ -104,6 +104,7 @@ function createHarness(params?: {
   resetSession?: ReturnType<typeof vi.fn>;
   runGoalCommand?: ReturnType<typeof vi.fn>;
   runAuthFlow?: RunAuthFlow;
+  isCliBackedAuthProvider?: (provider: string) => boolean;
   setSession?: SetSessionMock;
   loadHistory?: LoadHistoryMock;
   refreshSessionInfo?: ReturnType<typeof vi.fn>;
@@ -175,7 +176,12 @@ function createHarness(params?: {
   const runAuthFlow: RunAuthFlow | undefined =
     params?.runAuthFlow ??
     (params?.opts?.local
-      ? (vi.fn().mockResolvedValue({ exitCode: 0, signal: null }) as unknown as RunAuthFlow)
+      ? (vi.fn().mockResolvedValue({
+          exitCode: 0,
+          signal: null,
+          commandLine: "openclaw models auth login",
+          pasteable: true,
+        }) as unknown as RunAuthFlow)
       : undefined);
   const state = {
     agentDefaultId: params?.agentDefaultId ?? "main",
@@ -242,6 +248,7 @@ function createHarness(params?: {
     isRunObserved: params?.isRunObserved,
     flushPendingHistoryRefreshIfIdle: params?.flushPendingHistoryRefreshIfIdle,
     runAuthFlow,
+    isCliBackedAuthProvider: params?.isCliBackedAuthProvider,
     requestExit,
   });
 
@@ -2393,7 +2400,12 @@ describe("tui command handlers", () => {
 
   it("runs /auth through the local auth flow and refreshes session info", async () => {
     const refreshSessionInfo = vi.fn().mockResolvedValue(undefined);
-    const runAuthFlow = vi.fn().mockResolvedValue({ exitCode: 0, signal: null });
+    const runAuthFlow = vi.fn().mockResolvedValue({
+      exitCode: 0,
+      signal: null,
+      commandLine: "openclaw models auth login",
+      pasteable: true,
+    });
     const { handleCommand, addSystem, setActivityStatus } = createHarness({
       opts: { local: true },
       refreshSessionInfo,
@@ -2402,13 +2414,100 @@ describe("tui command handlers", () => {
 
     await handleCommand("/auth openai");
 
-    expect(runAuthFlow).toHaveBeenCalledWith({ provider: "openai" });
+    expect(runAuthFlow).toHaveBeenCalledWith({ request: { kind: "provider", provider: "openai" } });
     expect(refreshSessionInfo).toHaveBeenCalledTimes(1);
     expect(addSystem).toHaveBeenCalledWith(
       "opening auth flow for openai; TUI will resume when it exits",
     );
     expect(addSystem).toHaveBeenCalledWith("auth flow finished for openai");
     expect(setActivityStatus).toHaveBeenLastCalledWith("idle");
+  });
+
+  it("surfaces the failed auth command with a terminal retry hint", async () => {
+    const runAuthFlow = vi.fn().mockResolvedValue({
+      exitCode: 1,
+      signal: null,
+      commandLine: "openclaw models auth login --provider openai",
+      pasteable: true,
+    });
+    const { handleCommand, addSystem, setActivityStatus } = createHarness({
+      opts: { local: true },
+      runAuthFlow,
+    });
+
+    await handleCommand("/auth openai");
+
+    expect(addSystem).toHaveBeenCalledWith(
+      "auth flow failed (exit 1) — rerun `openclaw models auth login --provider openai` in a regular terminal to see its output",
+    );
+    expect(setActivityStatus).toHaveBeenLastCalledWith("error");
+  });
+
+  it("drops the paste hint when the failed auth command is not shell-safe", async () => {
+    const runAuthFlow = vi.fn().mockResolvedValue({
+      exitCode: 1,
+      signal: null,
+      commandLine: '"C:\\Users\\%USERNAME%\\codex.exe" login',
+      pasteable: false,
+    });
+    const { handleCommand, addSystem, setActivityStatus } = createHarness({
+      opts: { local: true },
+      runAuthFlow,
+    });
+
+    await handleCommand("/auth openai");
+
+    expect(addSystem).toHaveBeenCalledWith(
+      'auth flow failed (exit 1) — failed command (quote it for your shell before rerunning): "C:\\Users\\%USERNAME%\\codex.exe" login',
+    );
+    expect(setActivityStatus).toHaveBeenLastCalledWith("error");
+  });
+
+  it("falls back to the provider picker for CLI-backed session providers", async () => {
+    const runAuthFlow = vi.fn().mockResolvedValue({
+      exitCode: 0,
+      signal: null,
+      commandLine: "openclaw models auth login",
+      pasteable: true,
+    });
+    const { handleCommand, addSystem } = createHarness({
+      opts: { local: true },
+      runAuthFlow,
+      isCliBackedAuthProvider: (provider) => provider === "claude-cli",
+      sessionInfo: { modelProvider: "claude-cli" },
+    });
+
+    await handleCommand("/auth");
+
+    expect(runAuthFlow).toHaveBeenCalledWith({ request: { kind: "picker" } });
+    expect(addSystem).toHaveBeenCalledWith(
+      "provider claude-cli reuses its own CLI login; opening the provider picker instead",
+    );
+    expect(addSystem).toHaveBeenCalledWith("opening auth flow; TUI will resume when it exits");
+  });
+
+  it("keeps picker intent for an explicit CLI-backed provider in an OpenAI-backed session", async () => {
+    const runAuthFlow = vi.fn().mockResolvedValue({
+      exitCode: 0,
+      signal: null,
+      commandLine: "openclaw models auth login",
+      pasteable: true,
+    });
+    const { handleCommand, addSystem } = createHarness({
+      opts: { local: true },
+      runAuthFlow,
+      isCliBackedAuthProvider: (provider) => provider === "claude-cli",
+      sessionInfo: { modelProvider: "openai" },
+    });
+
+    await handleCommand("/auth claude-cli");
+
+    // A picker request must stay a picker request — never an absent provider
+    // that session-derived rules could reinterpret as Codex delegation.
+    expect(runAuthFlow).toHaveBeenCalledWith({ request: { kind: "picker" } });
+    expect(addSystem).toHaveBeenCalledWith(
+      "provider claude-cli reuses its own CLI login; opening the provider picker instead",
+    );
   });
 
   it("rejects /auth in non-local mode", async () => {
@@ -2420,7 +2519,12 @@ describe("tui command handlers", () => {
   });
 
   it("blocks /auth while an optimistic run is still pending", async () => {
-    const runAuthFlow = vi.fn().mockResolvedValue({ exitCode: 0, signal: null });
+    const runAuthFlow = vi.fn().mockResolvedValue({
+      exitCode: 0,
+      signal: null,
+      commandLine: "openclaw models auth login",
+      pasteable: true,
+    });
     const { handleCommand, addSystem } = createHarness({
       opts: { local: true },
       pendingSubmit: {

@@ -18,6 +18,7 @@ import {
   resolveSessionAgentId,
   tryResolveDefaultAgentId,
 } from "../agents/agent-scope.js";
+import { isCliProvider } from "../agents/model-selection-cli.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.shared.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { getRuntimeConfig, type OpenClawConfig } from "../config/config.js";
@@ -32,6 +33,9 @@ import { tryProcessCwd } from "../infra/safe-cwd.js";
 import { registerUncaughtExceptionHandler } from "../infra/unhandled-rejections.js";
 import { setConsoleSubsystemFilter } from "../logging/console.js";
 import { loggingState } from "../logging/state.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
+import { runtimeProviderRegistersAuth } from "../plugins/active-runtime-registry.js";
+import { pluginSetupProviderRegistersAuth } from "../plugins/setup-registry.runtime.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import {
   buildWindowsCmdExeCommandLine,
@@ -81,6 +85,7 @@ import { createTuiTaskSuggestionController } from "./tui-task-suggestions.js";
 import type {
   SessionInfo,
   SessionScope,
+  TuiAuthFlowRequest,
   TuiOptions,
   TuiResult,
   TuiStateAccess,
@@ -96,6 +101,7 @@ export {
 } from "./tui-submit.js";
 
 const OPENAI_CODEX_PROVIDER = "openai";
+const tuiAuthLog = createSubsystemLogger("tui/auth");
 const CODEX_CLI_LOOKUP_TIMEOUT_MS = 5_000;
 const SESSION_SUBSCRIPTION_MAX_ATTEMPTS = 5;
 const SESSION_SUBSCRIPTION_RETRY_DELAY_MS = 25;
@@ -167,6 +173,61 @@ export function resolveLocalAuthSpawnInvocation(params: {
     args: ["/d", "/s", "/c", buildWindowsCmdExeCommandLine(params.command, params.args)],
     options: { windowsHide: true, windowsVerbatimArguments: true },
   };
+}
+
+/**
+ * True when local /auth should divert this provider to the picker: the id is a
+ * CLI-backed runtime (its login lives in that CLI) AND no provider plugin
+ * registers auth methods under the same id — a plugin may legitimately do both,
+ * and an explicit auth-capable target must keep its direct flow.
+ */
+export function isCliBackedAuthWizardProvider(candidate: string, config: OpenClawConfig): boolean {
+  // Mirror isCliProvider's dual sourcing: consult both the process-global
+  // runtime registry AND setup metadata, so scoped/embedded registries and
+  // pre-runtime states still see a plugin's declared provider auth.
+  return (
+    candidate !== OPENAI_CODEX_PROVIDER &&
+    isCliProvider(candidate, config) &&
+    !runtimeProviderRegistersAuth(candidate) &&
+    !pluginSetupProviderRegistersAuth({ provider: candidate, config })
+  );
+}
+
+/**
+ * Renders a spawn invocation as a shell command line. `pasteable` is false when
+ * no quoting can make the rendered line safe to paste (cmd.exe expands `%var%`
+ * even inside double quotes; embedded newlines break any interactive paste) —
+ * callers must not advertise a non-pasteable line as a rerunnable command.
+ */
+export function formatAuthWizardCommandLine(params: {
+  command: string;
+  args: string[];
+  platform?: NodeJS.Platform;
+}): { commandLine: string; pasteable: boolean } {
+  const platform = params.platform ?? process.platform;
+  // Whitelist, not a metacharacter blacklist: anything outside it gets quoted.
+  // `%` stays quoted on win32 (cmd expands %var%) but is safe unquoted on POSIX.
+  const safeToken = platform === "win32" ? /^[\w@+=:,.\\/-]+$/ : /^[\w@%+=:,./-]+$/;
+  let pasteable = true;
+  const commandLine = [params.command, ...params.args]
+    .map((token) => {
+      if (token && safeToken.test(token)) {
+        return token;
+      }
+      // cmd.exe only understands double quotes; POSIX shells get single quotes.
+      if (platform === "win32") {
+        if (/[%\r\n]/.test(token)) {
+          pasteable = false;
+        }
+        return `"${token.replaceAll('"', '""')}"`;
+      }
+      if (/[\r\n]/.test(token)) {
+        pasteable = false;
+      }
+      return `'${token.replaceAll("'", "'\\''")}'`;
+    })
+    .join(" ");
+  return { commandLine, pasteable };
 }
 
 export function resolveTuiLocalAuthCliInvocation(params: {
@@ -1332,44 +1393,63 @@ async function runTuiUnlocked(opts: RunTuiOptions): Promise<TuiResult> {
   };
 
   const runAuthFlow = isLocalMode
-    ? async (params: { provider?: string }) =>
+    ? async (params: { request: TuiAuthFlowRequest }) =>
         await withTuiSuspended(async () => {
-          const provider = params.provider?.trim() || undefined;
+          const provider =
+            params.request.kind === "provider"
+              ? params.request.provider.trim() || undefined
+              : undefined;
 
-          // Codex owns its auth store; delegate when the CLI is available.
-          const codexBin =
-            provider === OPENAI_CODEX_PROVIDER ||
-            (!provider && state.sessionInfo.modelProvider === OPENAI_CODEX_PROVIDER)
-              ? await resolveCodexCliBin()
-              : null;
+          // Codex owns its auth store; delegate only on an explicit OpenAI target —
+          // a picker request must never be reinterpreted as Codex delegation.
+          const codexBin = provider === OPENAI_CODEX_PROVIDER ? await resolveCodexCliBin() : null;
 
-          return await new Promise<{ exitCode: number | null; signal: NodeJS.Signals | null }>(
-            (resolve, reject) => {
-              let command: string;
-              let args: string[];
-              let cwd: string;
-              if (codexBin) {
-                command = codexBin;
-                args = ["login"];
-                cwd = resolveUsableCwd();
+          return await new Promise<{
+            exitCode: number | null;
+            signal: NodeJS.Signals | null;
+            commandLine: string;
+            pasteable: boolean;
+          }>((resolve, reject) => {
+            let command: string;
+            let args: string[];
+            let cwd: string;
+            if (codexBin) {
+              command = codexBin;
+              args = ["login"];
+              cwd = resolveUsableCwd();
+            } else {
+              const invocation = resolveTuiLocalAuthCliInvocation({ provider });
+              ({ command, args, cwd } = invocation);
+            }
+
+            const { commandLine, pasteable } = formatAuthWizardCommandLine({ command, args });
+            const invocation = resolveLocalAuthSpawnInvocation({ command, args });
+            tuiAuthLog.info(
+              `auth wizard spawn: provider=${provider ?? "(picker)"} command=${commandLine} cwd=${cwd}`,
+            );
+            const child = spawn(invocation.command, invocation.args, {
+              cwd,
+              env: process.env,
+              stdio: "inherit",
+              ...invocation.options,
+            });
+            child.once("error", (err) => {
+              tuiAuthLog.error(
+                `auth wizard spawn failed: command=${commandLine} error=${String(err)}`,
+              );
+              reject(err);
+            });
+            child.once("exit", (exitCode, signal) => {
+              if (exitCode === 0 && !signal) {
+                tuiAuthLog.info(`auth wizard finished: command=${commandLine}`);
               } else {
-                const invocation = resolveTuiLocalAuthCliInvocation({ provider });
-                ({ command, args, cwd } = invocation);
+                tuiAuthLog.error(
+                  `auth wizard failed: command=${commandLine} exitCode=${String(exitCode)} signal=${String(signal)}`,
+                );
               }
-
-              const invocation = resolveLocalAuthSpawnInvocation({ command, args });
-              const child = spawn(invocation.command, invocation.args, {
-                cwd,
-                env: process.env,
-                stdio: "inherit",
-                ...invocation.options,
-              });
-              child.once("error", reject);
-              child.once("exit", (exitCode, signal) => {
-                resolve({ exitCode, signal });
-              });
-            },
-          );
+              resolve({ exitCode, signal, commandLine, pasteable });
+            });
+          });
         })
     : undefined;
 
@@ -1596,6 +1676,8 @@ async function runTuiUnlocked(opts: RunTuiOptions): Promise<TuiResult> {
     isRunObserved,
     flushPendingHistoryRefreshIfIdle,
     runAuthFlow,
+    isCliBackedAuthProvider: (candidate: string) =>
+      isCliBackedAuthWizardProvider(candidate, config),
     requestExit,
   });
 
