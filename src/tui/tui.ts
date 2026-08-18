@@ -179,9 +179,12 @@ export function formatAuthWizardCommandLine(params: {
   platform?: NodeJS.Platform;
 }): string {
   const platform = params.platform ?? process.platform;
+  // Whitelist, not a metacharacter blacklist: anything outside it gets quoted.
+  // `%` stays quoted on win32 (cmd expands %var%) but is safe unquoted on POSIX.
+  const safeToken = platform === "win32" ? /^[\w@+=:,.\\/-]+$/ : /^[\w@%+=:,./-]+$/;
   return [params.command, ...params.args]
     .map((token) => {
-      if (!/[\s"']/.test(token)) {
+      if (token && safeToken.test(token)) {
         return token;
       }
       // cmd.exe only understands double quotes; POSIX shells get single quotes.

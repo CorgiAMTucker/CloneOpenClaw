@@ -26,6 +26,30 @@ describe("formatAuthWizardCommandLine", () => {
     ).toBe('"C:\\Program Files\\Codex\\codex.bat" login');
   });
 
+  it("quotes shell metacharacters beyond whitespace", () => {
+    expect(
+      formatAuthWizardCommandLine({
+        command: "/opt/fnm/$version/bin/node",
+        args: ["/opt/a&b/openclaw.mjs", "models", "auth", "login"],
+        platform: "linux",
+      }),
+    ).toBe("'/opt/fnm/$version/bin/node' '/opt/a&b/openclaw.mjs' models auth login");
+    expect(
+      formatAuthWizardCommandLine({
+        command: "C:\\Tools\\a&b\\codex.exe",
+        args: ["login"],
+        platform: "win32",
+      }),
+    ).toBe('"C:\\Tools\\a&b\\codex.exe" login');
+    expect(
+      formatAuthWizardCommandLine({
+        command: "C:\\Users\\%USERNAME%\\codex.exe",
+        args: ["login"],
+        platform: "win32",
+      }),
+    ).toBe('"C:\\Users\\%USERNAME%\\codex.exe" login');
+  });
+
   it("single-quotes spaced POSIX paths and escapes embedded quotes", () => {
     expect(
       formatAuthWizardCommandLine({
