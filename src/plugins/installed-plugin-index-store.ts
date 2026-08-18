@@ -544,6 +544,7 @@ function refreshPersistedPolicyState(
         config: normalizedConfig,
         rootConfig: params.config,
         enabledByDefault: isPluginEnabledByDefaultForPlatform(plugin),
+        env: params.env,
       }).enabled,
     })),
   };
