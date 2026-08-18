@@ -1,9 +1,40 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+const cliProviderMock = vi.hoisted(() => vi.fn());
+const providerAuthMock = vi.hoisted(() => vi.fn());
+vi.mock("../agents/model-selection-cli.js", () => ({ isCliProvider: cliProviderMock }));
+vi.mock("../plugins/active-runtime-registry.js", () => ({
+  runtimeProviderRegistersAuth: providerAuthMock,
+}));
+
 import {
   formatAuthWizardCommandLine,
+  isCliBackedAuthWizardProvider,
   resolveCodexCliBin,
   resolveLocalAuthSpawnInvocation,
 } from "./tui.js";
+
+describe("isCliBackedAuthWizardProvider", () => {
+  it("diverts CLI-backed providers without registered auth to the picker", () => {
+    cliProviderMock.mockReturnValue(true);
+    providerAuthMock.mockReturnValue(false);
+    expect(isCliBackedAuthWizardProvider("claude-cli", {})).toBe(true);
+  });
+
+  it("keeps the direct flow when a plugin registers auth under the same id", () => {
+    cliProviderMock.mockReturnValue(true);
+    providerAuthMock.mockReturnValue(true);
+    expect(isCliBackedAuthWizardProvider("dual-cli", {})).toBe(false);
+  });
+
+  it("never diverts the explicit OpenAI codex delegation or plain providers", () => {
+    cliProviderMock.mockReturnValue(true);
+    providerAuthMock.mockReturnValue(false);
+    expect(isCliBackedAuthWizardProvider("openai", {})).toBe(false);
+    cliProviderMock.mockReturnValue(false);
+    expect(isCliBackedAuthWizardProvider("anthropic", {})).toBe(false);
+  });
+});
 
 describe("formatAuthWizardCommandLine", () => {
   it("keeps simple commands unquoted", () => {

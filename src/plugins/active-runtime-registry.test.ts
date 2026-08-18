@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
   getLoadedRuntimePluginRegistry,
+  runtimeProviderRegistersAuth,
   listLoadedRuntimePluginIds,
   listRuntimePluginIdsFromRegistry,
   registryMatchesManifestPluginIds,
@@ -202,5 +203,27 @@ describe("getLoadedRuntimePluginRegistry", () => {
         ["demo"],
       ),
     ).toBe(false);
+  });
+});
+
+describe("runtimeProviderRegistersAuth", () => {
+  it("returns false without an active registry", () => {
+    expect(runtimeProviderRegistersAuth("anthropic")).toBe(false);
+  });
+
+  it("detects auth-capable providers by normalized id and ignores auth-less ones", () => {
+    const registry = createEmptyPluginRegistry();
+    registry.providers.push(
+      {
+        pluginId: "p1",
+        provider: { id: "claude-cli", auth: [{ id: "oauth", kind: "oauth", label: "OAuth" }] },
+      } as never,
+      { pluginId: "p2", provider: { id: "plain-cli", auth: [] } } as never,
+    );
+    setActivePluginRegistry(registry);
+
+    expect(runtimeProviderRegistersAuth("Claude-CLI")).toBe(true);
+    expect(runtimeProviderRegistersAuth("plain-cli")).toBe(false);
+    expect(runtimeProviderRegistersAuth("unknown")).toBe(false);
   });
 });

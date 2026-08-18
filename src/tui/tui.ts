@@ -34,6 +34,7 @@ import { registerUncaughtExceptionHandler } from "../infra/unhandled-rejections.
 import { setConsoleSubsystemFilter } from "../logging/console.js";
 import { loggingState } from "../logging/state.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { runtimeProviderRegistersAuth } from "../plugins/active-runtime-registry.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import {
   buildWindowsCmdExeCommandLine,
@@ -171,6 +172,20 @@ export function resolveLocalAuthSpawnInvocation(params: {
     args: ["/d", "/s", "/c", buildWindowsCmdExeCommandLine(params.command, params.args)],
     options: { windowsHide: true, windowsVerbatimArguments: true },
   };
+}
+
+/**
+ * True when local /auth should divert this provider to the picker: the id is a
+ * CLI-backed runtime (its login lives in that CLI) AND no provider plugin
+ * registers auth methods under the same id — a plugin may legitimately do both,
+ * and an explicit auth-capable target must keep its direct flow.
+ */
+export function isCliBackedAuthWizardProvider(candidate: string, config: OpenClawConfig): boolean {
+  return (
+    candidate !== OPENAI_CODEX_PROVIDER &&
+    isCliProvider(candidate, config) &&
+    !runtimeProviderRegistersAuth(candidate)
+  );
 }
 
 /**
@@ -1657,7 +1672,7 @@ async function runTuiUnlocked(opts: RunTuiOptions): Promise<TuiResult> {
     flushPendingHistoryRefreshIfIdle,
     runAuthFlow,
     isCliBackedAuthProvider: (candidate: string) =>
-      candidate !== OPENAI_CODEX_PROVIDER && isCliProvider(candidate, config),
+      isCliBackedAuthWizardProvider(candidate, config),
     requestExit,
   });
 

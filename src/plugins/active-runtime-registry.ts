@@ -1,4 +1,5 @@
 // Stores active runtime plugin registry state and activation metadata.
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeSortedUniqueStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { resolveCompatibleRuntimePluginRegistry, type PluginLoadOptions } from "./loader.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
@@ -135,4 +136,18 @@ export function getLoadedRuntimePluginRegistry(
     return undefined;
   }
   return registry;
+}
+
+/** True when the active runtime registry has a provider plugin registering auth methods under this id. */
+export function runtimeProviderRegistersAuth(providerId: string): boolean {
+  const registry = getActiveRuntimePluginRegistry();
+  if (!registry) {
+    return false;
+  }
+  const normalized = normalizeProviderId(providerId);
+  return registry.providers.some(
+    (entry) =>
+      normalizeProviderId(entry.provider.id) === normalized &&
+      (entry.provider.auth?.length ?? 0) > 0,
+  );
 }
