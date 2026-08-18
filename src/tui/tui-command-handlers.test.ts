@@ -180,6 +180,7 @@ function createHarness(params?: {
           exitCode: 0,
           signal: null,
           commandLine: "openclaw models auth login",
+          pasteable: true,
         }) as unknown as RunAuthFlow)
       : undefined);
   const state = {
@@ -2399,9 +2400,12 @@ describe("tui command handlers", () => {
 
   it("runs /auth through the local auth flow and refreshes session info", async () => {
     const refreshSessionInfo = vi.fn().mockResolvedValue(undefined);
-    const runAuthFlow = vi
-      .fn()
-      .mockResolvedValue({ exitCode: 0, signal: null, commandLine: "openclaw models auth login" });
+    const runAuthFlow = vi.fn().mockResolvedValue({
+      exitCode: 0,
+      signal: null,
+      commandLine: "openclaw models auth login",
+      pasteable: true,
+    });
     const { handleCommand, addSystem, setActivityStatus } = createHarness({
       opts: { local: true },
       refreshSessionInfo,
@@ -2424,6 +2428,7 @@ describe("tui command handlers", () => {
       exitCode: 1,
       signal: null,
       commandLine: "openclaw models auth login --provider openai",
+      pasteable: true,
     });
     const { handleCommand, addSystem, setActivityStatus } = createHarness({
       opts: { local: true },
@@ -2438,10 +2443,33 @@ describe("tui command handlers", () => {
     expect(setActivityStatus).toHaveBeenLastCalledWith("error");
   });
 
+  it("drops the paste hint when the failed auth command is not shell-safe", async () => {
+    const runAuthFlow = vi.fn().mockResolvedValue({
+      exitCode: 1,
+      signal: null,
+      commandLine: '"C:\\Users\\%USERNAME%\\codex.exe" login',
+      pasteable: false,
+    });
+    const { handleCommand, addSystem, setActivityStatus } = createHarness({
+      opts: { local: true },
+      runAuthFlow,
+    });
+
+    await handleCommand("/auth openai");
+
+    expect(addSystem).toHaveBeenCalledWith(
+      'auth flow failed (exit 1) — failed command (quote it for your shell before rerunning): "C:\\Users\\%USERNAME%\\codex.exe" login',
+    );
+    expect(setActivityStatus).toHaveBeenLastCalledWith("error");
+  });
+
   it("falls back to the provider picker for CLI-backed session providers", async () => {
-    const runAuthFlow = vi
-      .fn()
-      .mockResolvedValue({ exitCode: 0, signal: null, commandLine: "openclaw models auth login" });
+    const runAuthFlow = vi.fn().mockResolvedValue({
+      exitCode: 0,
+      signal: null,
+      commandLine: "openclaw models auth login",
+      pasteable: true,
+    });
     const { handleCommand, addSystem } = createHarness({
       opts: { local: true },
       runAuthFlow,
@@ -2467,9 +2495,12 @@ describe("tui command handlers", () => {
   });
 
   it("blocks /auth while an optimistic run is still pending", async () => {
-    const runAuthFlow = vi
-      .fn()
-      .mockResolvedValue({ exitCode: 0, signal: null, commandLine: "openclaw models auth login" });
+    const runAuthFlow = vi.fn().mockResolvedValue({
+      exitCode: 0,
+      signal: null,
+      commandLine: "openclaw models auth login",
+      pasteable: true,
+    });
     const { handleCommand, addSystem } = createHarness({
       opts: { local: true },
       pendingSubmit: {

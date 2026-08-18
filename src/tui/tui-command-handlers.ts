@@ -93,9 +93,12 @@ type CommandHandlerContext = {
   consumeCompletedRunForPendingSend?: (runId: string) => boolean;
   isRunObserved?: (runId: string) => boolean;
   flushPendingHistoryRefreshIfIdle?: () => void;
-  runAuthFlow?: (params: {
-    provider?: string;
-  }) => Promise<{ exitCode: number | null; signal: NodeJS.Signals | null; commandLine: string }>;
+  runAuthFlow?: (params: { provider?: string }) => Promise<{
+    exitCode: number | null;
+    signal: NodeJS.Signals | null;
+    commandLine: string;
+    pasteable: boolean;
+  }>;
   isCliBackedAuthProvider?: (provider: string) => boolean;
   requestExit: (result?: Partial<TuiResult>) => void;
 };
@@ -511,7 +514,9 @@ export function createCommandHandlers(context: CommandHandlerContext) {
               ? ` (exit ${String(result.exitCode)})`
               : "";
           chatLog.addSystem(
-            `auth flow failed${failureSuffix} — rerun \`${result.commandLine}\` in a regular terminal to see its output`,
+            result.pasteable
+              ? `auth flow failed${failureSuffix} — rerun \`${result.commandLine}\` in a regular terminal to see its output`
+              : `auth flow failed${failureSuffix} — failed command (quote it for your shell before rerunning): ${result.commandLine}`,
           );
           setActivityStatus("error");
         }

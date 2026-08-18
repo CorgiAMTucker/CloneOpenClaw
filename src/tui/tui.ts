@@ -172,27 +172,41 @@ export function resolveLocalAuthSpawnInvocation(params: {
   };
 }
 
-/** Renders a spawn invocation as a command line the user can paste into their shell. */
+/**
+ * Renders a spawn invocation as a shell command line. `pasteable` is false when
+ * no quoting can make the rendered line safe to paste (cmd.exe expands `%var%`
+ * even inside double quotes; embedded newlines break any interactive paste) —
+ * callers must not advertise a non-pasteable line as a rerunnable command.
+ */
 export function formatAuthWizardCommandLine(params: {
   command: string;
   args: string[];
   platform?: NodeJS.Platform;
-}): string {
+}): { commandLine: string; pasteable: boolean } {
   const platform = params.platform ?? process.platform;
   // Whitelist, not a metacharacter blacklist: anything outside it gets quoted.
   // `%` stays quoted on win32 (cmd expands %var%) but is safe unquoted on POSIX.
   const safeToken = platform === "win32" ? /^[\w@+=:,.\\/-]+$/ : /^[\w@%+=:,./-]+$/;
-  return [params.command, ...params.args]
+  let pasteable = true;
+  const commandLine = [params.command, ...params.args]
     .map((token) => {
       if (token && safeToken.test(token)) {
         return token;
       }
       // cmd.exe only understands double quotes; POSIX shells get single quotes.
-      return platform === "win32"
-        ? `"${token.replaceAll('"', '""')}"`
-        : `'${token.replaceAll("'", "'\\''")}'`;
+      if (platform === "win32") {
+        if (/[%\r\n]/.test(token)) {
+          pasteable = false;
+        }
+        return `"${token.replaceAll('"', '""')}"`;
+      }
+      if (/[\r\n]/.test(token)) {
+        pasteable = false;
+      }
+      return `'${token.replaceAll("'", "'\\''")}'`;
     })
     .join(" ");
+  return { commandLine, pasteable };
 }
 
 export function resolveTuiLocalAuthCliInvocation(params: {
@@ -1373,6 +1387,7 @@ async function runTuiUnlocked(opts: RunTuiOptions): Promise<TuiResult> {
             exitCode: number | null;
             signal: NodeJS.Signals | null;
             commandLine: string;
+            pasteable: boolean;
           }>((resolve, reject) => {
             let command: string;
             let args: string[];
@@ -1386,7 +1401,7 @@ async function runTuiUnlocked(opts: RunTuiOptions): Promise<TuiResult> {
               ({ command, args, cwd } = invocation);
             }
 
-            const commandLine = formatAuthWizardCommandLine({ command, args });
+            const { commandLine, pasteable } = formatAuthWizardCommandLine({ command, args });
             const invocation = resolveLocalAuthSpawnInvocation({ command, args });
             tuiAuthLog.info(
               `auth wizard spawn: provider=${provider ?? "(picker)"} command=${commandLine} cwd=${cwd}`,
@@ -1411,7 +1426,7 @@ async function runTuiUnlocked(opts: RunTuiOptions): Promise<TuiResult> {
                   `auth wizard failed: command=${commandLine} exitCode=${String(exitCode)} signal=${String(signal)}`,
                 );
               }
-              resolve({ exitCode, signal, commandLine });
+              resolve({ exitCode, signal, commandLine, pasteable });
             });
           });
         })

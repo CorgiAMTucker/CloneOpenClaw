@@ -13,7 +13,7 @@ describe("formatAuthWizardCommandLine", () => {
         args: ["login"],
         platform: "linux",
       }),
-    ).toBe("/usr/local/bin/codex login");
+    ).toEqual({ commandLine: "/usr/local/bin/codex login", pasteable: true });
   });
 
   it("double-quotes spaced Windows shim paths for cmd.exe", () => {
@@ -23,7 +23,7 @@ describe("formatAuthWizardCommandLine", () => {
         args: ["login"],
         platform: "win32",
       }),
-    ).toBe('"C:\\Program Files\\Codex\\codex.bat" login');
+    ).toEqual({ commandLine: '"C:\\Program Files\\Codex\\codex.bat" login', pasteable: true });
   });
 
   it("quotes shell metacharacters beyond whitespace", () => {
@@ -33,21 +33,27 @@ describe("formatAuthWizardCommandLine", () => {
         args: ["/opt/a&b/openclaw.mjs", "models", "auth", "login"],
         platform: "linux",
       }),
-    ).toBe("'/opt/fnm/$version/bin/node' '/opt/a&b/openclaw.mjs' models auth login");
+    ).toEqual({
+      commandLine: "'/opt/fnm/$version/bin/node' '/opt/a&b/openclaw.mjs' models auth login",
+      pasteable: true,
+    });
     expect(
       formatAuthWizardCommandLine({
         command: "C:\\Tools\\a&b\\codex.exe",
         args: ["login"],
         platform: "win32",
       }),
-    ).toBe('"C:\\Tools\\a&b\\codex.exe" login');
+    ).toEqual({ commandLine: '"C:\\Tools\\a&b\\codex.exe" login', pasteable: true });
     expect(
       formatAuthWizardCommandLine({
         command: "C:\\Users\\%USERNAME%\\codex.exe",
         args: ["login"],
         platform: "win32",
       }),
-    ).toBe('"C:\\Users\\%USERNAME%\\codex.exe" login');
+    ).toEqual({
+      commandLine: '"C:\\Users\\%USERNAME%\\codex.exe" login',
+      pasteable: false,
+    });
   });
 
   it("single-quotes spaced POSIX paths and escapes embedded quotes", () => {
@@ -57,7 +63,11 @@ describe("formatAuthWizardCommandLine", () => {
         args: ["/opt/open claw/openclaw.mjs", "models", "auth", "login"],
         platform: "darwin",
       }),
-    ).toBe("'/Users/o'\\''brien/My Tools/node' '/opt/open claw/openclaw.mjs' models auth login");
+    ).toEqual({
+      commandLine:
+        "'/Users/o'\\''brien/My Tools/node' '/opt/open claw/openclaw.mjs' models auth login",
+      pasteable: true,
+    });
   });
 });
 
