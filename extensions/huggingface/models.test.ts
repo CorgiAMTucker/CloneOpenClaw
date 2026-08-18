@@ -17,7 +17,10 @@ function responseFromReader(reader: ReadableStreamDefaultReader<Uint8Array>): Re
     ok: true,
     status: 200,
     headers: new Headers({ "Content-Type": "application/json" }),
-    body: { getReader: () => reader },
+    body: {
+      cancel: async () => undefined,
+      getReader: () => reader,
+    },
   } as Response;
 }
 
@@ -86,8 +89,16 @@ describe("huggingface models", () => {
 
   it("cancels the response body before falling back after an HTTP error", async () => {
     stubAbortSignalTimeout();
-    const response = new Response("unavailable", { status: 503 });
-    const cancel = vi.spyOn(response.body!, "cancel");
+    const cancel = vi.fn();
+    const response = new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode("unavailable"));
+        },
+        cancel,
+      }),
+      { status: 503 },
+    );
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => response),
