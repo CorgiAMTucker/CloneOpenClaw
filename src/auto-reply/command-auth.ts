@@ -28,7 +28,7 @@ export type CommandAuthorization = {
   senderId?: string;
   senderIsOwner: boolean;
   isAuthorizedSender: boolean;
-  enforceOwnerForCommands: boolean;
+  enforceOwnerForCommands?: boolean;
   from?: string;
   to?: string;
 };
