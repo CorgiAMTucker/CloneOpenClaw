@@ -28,6 +28,7 @@ export type CommandAuthorization = {
   senderId?: string;
   senderIsOwner: boolean;
   isAuthorizedSender: boolean;
+  enforceOwnerForCommands: boolean;
   from?: string;
   to?: string;
 };
@@ -551,6 +552,7 @@ export function resolveCommandAuthorization(params: {
     senderId: senderId || undefined,
     senderIsOwner,
     isAuthorizedSender,
+    enforceOwnerForCommands: enforceOwner,
     from: from || undefined,
     to: to || undefined,
   };
