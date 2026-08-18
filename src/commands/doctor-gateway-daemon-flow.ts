@@ -20,6 +20,7 @@ import { describeGatewayServiceRestart, resolveGatewayService } from "../daemon/
 import { renderSystemdUnavailableHints } from "../daemon/systemd-hints.js";
 import { isSystemdUserServiceAvailable } from "../daemon/systemd.js";
 import { resolveGatewayBindHost, resolveGatewayRequiredListenHosts } from "../gateway/net.js";
+import { isContainerEnvironment } from "../infra/container-environment.js";
 import { NON_DEFAULT_INSTALL_SERVICE_SKIP_REASON } from "../infra/gateway-supervision.js";
 import { formatPortDiagnostics, isExpectedGatewayListeners } from "../infra/ports-format.js";
 import { inspectPortConnections, inspectPortUsage } from "../infra/ports-inspect.js";
@@ -202,6 +203,13 @@ export async function maybeRepairGatewayDaemon(params: {
 }) {
   if (!isDefaultInstallIdentity(process.env)) {
     note(NON_DEFAULT_INSTALL_SERVICE_SKIP_REASON, "Gateway");
+    return;
+  }
+  if (isContainerEnvironment()) {
+    note(
+      "Container lifecycle is externally managed; skipping host service installation.",
+      "Gateway",
+    );
     return;
   }
   if (params.healthOk) {
