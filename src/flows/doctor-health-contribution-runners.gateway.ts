@@ -26,10 +26,14 @@ export async function runGatewayServicesHealth(ctx: DoctorHealthFlowContext): Pr
     return;
   }
   if (isContainerEnvironment()) {
-    note(
-      "Container lifecycle is externally managed; skipping host service configuration.",
-      "Gateway",
-    );
+    // Return silently on healthy runs; the explanatory note belongs only on the
+    // unhealthy daemon-repair path where recovery actions are actually skipped.
+    if (!ctx.healthOk) {
+      note(
+        "Container lifecycle is externally managed; skipping host service configuration.",
+        "Gateway",
+      );
+    }
     return;
   }
   const {
