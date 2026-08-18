@@ -62,10 +62,9 @@ type MemorySearchToolQueryDebug = NonNullable<
 
 const MEMORY_SEARCH_TOOL_COOLDOWN_MS = 60_000;
 
-const memorySearchToolCooldowns = new Map<
-  string,
-  { until: number; error: string; deadline: boolean }
->();
+type MemorySearchToolCooldown = { until: number; error: string; deadline: boolean };
+
+const memorySearchToolCooldowns = new Map<string, MemorySearchToolCooldown>();
 
 /**
  * Validate the model-authored corpus argument against the tool's closed enum.
@@ -94,9 +93,7 @@ function resolveMemorySearchToolCooldownKey(options: {
   return options.agentId ?? options.agentSessionKey ?? "default";
 }
 
-function readMemorySearchToolCooldown(
-  key: string,
-): { error: string; deadline: boolean } | undefined {
+function readMemorySearchToolCooldown(key: string): MemorySearchToolCooldown | undefined {
   const entry = memorySearchToolCooldowns.get(key);
   if (!entry) {
     return undefined;
@@ -105,15 +102,12 @@ function readMemorySearchToolCooldown(
     memorySearchToolCooldowns.delete(key);
     return undefined;
   }
-  return { error: entry.error, deadline: entry.deadline };
+  return entry;
 }
 
 function recordMemorySearchToolCooldown(key: string, error: string, deadline = false): void {
-  memorySearchToolCooldowns.set(key, {
-    until: Date.now() + MEMORY_SEARCH_TOOL_COOLDOWN_MS,
-    error,
-    deadline,
-  });
+  const until = Date.now() + MEMORY_SEARCH_TOOL_COOLDOWN_MS;
+  memorySearchToolCooldowns.set(key, { until, error, deadline });
 }
 
 export const testing = {
@@ -436,14 +430,10 @@ export function createMemorySearchTool(options: {
           const shouldQuerySupplements = requestedCorpus === "wiki" || requestedCorpus === "all";
           const shouldQueryMemory = requestedCorpus !== "wiki" && !cooldown;
           if (cooldown && !shouldQuerySupplements) {
-            return jsonResult(
-              // A cooldown is only recorded for a primary-memory failure, so the
-              // replay is always memory-phase guidance.
-              buildMemorySearchUnavailableResult(cooldown.error, {
-                deadline: cooldown.deadline,
-                phase: "memory",
-              }),
-            );
+            // A cooldown is only recorded for a primary-memory failure, so the
+            // replay is always memory-phase guidance.
+            const replay = { deadline: cooldown.deadline, phase: "memory" as const };
+            return jsonResult(buildMemorySearchUnavailableResult(cooldown.error, replay));
           }
           const memoryManagerPurpose = options.oneShotCliRun ? "cli" : undefined;
           const memoryManagersToClose = new Set<ActiveMemoryManagerContext["manager"]>();
@@ -685,10 +675,7 @@ export function createMemorySearchTool(options: {
             recordMemorySearchToolCooldown(cooldownKey, message, deadline);
           }
           return jsonResult(
-            buildMemorySearchUnavailableResult(message, {
-              deadline,
-              ...(unavailablePhase ? { phase: unavailablePhase } : {}),
-            }),
+            buildMemorySearchUnavailableResult(message, { deadline, phase: unavailablePhase }),
           );
         }
       },
