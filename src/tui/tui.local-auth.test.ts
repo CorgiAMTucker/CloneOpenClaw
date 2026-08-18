@@ -1,5 +1,41 @@
 import { describe, expect, it } from "vitest";
-import { resolveCodexCliBin, resolveLocalAuthSpawnInvocation } from "./tui.js";
+import {
+  formatAuthWizardCommandLine,
+  resolveCodexCliBin,
+  resolveLocalAuthSpawnInvocation,
+} from "./tui.js";
+
+describe("formatAuthWizardCommandLine", () => {
+  it("keeps simple commands unquoted", () => {
+    expect(
+      formatAuthWizardCommandLine({
+        command: "/usr/local/bin/codex",
+        args: ["login"],
+        platform: "linux",
+      }),
+    ).toBe("/usr/local/bin/codex login");
+  });
+
+  it("double-quotes spaced Windows shim paths for cmd.exe", () => {
+    expect(
+      formatAuthWizardCommandLine({
+        command: "C:\\Program Files\\Codex\\codex.bat",
+        args: ["login"],
+        platform: "win32",
+      }),
+    ).toBe('"C:\\Program Files\\Codex\\codex.bat" login');
+  });
+
+  it("single-quotes spaced POSIX paths and escapes embedded quotes", () => {
+    expect(
+      formatAuthWizardCommandLine({
+        command: "/Users/o'brien/My Tools/node",
+        args: ["/opt/open claw/openclaw.mjs", "models", "auth", "login"],
+        platform: "darwin",
+      }),
+    ).toBe("'/Users/o'\\''brien/My Tools/node' '/opt/open claw/openclaw.mjs' models auth login");
+  });
+});
 
 describe("resolveCodexCliBin", () => {
   it("returns null or a valid Codex executable path", async () => {

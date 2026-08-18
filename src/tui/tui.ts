@@ -172,6 +172,26 @@ export function resolveLocalAuthSpawnInvocation(params: {
   };
 }
 
+/** Renders a spawn invocation as a command line the user can paste into their shell. */
+export function formatAuthWizardCommandLine(params: {
+  command: string;
+  args: string[];
+  platform?: NodeJS.Platform;
+}): string {
+  const platform = params.platform ?? process.platform;
+  return [params.command, ...params.args]
+    .map((token) => {
+      if (!/[\s"']/.test(token)) {
+        return token;
+      }
+      // cmd.exe only understands double quotes; POSIX shells get single quotes.
+      return platform === "win32"
+        ? `"${token.replaceAll('"', '""')}"`
+        : `'${token.replaceAll("'", "'\\''")}'`;
+    })
+    .join(" ");
+}
+
 export function resolveTuiLocalAuthCliInvocation(params: {
   provider?: string;
   execArgv?: readonly string[];
@@ -1363,7 +1383,7 @@ async function runTuiUnlocked(opts: RunTuiOptions): Promise<TuiResult> {
               ({ command, args, cwd } = invocation);
             }
 
-            const commandLine = [command, ...args].join(" ");
+            const commandLine = formatAuthWizardCommandLine({ command, args });
             const invocation = resolveLocalAuthSpawnInvocation({ command, args });
             tuiAuthLog.info(
               `auth wizard spawn: provider=${provider ?? "(picker)"} command=${commandLine} cwd=${cwd}`,
