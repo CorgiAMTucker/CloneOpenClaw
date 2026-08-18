@@ -100,8 +100,13 @@ class OpenClawBrowserPanel extends OpenClawLitElement implements BrowserPanelCon
         window.addEventListener(BROWSER_PANEL_TOGGLE_EVENT, this.onToggleRequest);
       }
     }
-    if (changed.has("suppressed") && this.dockLayout.setSuppressed(this.suppressed)) {
-      void this.browserPanelController.refreshAll();
+    if (changed.has("suppressed")) {
+      const restored = this.dockLayout.setSuppressed(this.suppressed);
+      if (this.suppressed) {
+        this.browserPanelController.cancelOverlayPointerGesture();
+      } else if (restored) {
+        void this.browserPanelController.refreshAll();
+      }
     }
     const refreshedForClientChange = this.browserPanelController.synchronizeHostProperties(changed);
     if (
@@ -230,6 +235,7 @@ class OpenClawBrowserPanel extends OpenClawLitElement implements BrowserPanelCon
   }
 
   private closePanel(): void {
+    this.browserPanelController.cancelOverlayPointerGesture();
     this.dockLayout.setOpen(false);
   }
 
