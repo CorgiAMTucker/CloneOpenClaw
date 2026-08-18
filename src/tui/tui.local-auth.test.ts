@@ -6,6 +6,10 @@ vi.mock("../agents/model-selection-cli.js", () => ({ isCliProvider: cliProviderM
 vi.mock("../plugins/active-runtime-registry.js", () => ({
   runtimeProviderRegistersAuth: providerAuthMock,
 }));
+const setupAuthMock = vi.hoisted(() => vi.fn());
+vi.mock("../plugins/setup-registry.runtime.js", () => ({
+  pluginSetupProviderRegistersAuth: setupAuthMock,
+}));
 
 import {
   formatAuthWizardCommandLine,
@@ -18,18 +22,30 @@ describe("isCliBackedAuthWizardProvider", () => {
   it("diverts CLI-backed providers without registered auth to the picker", () => {
     cliProviderMock.mockReturnValue(true);
     providerAuthMock.mockReturnValue(false);
+    setupAuthMock.mockReturnValue(false);
     expect(isCliBackedAuthWizardProvider("claude-cli", {})).toBe(true);
   });
 
   it("keeps the direct flow when a plugin registers auth under the same id", () => {
     cliProviderMock.mockReturnValue(true);
     providerAuthMock.mockReturnValue(true);
+    setupAuthMock.mockReturnValue(false);
+    expect(isCliBackedAuthWizardProvider("dual-cli", {})).toBe(false);
+  });
+
+  it("keeps the direct flow when auth is only visible through setup metadata", () => {
+    // Scoped/embedded registries may leave the process-global registry empty;
+    // the setup-metadata contract must still surface the plugin's auth.
+    cliProviderMock.mockReturnValue(true);
+    providerAuthMock.mockReturnValue(false);
+    setupAuthMock.mockReturnValue(true);
     expect(isCliBackedAuthWizardProvider("dual-cli", {})).toBe(false);
   });
 
   it("never diverts the explicit OpenAI codex delegation or plain providers", () => {
     cliProviderMock.mockReturnValue(true);
     providerAuthMock.mockReturnValue(false);
+    setupAuthMock.mockReturnValue(false);
     expect(isCliBackedAuthWizardProvider("openai", {})).toBe(false);
     cliProviderMock.mockReturnValue(false);
     expect(isCliBackedAuthWizardProvider("anthropic", {})).toBe(false);

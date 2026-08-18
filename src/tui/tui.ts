@@ -35,6 +35,7 @@ import { setConsoleSubsystemFilter } from "../logging/console.js";
 import { loggingState } from "../logging/state.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runtimeProviderRegistersAuth } from "../plugins/active-runtime-registry.js";
+import { pluginSetupProviderRegistersAuth } from "../plugins/setup-registry.runtime.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import {
   buildWindowsCmdExeCommandLine,
@@ -181,10 +182,14 @@ export function resolveLocalAuthSpawnInvocation(params: {
  * and an explicit auth-capable target must keep its direct flow.
  */
 export function isCliBackedAuthWizardProvider(candidate: string, config: OpenClawConfig): boolean {
+  // Mirror isCliProvider's dual sourcing: consult both the process-global
+  // runtime registry AND setup metadata, so scoped/embedded registries and
+  // pre-runtime states still see a plugin's declared provider auth.
   return (
     candidate !== OPENAI_CODEX_PROVIDER &&
     isCliProvider(candidate, config) &&
-    !runtimeProviderRegistersAuth(candidate)
+    !runtimeProviderRegistersAuth(candidate) &&
+    !pluginSetupProviderRegistersAuth({ provider: candidate, config })
   );
 }
 

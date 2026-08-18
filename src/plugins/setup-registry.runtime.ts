@@ -93,3 +93,23 @@ export function resolvePluginSetupCliBackendIds(
 ): string[] {
   return resolveSetupCliBackendDescriptors(params).map((entry) => entry.backend.id);
 }
+
+/** True when an enabled plugin's setup metadata declares auth methods for this provider id. */
+export function pluginSetupProviderRegistersAuth(params: {
+  provider: string;
+  config?: OpenClawConfig;
+  workspaceDir?: string;
+  env?: NodeJS.ProcessEnv;
+}): boolean {
+  const { snapshot } = resolveMetadataSnapshotForSetupCliBackends(params);
+  const normalized = normalizeProviderId(params.provider);
+  return snapshot.plugins.some(
+    (plugin) =>
+      isInstalledPluginEnabled(snapshot.index, plugin.id) &&
+      (plugin.setup?.providers ?? []).some(
+        (provider) =>
+          normalizeProviderId(provider.id) === normalized &&
+          (provider.authMethods?.length ?? 0) > 0,
+      ),
+  );
+}

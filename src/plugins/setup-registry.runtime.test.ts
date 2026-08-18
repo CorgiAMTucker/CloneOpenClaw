@@ -259,3 +259,43 @@ describe("setup-registry descriptor lookup", () => {
     expect(loadPluginMetadataSnapshotMock).not.toHaveBeenCalled();
   });
 });
+
+describe("pluginSetupProviderRegistersAuth", () => {
+  it("detects enabled setup providers with auth methods and ignores others", async () => {
+    loadPluginMetadataSnapshotMock.mockReturnValue({
+      index: {
+        diagnostics: [],
+        plugins: [
+          { pluginId: "dual", origin: "bundled", enabled: true },
+          { pluginId: "disabled", origin: "bundled", enabled: false },
+        ],
+      },
+      plugins: [
+        {
+          id: "dual",
+          origin: "bundled",
+          cliBackends: ["dual-cli"],
+          setup: {
+            providers: [
+              { id: "Dual-CLI", authMethods: ["api-key"] },
+              { id: "no-auth", envVars: ["X"] },
+            ],
+          },
+        },
+        {
+          id: "disabled",
+          origin: "bundled",
+          cliBackends: [],
+          setup: { providers: [{ id: "off-provider", authMethods: ["api-key"] }] },
+        },
+      ],
+    });
+
+    const { pluginSetupProviderRegistersAuth } = await import("./setup-registry.runtime.js");
+
+    expect(pluginSetupProviderRegistersAuth({ provider: "dual-cli" })).toBe(true);
+    expect(pluginSetupProviderRegistersAuth({ provider: "no-auth" })).toBe(false);
+    expect(pluginSetupProviderRegistersAuth({ provider: "off-provider" })).toBe(false);
+    expect(pluginSetupProviderRegistersAuth({ provider: "unknown" })).toBe(false);
+  });
+});
