@@ -15,6 +15,8 @@ export type {
   ReplyMessageInjectionTarget,
   ReplyOperation,
   ReplyOperationPhase,
+  ReplyToolAuthorityOverlay,
+  ReplyTurnKind,
 } from "./reply-run-registry.contracts.js";
 export {
   abortReplyMessageInjectionTarget,
@@ -52,9 +54,11 @@ export {
   waitForReplyRunSuccessorAdmission,
 } from "./reply-run-registry.registry.js";
 export {
+  hasReplyOperationExecutionStarted,
   isReplyRunAbortableForSignal,
   isReplyRunEvidenceStale,
   isReplyRunSuccessorAdmissionBlocked,
+  markReplyOperationExecutionStarted,
   registerReplyOperationSuccessorBarrier,
   retainReplyOperationUntilComplete,
   runAfterReplyOperationClear,

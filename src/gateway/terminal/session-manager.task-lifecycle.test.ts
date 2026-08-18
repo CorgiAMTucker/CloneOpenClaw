@@ -31,6 +31,36 @@ describe("TerminalSessionManager task lifecycle", () => {
     expect(manager.size).toBe(0);
   });
 
+  it("does not authorize interactive access through a colliding task id", async () => {
+    const fake = makeFakePty();
+    const manager = new TerminalSessionManager({ emit: vi.fn(), spawn: async () => fake });
+    const owner = {
+      kind: "agent",
+      agentSessionKey: "agent:ops:main",
+      agentId: "ops",
+      taskId: "agent:research:main",
+    } as const;
+    const opened = await manager.open(baseOpenRequest({ owner }));
+    if (!opened.ok) {
+      throw new Error("expected terminal session");
+    }
+
+    expect(manager.writeAgent("agent:research:main", opened.sessionId, "nope", "research")).toEqual(
+      { ok: false, code: "session_unavailable" },
+    );
+    expect(
+      manager.resizeAgent("agent:research:main", opened.sessionId, 90, 30, "research"),
+    ).toEqual({ ok: false, code: "session_unavailable" });
+    expect(
+      manager.snapshotAgent("agent:research:main", opened.sessionId, "research"),
+    ).toBeUndefined();
+    expect(manager.closeAgent("agent:research:main", opened.sessionId, "research")).toEqual({
+      ok: false,
+      code: "session_unavailable",
+    });
+    expect(fake.killed).toBe(false);
+  });
+
   it("closes one task owner with viewer cleanup while preserving persistent owners", async () => {
     const emit = vi.fn();
     const runPtys = [makeFakePty(), makeFakePty()];

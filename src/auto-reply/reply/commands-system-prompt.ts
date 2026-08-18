@@ -112,7 +112,7 @@ async function resolveCommandSkillsPrompt(params: {
               ? { workspaceAccess: sandboxWorkspace.workspaceAccess }
               : {}),
           },
-          effectiveWorkspace: sandboxWorkspace.workspaceDir,
+          skillsAnchorWorkspace: sandboxWorkspace.workspaceDir,
         });
         const { shouldLoadSkillEntries, skillEntries } = resolveEmbeddedRunSkillEntries({
           workspaceDir: skillsWorkspaceDir,
@@ -176,6 +176,7 @@ export async function resolveCommandsSystemPromptBundle(
     agentId: sessionAgentId,
   });
   const toolPolicySessionKey = resolveRuntimePolicySessionKey({
+    agentId: sessionAgentId,
     cfg: params.cfg,
     ctx: params.ctx,
     sessionKey: params.sessionKey,
