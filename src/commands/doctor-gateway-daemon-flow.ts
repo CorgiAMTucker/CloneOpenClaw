@@ -216,6 +216,38 @@ export async function maybeRepairGatewayDaemon(params: {
     return;
   }
 
+  // Container environments (Docker, Kubernetes, Podman) have externally managed
+  // lifecycle; skip host service probing and repair while still running port
+  // diagnostics so operators see actionable recovery information.
+  if (isContainerEnvironment()) {
+    if (params.cfg.gateway?.mode !== "remote") {
+      const port = resolveGatewayPort(params.cfg, process.env);
+      const bindHost = await resolveGatewayBindHost(
+        params.cfg.gateway?.bind ?? "loopback",
+        params.cfg.gateway?.customBindHost,
+      );
+      const diagnostics = await inspectPortUsage(port, {
+        probeHosts: resolveGatewayRequiredListenHosts(bindHost),
+      });
+      await maybeReportEstablishedGatewayClients({
+        cfg: params.cfg,
+        deep: params.options.deep ?? false,
+        port,
+      });
+      if (
+        diagnostics.status === "busy" &&
+        !isExpectedGatewayListeners(diagnostics.listeners, diagnostics.port)
+      ) {
+        note(formatPortDiagnostics(diagnostics).join("\n"), "Gateway port");
+      }
+    }
+    note(
+      "Container lifecycle is externally managed; skipping host service installation.",
+      "Gateway",
+    );
+    return;
+  }
+
   const serviceRepairPolicy = resolveServiceRepairPolicy();
   const serviceRepairExternal = isServiceRepairExternallyManaged(serviceRepairPolicy);
   const service = resolveGatewayService();
@@ -333,14 +365,6 @@ export async function maybeRepairGatewayDaemon(params: {
         note(`Last gateway error: ${lastError}`, "Gateway");
       }
     }
-  }
-
-  if (isContainerEnvironment()) {
-    note(
-      "Container lifecycle is externally managed; skipping host service installation.",
-      "Gateway",
-    );
-    return;
   }
 
   if (!loaded) {
