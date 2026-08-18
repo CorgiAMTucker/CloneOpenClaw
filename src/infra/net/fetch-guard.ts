@@ -522,10 +522,7 @@ async function fetchWithSsrFGuardInternal(
   });
 
   let finished = false;
-  const finishRequest = async (
-    response?: Response,
-    releaseDispatcher?: () => Promise<void>,
-  ) => {
+  const finishRequest = async (response?: Response, releaseDispatcher?: () => Promise<void>) => {
     if (finished) {
       return;
     }
