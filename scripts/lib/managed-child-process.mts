@@ -319,10 +319,7 @@ export async function runManagedCommand({
           clearTimeout(timeoutTimer);
           timeoutTimer = null;
         }
-        if (
-          managedChild.forceKillTimer &&
-          (!timedOut || processGroupStatus(child.pid) === "dead")
-        ) {
+        if (managedChild.forceKillTimer && !timedOut) {
           clearTimeout(managedChild.forceKillTimer);
           managedChild.forceKillTimer = null;
         }
@@ -332,10 +329,23 @@ export async function runManagedCommand({
           return;
         }
         if (timedOut) {
-          // The leader can exit on SIGTERM while descendants keep the process group alive.
-          // In that case, let the grace timer own settlement so it can still force-kill the group.
           if (managedChild.forceKillTimer) {
-            return;
+            clearTimeout(managedChild.forceKillTimer);
+            managedChild.forceKillTimer = null;
+            // Do not leave a delayed negative-PID kill armed after the leader exits: the
+            // process-group ID could be reused before the grace timer fires. Descendants
+            // that ignored SIGTERM lose the remaining grace period when their leader exits.
+            if (
+              inspectManagedProcessGroup(child, {
+                errorPolicy: "indeterminate",
+                platform,
+              }) !== "dead"
+            ) {
+              timeoutTermination = terminateManagedChild(child, "SIGKILL", {
+                platform,
+                runTaskkill,
+              });
+            }
           }
           signalTimeout();
           reject(createManagedCommandTimeoutError(timeoutMs));

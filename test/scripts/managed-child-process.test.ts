@@ -1,5 +1,5 @@
 // Managed Child Process tests cover managed child process script behavior.
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -48,6 +48,25 @@ function expectProcessPid(pid: number | undefined): number {
 }
 
 describe("managed-child-process", () => {
+  it("rejects timeout values beyond Node's timer range", () => {
+    const result = spawnSync(
+      process.execPath,
+      [
+        "scripts/lib/bounded-command.mjs",
+        "2147483648",
+        "--",
+        process.execPath,
+        "-e",
+        "process.exit(0)",
+      ],
+      { encoding: "utf8" },
+    );
+
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("timeout-ms must be at most 2147483647");
+    expect(result.stderr).not.toContain("TimeoutOverflowWarning");
+  });
+
   it("maps forwarded signals to shell-compatible exit codes", () => {
     expect(signalExitCode("SIGHUP")).toBe(129);
     expect(signalExitCode("SIGINT")).toBe(130);
@@ -524,13 +543,14 @@ setInterval(() => {}, 1_000);
 
     let descendantPid = 0;
     try {
+      const startedAt = Date.now();
       await expect(
         runManagedCommand({
           args: [childPath, descendantPidPath, signalPath],
           bin: process.execPath,
           shell: false,
           stdio: "ignore",
-          timeoutKillGraceMs: 100,
+          timeoutKillGraceMs: 10_000,
           timeoutMs: 500,
         }),
       ).rejects.toMatchObject({ code: "ETIMEDOUT" });
@@ -538,6 +558,7 @@ setInterval(() => {}, 1_000);
       descendantPid = Number(fs.readFileSync(descendantPidPath, "utf8"));
       expect(fs.readFileSync(signalPath, "utf8")).toBe("SIGTERM\n");
       expect(isProcessAlive(descendantPid)).toBe(false);
+      expect(Date.now() - startedAt).toBeLessThan(3_000);
     } finally {
       if (descendantPid && isProcessAlive(descendantPid)) {
         process.kill(descendantPid, "SIGKILL");
