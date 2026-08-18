@@ -76,6 +76,7 @@ export async function markRestartAbortedMainSessions(params: {
   stateDir?: string;
   sessionKeys?: Iterable<string>;
   sessionIds?: Iterable<string>;
+  activeSessionRefs?: Iterable<{ sessionKey: string; sessionId: string }>;
   activeRuns?: Iterable<
     RestartRecoveryRun & {
       sessionKey: string;
@@ -94,7 +95,13 @@ export async function markRestartAbortedMainSessions(params: {
 }): Promise<{ marked: number; skipped: number }> {
   const sessionKeys = normalizeStringSet(params.sessionKeys);
   const sessionIds = normalizeStringSet(params.sessionIds);
-  const preferSessionIdMatch = sessionIds.size > 0;
+  const explicitActiveSessionRefs = [...(params.activeSessionRefs ?? [])].flatMap(
+    ({ sessionKey, sessionId }) => {
+      const normalizedKey = sessionKey.trim();
+      const normalizedId = sessionId.trim();
+      return normalizedKey && normalizedId ? [[normalizedKey, normalizedId] as const] : [];
+    },
+  );
   const activeRuns = [...(params.activeRuns ?? [])]
     .map((run) => ({
       runId: run.runId.trim(),
@@ -104,9 +111,16 @@ export async function markRestartAbortedMainSessions(params: {
       observedAt: normalizeFiniteTimestamp(run.observedAt),
     }))
     .filter((run) => run.runId && run.lifecycleGeneration && (run.sessionKey || run.sessionId));
+  const activeSessionRefs = [
+    ...explicitActiveSessionRefs,
+    ...activeRuns.flatMap(({ sessionKey, sessionId }) =>
+      sessionKey && sessionId ? ([[sessionKey, sessionId]] as const) : [],
+    ),
+  ];
+  const allowSessionKeyFallback = activeSessionRefs.length === 0 && sessionIds.size === 0;
   const currentLifecycleGeneration = getAgentEventLifecycleGeneration();
   const result = { marked: 0, skipped: 0 };
-  if (sessionKeys.size === 0 && sessionIds.size === 0) {
+  if (sessionKeys.size === 0 && sessionIds.size === 0 && activeSessionRefs.length === 0) {
     return result;
   }
 
@@ -180,9 +194,14 @@ export async function markRestartAbortedMainSessions(params: {
           return undefined;
         }
         const matches =
-          typeof entry.sessionId === "string" && sessionIds.has(entry.sessionId)
+          activeSessionRefs.some(
+            ([activeKey, activeId]) => activeKey === sessionKey && activeId === entry.sessionId,
+          ) ||
+          (typeof entry.sessionId === "string" &&
+            !activeSessionRefs.some(([, activeId]) => activeId === entry.sessionId) &&
+            sessionIds.has(entry.sessionId))
             ? true
-            : !preferSessionIdMatch && sessionKeys.has(sessionKey);
+            : allowSessionKeyFallback && sessionKeys.has(sessionKey);
         if (!matches) {
           return undefined;
         }

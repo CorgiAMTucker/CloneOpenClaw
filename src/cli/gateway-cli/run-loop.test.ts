@@ -119,6 +119,9 @@ const abortEmbeddedAgentRun = vi.fn(
 const getActiveEmbeddedRunCount = vi.fn(() => 0);
 const listActiveEmbeddedRunSessionIds = vi.fn(() => [] as string[]);
 const listActiveEmbeddedRunSessionKeys = vi.fn(() => [] as string[]);
+const resolveActiveEmbeddedRunSessionId = vi.fn(
+  (_sessionKey: string) => undefined as string | undefined,
+);
 const markRestartAbortedMainSessions = vi.fn(async (_params: unknown) => ({
   marked: 1,
   skipped: 0,
@@ -237,6 +240,8 @@ vi.mock("../../agents/embedded-agent-runner/runs.js", () => ({
   getActiveEmbeddedRunCount: () => getActiveEmbeddedRunCount(),
   listActiveEmbeddedRunSessionIds: () => listActiveEmbeddedRunSessionIds(),
   listActiveEmbeddedRunSessionKeys: () => listActiveEmbeddedRunSessionKeys(),
+  resolveActiveEmbeddedRunSessionId: (sessionKey: string) =>
+    resolveActiveEmbeddedRunSessionId(sessionKey),
   waitForActiveEmbeddedRuns: (timeoutMs?: number) => waitForActiveEmbeddedRuns(timeoutMs),
 }));
 
@@ -1001,7 +1006,10 @@ describe("runGatewayLoop", () => {
     getActiveTaskCount.mockReturnValueOnce(1).mockReturnValue(0);
     getActiveEmbeddedRunCount.mockReturnValueOnce(1).mockReturnValue(0);
     listActiveEmbeddedRunSessionIds.mockReturnValueOnce(["session-embedded-timeout"]);
-    listActiveEmbeddedRunSessionKeys.mockReturnValueOnce(["agent:main:embedded-timeout"]);
+    listActiveEmbeddedRunSessionKeys
+      .mockReturnValueOnce(["agent:main:embedded-timeout"])
+      .mockReturnValueOnce(["agent:main:embedded-timeout"]);
+    resolveActiveEmbeddedRunSessionId.mockReturnValueOnce("session-embedded-timeout");
     waitForActiveTasks.mockResolvedValueOnce({ drained: false });
     waitForActiveEmbeddedRuns.mockResolvedValueOnce({ drained: false });
     markRestartAbortedMainSessions.mockRejectedValueOnce(new Error("store read-only"));
@@ -1037,6 +1045,12 @@ describe("runGatewayLoop", () => {
       expect(gatewayLog.warn).toHaveBeenCalledWith(DRAIN_TIMEOUT_LOG);
       expect(markRestartAbortedMainSessions).toHaveBeenCalledWith({
         cfg: {},
+        activeSessionRefs: [
+          {
+            sessionId: "session-embedded-timeout",
+            sessionKey: "agent:main:embedded-timeout",
+          },
+        ],
         sessionIds: new Set(["session-embedded-timeout"]),
         sessionKeys: new Set(["agent:main:embedded-timeout"]),
         reason: "gateway restart drain timeout",
@@ -1090,6 +1104,7 @@ describe("runGatewayLoop", () => {
       });
       expect(markRestartAbortedMainSessions).toHaveBeenCalledWith({
         cfg: {},
+        activeSessionRefs: [],
         sessionIds: new Set(["session-deferral-timeout"]),
         sessionKeys: new Set(["agent:main:deferral-timeout"]),
         reason: "gateway restart drain",
@@ -1097,6 +1112,7 @@ describe("runGatewayLoop", () => {
       expect(markRestartAbortedMainSessions).toHaveBeenCalledTimes(2);
       expect(markRestartAbortedMainSessions).toHaveBeenLastCalledWith({
         cfg: {},
+        activeSessionRefs: [],
         sessionIds: new Set(["session-deferral-timeout"]),
         sessionKeys: new Set(["agent:main:deferral-timeout"]),
         reason: "config reload forced restart",
@@ -1155,6 +1171,7 @@ describe("runGatewayLoop", () => {
       });
       expect(markRestartAbortedMainSessions).toHaveBeenCalledWith({
         cfg: {},
+        activeSessionRefs: [],
         sessionIds: new Set(["session-forced-task"]),
         sessionKeys: new Set(["agent:main:forced-task"]),
         reason: "gateway restart drain",
@@ -1275,6 +1292,7 @@ describe("runGatewayLoop", () => {
       });
       expect(markRestartAbortedMainSessions).toHaveBeenCalledWith({
         cfg: {},
+        activeSessionRefs: [],
         sessionIds: new Set(["session-issue-82433"]),
         sessionKeys: new Set(["agent:main:issue-82433"]),
         reason: "gateway restart drain",
@@ -1918,6 +1936,7 @@ describe("runGatewayLoop", () => {
       expect(markGatewaySigusr1RestartHandled).toHaveBeenCalledOnce();
       expect(markRestartAbortedMainSessions).toHaveBeenCalledWith({
         cfg: {},
+        activeSessionRefs: [],
         sessionIds: new Set(["session-file-intent"]),
         sessionKeys: new Set(["agent:main:file-intent"]),
         reason: "gateway restart drain",
