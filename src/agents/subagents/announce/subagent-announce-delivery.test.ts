@@ -1322,6 +1322,7 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
       isActive: true,
       directIdempotencyKey: "announce-1",
       queueEmbeddedAgentMessageWithOutcome,
+      sourceTool: "image_generate",
     });
 
     expectRecordFields(result, {
@@ -1333,11 +1334,26 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
     expect(queueEmbeddedAgentMessageWithOutcome).toHaveBeenCalledWith(
       "requester-session-1",
       "child done",
-      {
+      expect.objectContaining({
         steeringMode: "all",
         debounceMs: 500,
         waitForTranscriptCommit: true,
         deliveryTimeoutMs: 120_000,
+      }),
+    );
+    expectRecordFields(
+      mockCallArg(queueEmbeddedAgentMessageWithOutcome, 0, 2).userTurnTranscriptRecorder,
+      {
+        message: expect.objectContaining({
+          role: "user",
+          content: "child done",
+          idempotencyKey: "announce-1:active-wake",
+          provenance: {
+            kind: "inter_session",
+            sourceChannel: "webchat",
+            sourceTool: "image_generate",
+          },
+        }),
       },
     );
     expect(callGateway).not.toHaveBeenCalled();
@@ -2392,22 +2408,22 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
       1,
       "requester-session-4",
       "child done",
-      {
+      expect.objectContaining({
         debounceMs: 500,
         deliveryTimeoutMs: 120_000,
         steeringMode: "all",
         waitForTranscriptCommit: true,
-      },
+      }),
     );
     expect(queueEmbeddedAgentMessageWithOutcome).toHaveBeenNthCalledWith(
       2,
       "requester-session-4",
       "child done",
-      {
+      expect.objectContaining({
         debounceMs: 500,
         deliveryTimeoutMs: 120_000,
         steeringMode: "all",
-      },
+      }),
     );
     expect(sendMessage).not.toHaveBeenCalled();
   });
@@ -2549,12 +2565,12 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
     expect(queueEmbeddedAgentMessageWithOutcome).toHaveBeenCalledWith(
       "requester-session-telegram",
       "child done",
-      {
+      expect.objectContaining({
         steeringMode: "all",
         debounceMs: 500,
         waitForTranscriptCommit: true,
         deliveryTimeoutMs: 10,
-      },
+      }),
     );
     expect(callGateway).toHaveBeenCalledTimes(1);
     expect(sendMessage).not.toHaveBeenCalled();
