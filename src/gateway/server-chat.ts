@@ -348,6 +348,15 @@ export type AgentEventHandlerOptions = {
     clientRunId: string;
     sessionKey: string;
   }) => void;
+  // Fires once the terminal message is confirmed persisted (or persistence
+  // definitively failed) - hides the run from hasActiveRun/chat.history
+  // visibility. Kept separate from clearTrackedActiveRun so that visibility
+  // cannot flip before the corresponding message is queryable in history.
+  releaseTrackedActiveRunVisibility?: (params: {
+    runId: string;
+    clientRunId: string;
+    sessionKey: string;
+  }) => void;
   markTrackedRunTerminalPersisted?: (params: {
     runId: string;
     clientRunId: string;
@@ -450,6 +459,7 @@ export function createAgentEventHandler({
   lifecycleErrorRetryGraceMs = AGENT_LIFECYCLE_ERROR_RETRY_GRACE_MS,
   isChatSendRunActive = () => false,
   clearTrackedActiveRun,
+  releaseTrackedActiveRunVisibility,
   markTrackedRunTerminalPersisted,
   trackTrackedRunTerminalPersistence,
   resolveActiveLifecycleGenerationForRun = () => undefined,
@@ -880,6 +890,9 @@ export function createAgentEventHandler({
     if (sessionKey) {
       clearTrackedActiveRun?.({ runId: evt.runId, clientRunId, sessionKey });
       if (!suppressRestartRecoveryProjection && projectSessionLifecycle) {
+        // Visibility (hasActiveRun) is released only after the terminal write
+        // below resolves - see the .then()/.catch() - so chat.history never
+        // reports this run as finished before its message can be found there.
         const persistence = persistGatewaySessionLifecycleEventForEvent({
           sessionKey,
           agentId: sessionAgentId,
@@ -928,6 +941,7 @@ export function createAgentEventHandler({
         void persistence
           .then(() => {
             markPersisted();
+            releaseTrackedActiveRunVisibility?.({ runId: evt.runId, clientRunId, sessionKey });
             broadcastSessionChange();
           })
           .catch((err: unknown) => {
@@ -936,8 +950,11 @@ export function createAgentEventHandler({
             );
             // Persistence recovery remains tracked by the controller entry, but
             // subscribers still need a terminal projection instead of hanging.
+            releaseTrackedActiveRunVisibility?.({ runId: evt.runId, clientRunId, sessionKey });
             broadcastSessionChange(evt);
           });
+      } else {
+        releaseTrackedActiveRunVisibility?.({ runId: evt.runId, clientRunId, sessionKey });
       }
     }
   };
