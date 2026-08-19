@@ -1,6 +1,5 @@
 import fs from "node:fs/promises";
 import { createServer } from "node:http";
-import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { clearConfigCache, clearRuntimeConfigSnapshot } from "../src/config/config.js";
@@ -11,6 +10,7 @@ import {
 } from "../src/gateway/test-helpers.e2e.js";
 import { buildMockOpenAiResponsesProvider } from "../src/gateway/test-openai-responses-model.js";
 import { captureEnv, setTestEnvValue } from "../src/test-utils/env.js";
+import { useAutoCleanupTempDirTracker } from "./helpers/temp-dir.js";
 
 const envKeys = [
   "HOME",
@@ -36,16 +36,9 @@ const message = (id: string, phase: "commentary" | "final_answer", text: string)
   content: [{ type: "output_text", text, annotations: [] }],
 });
 
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
 describe("Responses rotated terminal message IDs gateway proof", () => {
-  let tempHome: string | undefined;
-
-  afterEach(async () => {
-    if (tempHome) {
-      await fs.rm(tempHome, { recursive: true, force: true });
-      tempHome = undefined;
-    }
-  });
-
   it(
     "persists one complete assistant turn without duplicate output or terminal failure",
     { timeout: 90_000 },
@@ -56,7 +49,7 @@ describe("Responses rotated terminal message IDs gateway proof", () => {
 
       try {
         const gatewayEvents: Array<{ event?: string; payload?: unknown }> = [];
-        tempHome = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-rotated-message-proof-"));
+        const tempHome = tempDirs.make("openclaw-rotated-message-proof-");
         const stateDir = path.join(tempHome, ".openclaw");
         const workspaceDir = path.join(tempHome, "workspace");
         const configPath = path.join(stateDir, "openclaw.json");
