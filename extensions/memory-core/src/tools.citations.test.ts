@@ -636,10 +636,13 @@ describe("memory tools", () => {
       });
       await vi.advanceTimersByTimeAsync(15_000);
       const stalledAllResult = await stalledAllResultPromise;
+      // No cooldown is recorded here, and reindexing primary memory cannot
+      // repair the supplement, so the advice must say neither.
       expectUnavailableMemorySearchDetails(stalledAllResult.details, {
         error: "memory_search timed out after 15s",
-        warning: "Memory search is unavailable due to an embedding/provider error.",
-        action: "Check embedding provider configuration and retry memory_search.",
+        warning: "Memory search did not finish within its time limit.",
+        action:
+          "Retry memory_search: a supplemental corpus timed out, and that path sets no retry pause. If it persists, check the plugin that registers that corpus.",
       });
 
       const memoryResult = await tool.execute("call_memory_after_stalled_wiki", {
@@ -715,8 +718,9 @@ describe("memory tools", () => {
       const stalledAllResult = await stalledAllResultPromise;
       expectUnavailableMemorySearchDetails(stalledAllResult.details, {
         error: "memory_search timed out after 15s",
-        warning: "Memory search is unavailable due to an embedding/provider error.",
-        action: "Check embedding provider configuration and retry memory_search.",
+        warning: "Memory search did not finish within its time limit.",
+        action:
+          "Retry memory_search after a short wait: a memory-corpus timeout pauses retries for up to a minute. If memory-corpus timeouts persist, run: openclaw memory status --deep, and rebuild with openclaw memory index --force only if it reports the index dirty or incomplete",
       });
 
       const wikiOnlyResult = await tool.execute("call_all_after_stalled_memory", {

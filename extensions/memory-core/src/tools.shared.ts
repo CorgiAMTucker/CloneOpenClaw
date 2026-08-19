@@ -127,6 +127,8 @@ export function buildMemorySearchUnavailableResult(
   overrides?: {
     warning?: string;
     action?: string;
+    deadline?: boolean;
+    phase?: "memory" | "supplement";
   },
 ) {
   const reason = (error ?? "memory search unavailable").trim() || "memory search unavailable";
@@ -135,20 +137,32 @@ export function buildMemorySearchUnavailableResult(
   const isMissingNodeSqlite = /missing node:sqlite|no such built-?in module: node:sqlite/.test(
     normalizedReason,
   );
+  // Provenance from the deadline owner, never the message text: a provider
+  // error can read exactly like this tool's timeout. The phase decides the
+  // recovery advice, because a supplement timeout records no cooldown and
+  // cannot be repaired by reindexing primary memory.
+  const isSearchDeadline = overrides?.deadline === true;
+  const isSupplementPhase = overrides?.phase === "supplement";
   const warning =
     overrides?.warning ??
     (isQuotaError
       ? "Memory search is unavailable because the embedding provider quota is exhausted."
       : isMissingNodeSqlite
         ? "Memory search is unavailable because this OpenClaw Node runtime does not provide SQLite support."
-        : "Memory search is unavailable due to an embedding/provider error.");
+        : isSearchDeadline
+          ? "Memory search did not finish within its time limit."
+          : "Memory search is unavailable due to an embedding/provider error.");
   const action =
     overrides?.action ??
     (isQuotaError
       ? "Top up or switch embedding provider, then retry memory_search."
       : isMissingNodeSqlite
         ? "Run OpenClaw with a Node runtime that includes node:sqlite, then retry memory_search."
-        : "Check embedding provider configuration and retry memory_search.");
+        : isSearchDeadline
+          ? isSupplementPhase
+            ? "Retry memory_search: a supplemental corpus timed out, and that path sets no retry pause. If it persists, check the plugin that registers that corpus."
+            : "Retry memory_search after a short wait: a memory-corpus timeout pauses retries for up to a minute. If memory-corpus timeouts persist, run: openclaw memory status --deep, and rebuild with openclaw memory index --force only if it reports the index dirty or incomplete"
+          : "Check embedding provider configuration and retry memory_search.");
   return {
     results: [],
     disabled: true,
