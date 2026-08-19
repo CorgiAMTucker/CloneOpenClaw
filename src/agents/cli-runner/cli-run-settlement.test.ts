@@ -1,26 +1,62 @@
 /** Tests bounded transcript-flush probing before reusing CLI bindings. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { CliOutput } from "../cli-output-contracts.js";
 import {
   isCliBindingFlushed,
   restoreCliRunnerTestDeps,
   setCliRunnerTestDeps,
 } from "../cli-runner.js";
-import { mayClearCliSessionBindingOnSettlement } from "./cli-run-settlement.js";
+import { buildCliRunResult } from "./cli-run-settlement.js";
+import type { CliReusableSession, PreparedCliRunContext } from "./types.js";
 
-describe("mayClearCliSessionBindingOnSettlement", () => {
+vi.mock("../embedded-agent-runner/run/payloads.js", () => ({
+  buildEmbeddedRunPayloads: () => [],
+}));
+vi.mock("../embedded-agent-runner/run/tool-media-payloads.js", () => ({
+  mergeAttemptToolMediaPayloads: ({ payloads }: { payloads: unknown }) => payloads,
+}));
+
+/**
+ * Exercises the internal `mayClearCliSessionBindingOnSettlement` decision
+ * through the public `buildCliRunResult` entrypoint by observing
+ * `clearCliSessionBinding` in the result's agentMeta.
+ */
+function buildSettlementResult(
+  reusableCliSession: CliReusableSession,
+  opts: { sessionBindingDisabled?: boolean; unflushed?: boolean } = {},
+) {
+  const { sessionBindingDisabled = false, unflushed = true } = opts;
+  const context = {
+    params: { provider: "test", sessionId: "s1", runId: "r1" },
+    started: Date.now(),
+    modelId: "m1",
+    systemPromptReport: {},
+    reusableCliSession,
+    backendResolved: { id: "b1" },
+    preparedBackend: {},
+    authEpochVersion: 0,
+  } as PreparedCliRunContext;
+  return buildCliRunResult({
+    context,
+    output: {} as CliOutput,
+    effectiveCliSessionId: unflushed ? "sid-unflushed" : undefined,
+    bindingFlushOk: unflushed ? false : undefined,
+    usedHistoryPrompt: false,
+    userTurnHandled: false,
+    sessionBindingDisabled,
+    preparedContextAgentMeta: {},
+  });
+}
+
+describe("mayClearCliSessionBindingOnSettlement via buildCliRunResult", () => {
   it("keeps an auth-invalidated binding so the auth boundary survives the clear", () => {
     // The stored binding is the only record that this session's transcript
     // belongs to a different auth identity. Once it is gone the next turn sees
     // "no binding", defaults to missing-transcript, and raw-reseeds across the
     // auth boundary the invalidation refused.
     for (const invalidatedReason of ["auth-profile", "auth-epoch"] as const) {
-      expect(
-        mayClearCliSessionBindingOnSettlement({
-          sessionBindingDisabled: false,
-          unflushedCliSessionId: "sid-unflushed",
-          reusableCliSession: { mode: "invalidate", invalidatedReason },
-        }),
-      ).toBe(false);
+      const result = buildSettlementResult({ mode: "invalidate", invalidatedReason });
+      expect(result.meta.agentMeta?.clearCliSessionBinding).toBeUndefined();
     }
   });
 
@@ -31,29 +67,23 @@ describe("mayClearCliSessionBindingOnSettlement", () => {
       { mode: "invalidate", invalidatedReason: "missing-transcript" },
       { mode: "invalidate", invalidatedReason: "mcp" },
     ] as const) {
-      expect(
-        mayClearCliSessionBindingOnSettlement({
-          sessionBindingDisabled: false,
-          unflushedCliSessionId: "sid-unflushed",
-          reusableCliSession,
-        }),
-      ).toBe(true);
+      const result = buildSettlementResult(reusableCliSession);
+      expect(result.meta.agentMeta?.clearCliSessionBinding).toBe(true);
     }
   });
 
   it("clears disabled bindings and keeps flushed bindings", () => {
-    expect(
-      mayClearCliSessionBindingOnSettlement({
-        sessionBindingDisabled: true,
-        reusableCliSession: { mode: "invalidate", invalidatedReason: "auth-profile" },
-      }),
-    ).toBe(true);
-    expect(
-      mayClearCliSessionBindingOnSettlement({
-        sessionBindingDisabled: false,
-        reusableCliSession: { mode: "reuse", sessionId: "sid-prev" },
-      }),
-    ).toBe(false);
+    const disabled = buildSettlementResult(
+      { mode: "invalidate", invalidatedReason: "auth-profile" },
+      { sessionBindingDisabled: true },
+    );
+    expect(disabled.meta.agentMeta?.clearCliSessionBinding).toBe(true);
+
+    const flushed = buildSettlementResult(
+      { mode: "reuse", sessionId: "sid-prev" },
+      { unflushed: false },
+    );
+    expect(flushed.meta.agentMeta?.clearCliSessionBinding).toBeUndefined();
   });
 });
 

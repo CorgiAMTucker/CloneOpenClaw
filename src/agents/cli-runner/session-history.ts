@@ -27,7 +27,11 @@ import {
   MAX_AGENT_HOOK_HISTORY_MESSAGES,
 } from "../harness/hook-history.js";
 import type { AgentMessage } from "../runtime/index.js";
-import { migrateSessionEntries, parseSessionEntries } from "../sessions/session-manager.js";
+import {
+  migrateSessionEntries,
+  parseSessionEntries,
+  type FileEntry,
+} from "../sessions/session-manager.js";
 import { cliBackendLog } from "./log.js";
 
 /** Maximum transcript size read for CLI session history. */
@@ -114,7 +118,7 @@ function coerceHistoryText(content: unknown): string {
       if (!block || typeof block !== "object") {
         return [];
       }
-      const text = (block as { text?: unknown }).text;
+      const text = "text" in block ? block.text : undefined;
       return typeof text === "string" && text.trim().length > 0 ? [text.trim()] : [];
     })
     .join("\n")
@@ -523,7 +527,8 @@ async function loadCliSessionEntriesFromStore(params: {
     if (events.length === 0) {
       return [];
     }
-    const entries = [...events] as unknown as Parameters<typeof migrateSessionEntries>[0];
+    // SAFETY: SQLite transcript store persists JSON-serialized FileEntry objects; spread creates a mutable copy for in-place migration.
+    const entries = [...events] as FileEntry[];
     migrateSessionEntries(entries);
     const sessionEntries = entries.filter((entry) => entry.type !== "session");
     if (sessionEntries.length === 0) {

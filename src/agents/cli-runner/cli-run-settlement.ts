@@ -38,7 +38,7 @@ const log = createSubsystemLogger("agents/cli-runner");
  * unusable — reuse resolution invalidates it again — until a flushed run
  * replaces it with the current auth identity.
  */
-export function mayClearCliSessionBindingOnSettlement(params: {
+function mayClearCliSessionBindingOnSettlement(params: {
   sessionBindingDisabled: boolean;
   unflushedCliSessionId?: string;
   reusableCliSession: CliReusableSession;
