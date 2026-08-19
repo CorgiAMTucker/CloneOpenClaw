@@ -41,6 +41,7 @@ describe("qa scenario catalog channel contracts", () => {
       | undefined;
 
     expect(scenario.execution.channel).toBe("telegram");
+    expect(scenario.execution.channels).toEqual(["telegram"]);
     expect(config?.requiredProviderMode).toBe("mock-openai");
     expect(config?.requiredChannelDriver).toBe("crabline");
     const flow = JSON.stringify(requireFlowScenario(scenario).execution.flow);
@@ -234,7 +235,8 @@ describe("qa scenario catalog channel contracts", () => {
     expect(flow).toContain("env.gateway.call('tasks.list'");
     expect(flow).toContain("task.title === `qa-terminal-${caseName}`");
     expect(flow).toContain("terminalTask.status === 'completed'");
-    expect(flow).toContain("emptyTask.status === 'failed'");
+    expect(flow).toContain("emptyTask.status === 'completed'");
+    expect(flow).toContain("emptyTask.terminalOutcome === 'blocked'");
     expect(flow).toContain("task.deliveryStatus === 'delivered'");
     expect(flow).toContain("readSettledTerminalTask('restart')");
     expect(flow).toContain("readSettledTerminalTask('empty')");
