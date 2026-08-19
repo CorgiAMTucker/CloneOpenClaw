@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SessionEntry } from "../../../config/sessions.js";
 import type { callGateway as runtimeCallGateway } from "../../../gateway/call.js";
 import type { dispatchGatewayMethodInProcess as runtimeDispatchGatewayMethodInProcess } from "../../../gateway/server-plugins.js";
+import { buildSessionHistorySnapshot } from "../../../gateway/session-history-state.js";
 import { OutboundDeliveryError } from "../../../infra/outbound/deliver-types.js";
 import { sendMessage as runtimeSendMessage } from "../../../infra/outbound/message.js";
 import {
@@ -2523,6 +2524,98 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
       error: "requester wake failed",
     });
     expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("hides fallback-steered completion wakes after retryable direct handoff failure", async () => {
+    const callGateway = vi.fn(async () => {
+      throw new Error("UNAVAILABLE: gateway lost final output");
+    }) as unknown as typeof runtimeCallGateway;
+    let fallbackTranscriptMessage: Record<string, unknown> | undefined;
+    let queueCallCount = 0;
+    const queueEmbeddedAgentMessageWithOutcome = vi.fn<QueueEmbeddedAgentMessageWithOutcome>(
+      async (sessionId, text, options) => {
+        const callIndex = queueCallCount++;
+        if (callIndex === 0) {
+          return {
+            queued: false,
+            sessionId,
+            reason: "not_streaming",
+            gatewayHealth: "live",
+          };
+        }
+        fallbackTranscriptMessage = (options?.userTurnTranscriptRecorder?.message as
+          | Record<string, unknown>
+          | undefined) ?? {
+          role: "user",
+          content: text,
+        };
+        return {
+          queued: true,
+          sessionId,
+          target: "embedded_run",
+          gatewayHealth: "live",
+        };
+      },
+    );
+
+    const result = await deliverSlackThreadAnnouncement({
+      callGateway,
+      isActive: true,
+      directIdempotencyKey: "announce-thread-direct-failure-steer-history",
+      queueEmbeddedAgentMessageWithOutcome,
+      internalEvents: taskCompletionEvents({
+        childSessionId: "child-session-id",
+        taskLabel: "thread completion smoke",
+      }),
+    });
+
+    expectRecordFields(result, {
+      delivered: true,
+      path: "steered",
+      phases: [
+        {
+          phase: "direct-primary",
+          delivered: false,
+          path: "direct",
+          error: "UNAVAILABLE: gateway lost final output",
+        },
+        {
+          phase: "steer-fallback",
+          delivered: true,
+          path: "steered",
+          error: undefined,
+        },
+      ],
+    });
+    expect(queueEmbeddedAgentMessageWithOutcome).toHaveBeenCalledTimes(2);
+    expect(fallbackTranscriptMessage).toMatchObject({
+      role: "user",
+      content: "child done",
+      idempotencyKey: "announce-thread-direct-failure-steer-history:active-wake",
+      provenance: {
+        kind: "inter_session",
+        sourceChannel: "webchat",
+        sourceTool: "subagent_announce",
+      },
+    });
+
+    const visibleAssistantReply = {
+      role: "assistant" as const,
+      content: [{ type: "text" as const, text: "visible final reply" }],
+      __openclaw: { seq: 2 },
+    };
+    const snapshot = buildSessionHistorySnapshot({
+      rawMessages: [
+        {
+          ...fallbackTranscriptMessage,
+          __openclaw: { seq: 1 },
+        },
+        visibleAssistantReply,
+      ],
+    });
+
+    expect(snapshot.history.messages).toEqual([visibleAssistantReply]);
+    expect(JSON.stringify(snapshot.history.messages)).not.toContain("child done");
   });
 
   it("falls back to requester-agent handoff when an active Telegram requester cannot be woken", async () => {

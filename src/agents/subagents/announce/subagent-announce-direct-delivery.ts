@@ -89,7 +89,7 @@ async function runAnnounceAgentCall(params: {
   });
 }
 
-function createActiveCompletionUserTurnRecorder(params: {
+export function createActiveCompletionUserTurnRecorder(params: {
   directIdempotencyKey: string;
   inputProvenance: InputProvenance;
   requesterAgentId?: string;
@@ -142,6 +142,7 @@ export async function sendSubagentAnnounceDirectly(params: {
   isSourceSessionEffectsAllowed?: () => boolean;
   isCompletionOwnedByRequesterYield?: () => boolean;
   requesterIsSubagent: boolean;
+  activeCompletionUserTurnRecorder?: UserTurnTranscriptRecorder;
   onDeliveryResult?: (delivery: SubagentAnnounceDeliveryResult) => void;
   signal?: AbortSignal;
   resolveGatewayContext?: import("../../../gateway/server-methods/types.js").GatewayContextResolver;
@@ -290,6 +291,16 @@ export async function sendSubagentAnnounceDirectly(params: {
       requesterActivity.sessionId &&
       requesterActivity.isActive
     ) {
+      const activeCompletionUserTurnRecorder =
+        params.activeCompletionUserTurnRecorder ??
+        createActiveCompletionUserTurnRecorder({
+          directIdempotencyKey: params.directIdempotencyKey,
+          inputProvenance,
+          requesterSessionId: requesterActivity.sessionId,
+          requesterSessionKey: canonicalRequesterSessionKey,
+          triggerMessage: params.triggerMessage,
+          ...(params.requesterAgentId ? { requesterAgentId: params.requesterAgentId } : {}),
+        });
       const wakeOptions: EmbeddedAgentQueueMessageOptions = {
         deliveryTimeoutMs: announceTimeoutMs,
         steeringMode: "all",
@@ -299,14 +310,7 @@ export async function sendSubagentAnnounceDirectly(params: {
         ...(requesterQueueSettings.debounceMs !== undefined
           ? { debounceMs: requesterQueueSettings.debounceMs }
           : {}),
-        userTurnTranscriptRecorder: createActiveCompletionUserTurnRecorder({
-          directIdempotencyKey: params.directIdempotencyKey,
-          inputProvenance,
-          requesterSessionId: requesterActivity.sessionId,
-          requesterSessionKey: canonicalRequesterSessionKey,
-          triggerMessage: params.triggerMessage,
-          ...(params.requesterAgentId ? { requesterAgentId: params.requesterAgentId } : {}),
-        }),
+        userTurnTranscriptRecorder: activeCompletionUserTurnRecorder,
         waitForTranscriptCommit: true,
       };
       // Ordinary subagent and harness handoffs must wait through compaction

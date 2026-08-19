@@ -10,7 +10,10 @@ import {
   releaseSessionDeliveryClaim,
 } from "../../../infra/session-delivery-queue-storage.js";
 import { defaultRuntime } from "../../../runtime.js";
-import { isAgentMediatedCompletionSourceTool } from "../../../sessions/input-provenance.js";
+import {
+  isAgentMediatedCompletionSourceTool,
+  type InputProvenance,
+} from "../../../sessions/input-provenance.js";
 import { isCronSessionKey } from "../../../sessions/session-key-utils.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../../utils/message-channel.js";
 import { hasGeneratedMediaCompletionEvent } from "../../internal-event-contract.js";
@@ -21,7 +24,10 @@ import {
 } from "../../internal-events.js";
 import { admitCorrelatedSubagentSessionDelivery } from "../completion/subagent-completion-delivery.js";
 import { getSubagentDepthFromSessionStore } from "../spawn/subagent-depth.js";
-import { maybeSteerSubagentAnnounce } from "./subagent-announce-active-wake.js";
+import {
+  maybeSteerSubagentAnnounce,
+  resolveRequesterSessionActivity,
+} from "./subagent-announce-active-wake.js";
 import {
   hasAnnounceSendEvidence,
   isWriterClaimReboundAnnounceError,
@@ -37,7 +43,10 @@ import {
   setSubagentAnnounceDeliveryDepsForTest,
   type SubagentAnnounceDeliveryDeps,
 } from "./subagent-announce-delivery.runtime.js";
-import { sendSubagentAnnounceDirectly } from "./subagent-announce-direct-delivery.js";
+import {
+  createActiveCompletionUserTurnRecorder,
+  sendSubagentAnnounceDirectly,
+} from "./subagent-announce-direct-delivery.js";
 import {
   runSubagentAnnounceDispatch,
   type SubagentAnnounceDeliveryResult,
@@ -220,6 +229,46 @@ export async function deliverSubagentAnnouncement(params: {
     return { delivered: false, path: "queued", disposition: "session_queued" };
   }
 
+  let activeCompletionUserTurnRecorder:
+    | ReturnType<typeof createActiveCompletionUserTurnRecorder>
+    | undefined;
+  const resolveActiveCompletionUserTurnRecorder = () => {
+    if (!params.expectsCompletionMessage) {
+      return undefined;
+    }
+    if (activeCompletionUserTurnRecorder) {
+      return activeCompletionUserTurnRecorder;
+    }
+    const requesterActivity = resolveRequesterSessionActivity(
+      params.targetRequesterSessionKey,
+      params.requesterAgentId,
+    );
+    if (!requesterActivity.sessionId) {
+      return undefined;
+    }
+    const cfg = getSubagentAnnounceRuntimeConfig();
+    const canonicalSessionKey = resolveRequesterStoreKey(
+      cfg,
+      params.targetRequesterSessionKey,
+      params.requesterAgentId,
+    );
+    const inputProvenance: InputProvenance = {
+      kind: "inter_session",
+      ...(params.sourceSessionKey ? { sourceSessionKey: params.sourceSessionKey } : {}),
+      sourceChannel: params.sourceChannel ?? INTERNAL_MESSAGE_CHANNEL,
+      sourceTool: params.sourceTool ?? "subagent_announce",
+    };
+    activeCompletionUserTurnRecorder = createActiveCompletionUserTurnRecorder({
+      directIdempotencyKey: params.directIdempotencyKey,
+      inputProvenance,
+      requesterSessionId: requesterActivity.sessionId,
+      requesterSessionKey: canonicalSessionKey,
+      triggerMessage: params.triggerMessage,
+      ...(params.requesterAgentId ? { requesterAgentId: params.requesterAgentId } : {}),
+    });
+    return activeCompletionUserTurnRecorder;
+  };
+
   return await runSubagentAnnounceDispatch({
     expectsCompletionMessage: params.expectsCompletionMessage,
     requireDirectDelivery: params.requireDirectDelivery,
@@ -233,6 +282,7 @@ export async function deliverSubagentAnnouncement(params: {
         requesterSessionKey: params.requesterSessionKey,
         requesterAgentId: params.requesterAgentId,
         steerMessage: params.steerMessage,
+        userTurnTranscriptRecorder: resolveActiveCompletionUserTurnRecorder(),
         signal: params.signal,
         isSourceSessionEffectsAllowed: params.isSourceSessionEffectsAllowed,
       });
@@ -258,6 +308,7 @@ export async function deliverSubagentAnnouncement(params: {
         isCompletionOwnedByRequesterYield: params.isCompletionOwnedByRequesterYield,
         requesterIsSubagent: params.requesterIsSubagent,
         expectsCompletionMessage: params.expectsCompletionMessage,
+        activeCompletionUserTurnRecorder: resolveActiveCompletionUserTurnRecorder(),
         requireVisibleReply: params.requireVisibleReply,
         onDeliveryResult: params.onDeliveryResult,
         signal: params.signal,
