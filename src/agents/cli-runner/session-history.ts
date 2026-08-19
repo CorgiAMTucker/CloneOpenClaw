@@ -11,7 +11,7 @@ import {
   resolveSessionFilePathCore,
   resolveSessionFilePathOptions,
 } from "../../config/sessions/paths.js";
-import { loadTranscriptEvents } from "../../config/sessions/session-accessor.js";
+import { loadTranscriptTailEventsSync } from "../../config/sessions/session-accessor.js";
 import {
   parseSessionTranscriptTreeEntry,
   scanSessionTranscriptTree,
@@ -34,6 +34,8 @@ import { cliBackendLog } from "./log.js";
 const MAX_CLI_SESSION_HISTORY_FILE_BYTES = 5 * 1024 * 1024;
 /** Maximum transcript messages exposed to CLI hook history. */
 const MAX_CLI_SESSION_HISTORY_MESSAGES = MAX_AGENT_HOOK_HISTORY_MESSAGES;
+/** Maximum transcript rows read back from the session store, newest first. */
+const MAX_CLI_SESSION_HISTORY_ENTRIES = MAX_CLI_SESSION_HISTORY_MESSAGES;
 /** Minimum reseed-history prompt budget for fresh CLI sessions. */
 const MAX_CLI_SESSION_RESEED_HISTORY_CHARS = 12 * 1024;
 /** Maximum automatic reseed-history prompt budget derived from context size. */
@@ -504,12 +506,20 @@ async function loadCliSessionEntriesFromStore(params: {
   config?: OpenClawConfig;
 }): Promise<unknown[]> {
   try {
-    const events = await loadTranscriptEvents({
-      sessionId: params.sessionId,
-      ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
-      ...(params.agentId ? { agentId: params.agentId } : {}),
-      ...(params.config?.session?.store ? { storePath: params.config.session.store } : {}),
-    });
+    // A SQLite session store keeps the whole conversation, so this reads the
+    // newest tail only: the file loader is byte-bounded the same way, and every
+    // consumer below caps at MAX_CLI_SESSION_HISTORY_MESSAGES anyway. An
+    // unbounded read would load a long-lived session's full history into memory
+    // and into the reseed prompt.
+    const events = loadTranscriptTailEventsSync(
+      {
+        sessionId: params.sessionId,
+        ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
+        ...(params.agentId ? { agentId: params.agentId } : {}),
+        ...(params.config?.session?.store ? { storePath: params.config.session.store } : {}),
+      },
+      MAX_CLI_SESSION_HISTORY_ENTRIES,
+    );
     if (events.length === 0) {
       return [];
     }

@@ -5,6 +5,57 @@ import {
   restoreCliRunnerTestDeps,
   setCliRunnerTestDeps,
 } from "../cli-runner.js";
+import { mayClearCliSessionBindingOnSettlement } from "./cli-run-settlement.js";
+
+describe("mayClearCliSessionBindingOnSettlement", () => {
+  it("keeps an auth-invalidated binding so the auth boundary survives the clear", () => {
+    // The stored binding is the only record that this session's transcript
+    // belongs to a different auth identity. Once it is gone the next turn sees
+    // "no binding", defaults to missing-transcript, and raw-reseeds across the
+    // auth boundary the invalidation refused.
+    for (const invalidatedReason of ["auth-profile", "auth-epoch"] as const) {
+      expect(
+        mayClearCliSessionBindingOnSettlement({
+          sessionBindingDisabled: false,
+          unflushedCliSessionId: "sid-unflushed",
+          reusableCliSession: { mode: "invalidate", invalidatedReason },
+        }),
+      ).toBe(false);
+    }
+  });
+
+  it("still clears unflushed bindings that carry no auth provenance", () => {
+    for (const reusableCliSession of [
+      { mode: "none" },
+      { mode: "reuse", sessionId: "sid-prev" },
+      { mode: "invalidate", invalidatedReason: "missing-transcript" },
+      { mode: "invalidate", invalidatedReason: "mcp" },
+    ] as const) {
+      expect(
+        mayClearCliSessionBindingOnSettlement({
+          sessionBindingDisabled: false,
+          unflushedCliSessionId: "sid-unflushed",
+          reusableCliSession,
+        }),
+      ).toBe(true);
+    }
+  });
+
+  it("clears disabled bindings and keeps flushed bindings", () => {
+    expect(
+      mayClearCliSessionBindingOnSettlement({
+        sessionBindingDisabled: true,
+        reusableCliSession: { mode: "invalidate", invalidatedReason: "auth-profile" },
+      }),
+    ).toBe(true);
+    expect(
+      mayClearCliSessionBindingOnSettlement({
+        sessionBindingDisabled: false,
+        reusableCliSession: { mode: "reuse", sessionId: "sid-prev" },
+      }),
+    ).toBe(false);
+  });
+});
 
 describe("isCliBindingFlushed", () => {
   const workspaceDir = "/tmp/openclaw-workspace";

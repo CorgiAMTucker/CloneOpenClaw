@@ -1619,8 +1619,10 @@ export async function prepareCliRunContext(
     // A session with no stored binding at all (`resolveCliSessionReuse` -> `{mode:"none"}`,
     // e.g. after an aborted turn clears it) has neither a reusable session id nor an
     // invalidation reason, so the reseed would be refused for lack of a reason and the
-    // conversation would silently restart with no history. Deliberately not derived from
-    // `claudeCliInvalidatedReason`, which also drives `reusableCliSession` mode.
+    // conversation would silently restart with no history. This default stays safe only
+    // because `mayClearCliSessionBindingOnSettlement` keeps auth-invalidated bindings:
+    // "no binding" therefore never stands for an erased auth boundary, which would still
+    // resolve here as `auth-profile`/`auth-epoch` and stay excluded from raw reseed.
     const rawTranscriptReseedReason = reusableCliSessionId
       ? "session-expired"
       : (invalidatedReason ?? "missing-transcript");

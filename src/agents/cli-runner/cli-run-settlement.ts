@@ -24,9 +24,38 @@ import { coerceToFailoverError, isFailoverError } from "../failover-error.js";
 import { CliAuthProfilePreparationError } from "./auth-profile-preparation-error.js";
 import { hashCliReseedPrompt } from "./reseed-envelope.js";
 import type { ClaudeCliRunDiagnosticLifecycle } from "./run-diagnostics.js";
-import type { PreparedCliRunContext, RunCliAgentParams } from "./types.js";
+import type { CliReusableSession, PreparedCliRunContext, RunCliAgentParams } from "./types.js";
 
 const log = createSubsystemLogger("agents/cli-runner");
+
+/**
+ * Decides whether settlement may delete the stored CLI session binding.
+ *
+ * A binding invalidated on the auth boundary is the only surviving record that
+ * this session's transcript belongs to a different auth identity: deleting it
+ * leaves the next turn with no binding at all, which reads as "never bound" and
+ * re-allows raw-transcript reseed across that boundary. The stale binding stays
+ * unusable — reuse resolution invalidates it again — until a flushed run
+ * replaces it with the current auth identity.
+ */
+export function mayClearCliSessionBindingOnSettlement(params: {
+  sessionBindingDisabled: boolean;
+  unflushedCliSessionId?: string;
+  reusableCliSession: CliReusableSession;
+}): boolean {
+  if (params.sessionBindingDisabled) {
+    return true;
+  }
+  if (!params.unflushedCliSessionId) {
+    return false;
+  }
+  const { reusableCliSession } = params;
+  return !(
+    reusableCliSession.mode === "invalidate" &&
+    (reusableCliSession.invalidatedReason === "auth-profile" ||
+      reusableCliSession.invalidatedReason === "auth-epoch")
+  );
+}
 
 export const cliRunSettlementDeps = {
   claudeCliSessionTranscriptHasContent: claudeCliSessionTranscriptHasContentImpl,
@@ -612,7 +641,11 @@ export function buildCliRunResult(params: {
               },
             }
           : {}),
-        ...(sessionBindingDisabled || unflushedCliSessionId
+        ...(mayClearCliSessionBindingOnSettlement({
+          sessionBindingDisabled,
+          unflushedCliSessionId,
+          reusableCliSession: context.reusableCliSession,
+        })
           ? { clearCliSessionBinding: true }
           : {}),
       },

@@ -111,17 +111,31 @@ export function loadTranscriptTailEventsSync(
   const resolved = resolveSqliteTranscriptReadScope(scope);
   const database = openOpenClawAgentDatabase(toDatabaseOptions(resolved));
   const db = getSessionKysely(database.db);
-  return executeSqliteQuerySync(
+  // Shares the current-turn read fence with loadTranscriptEventsSync: a bounded
+  // tail must not expose the just-admitted user row that the unbounded reader
+  // hides, or a caller that swaps readers silently gains the current turn.
+  return runSqliteDeferredTransactionSync(
     database.db,
-    db
-      .selectFrom("transcript_events")
-      .select("event_json")
-      .where("session_id", "=", resolved.sessionId)
-      .orderBy("seq", "desc")
-      .limit(limit),
-  )
-    .rows.toReversed()
-    .map((row) => JSON.parse(row.event_json) as TranscriptEvent);
+    () => {
+      const fence = resolveSqliteSessionTranscriptReadFence({ database, ...resolved });
+      return executeSqliteQuerySync(
+        database.db,
+        db
+          .selectFrom("transcript_events")
+          .select("event_json")
+          .where("session_id", "=", resolved.sessionId)
+          .$if(fence !== undefined, (query) => query.where("seq", "<", fence!.beforeRawSeq))
+          .orderBy("seq", "desc")
+          .limit(limit),
+      )
+        .rows.toReversed()
+        .map((row) => JSON.parse(row.event_json) as TranscriptEvent);
+    },
+    {
+      databaseLabel: database.path,
+      operationLabel: "session transcript fenced tail read",
+    },
+  );
 }
 
 /** Loads additive transcript rows after one durable sequence checkpoint. */
