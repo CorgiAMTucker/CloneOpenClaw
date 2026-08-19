@@ -1,11 +1,18 @@
 /** Tests bounded transcript-flush probing before reusing CLI bindings. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { SessionEntry } from "../../config/sessions.js";
 import type { CliOutput } from "../cli-output-contracts.js";
 import {
   isCliBindingFlushed,
   restoreCliRunnerTestDeps,
   setCliRunnerTestDeps,
 } from "../cli-runner.js";
+import {
+  clearCliSession,
+  getCliSessionBinding,
+  resolveCliSessionReuse,
+  setCliSessionBinding,
+} from "../cli-session.js";
 import { buildCliRunResult } from "./cli-run-settlement.js";
 import type { CliReusableSession, PreparedCliRunContext } from "./types.js";
 
@@ -17,9 +24,8 @@ vi.mock("../embedded-agent-runner/run/tool-media-payloads.js", () => ({
 }));
 
 /**
- * Exercises the internal `mayClearCliSessionBindingOnSettlement` decision
- * through the public `buildCliRunResult` entrypoint by observing
- * `clearCliSessionBinding` in the result's agentMeta.
+ * Exercises settlement's clear request through the public `buildCliRunResult`
+ * entrypoint by observing `clearCliSessionBinding` in the result's agentMeta.
  */
 function buildSettlementResult(
   reusableCliSession: CliReusableSession,
@@ -48,24 +54,18 @@ function buildSettlementResult(
   });
 }
 
-describe("mayClearCliSessionBindingOnSettlement via buildCliRunResult", () => {
-  it("keeps an auth-invalidated binding so the auth boundary survives the clear", () => {
-    // The stored binding is the only record that this session's transcript
-    // belongs to a different auth identity. Once it is gone the next turn sees
-    // "no binding", defaults to missing-transcript, and raw-reseeds across the
-    // auth boundary the invalidation refused.
-    for (const invalidatedReason of ["auth-profile", "auth-epoch"] as const) {
-      const result = buildSettlementResult({ mode: "invalidate", invalidatedReason });
-      expect(result.meta.agentMeta?.clearCliSessionBinding).toBeUndefined();
-    }
-  });
-
-  it("still clears unflushed bindings that carry no auth provenance", () => {
+describe("settlement binding clears preserve the auth boundary", () => {
+  it("requests the clear for every unflushed binding, auth-invalidated or not", () => {
+    // Settlement carries no auth-boundary policy of its own: `clearCliSession`
+    // owns it. Re-adding a local exception here is what created two divergent
+    // copies of the rule in the first place.
     for (const reusableCliSession of [
       { mode: "none" },
       { mode: "reuse", sessionId: "sid-prev" },
       { mode: "invalidate", invalidatedReason: "missing-transcript" },
       { mode: "invalidate", invalidatedReason: "mcp" },
+      { mode: "invalidate", invalidatedReason: "auth-profile" },
+      { mode: "invalidate", invalidatedReason: "auth-epoch" },
     ] as const) {
       const result = buildSettlementResult(reusableCliSession);
       expect(result.meta.agentMeta?.clearCliSessionBinding).toBe(true);
@@ -84,6 +84,70 @@ describe("mayClearCliSessionBindingOnSettlement via buildCliRunResult", () => {
       { unflushed: false },
     );
     expect(flushed.meta.agentMeta?.clearCliSessionBinding).toBeUndefined();
+  });
+
+  it("leaves an auth boundary that the next turn resolves as auth-profile, not missing-transcript", () => {
+    // The end-to-end P1: settlement asks for the clear, the shared owner applies
+    // it, and the next turn must still see the auth boundary. If the owner erased
+    // the record the next turn would resolve `{mode:"none"}`, prepare would fall
+    // back to `missing-transcript`, and raw reseed would cross the auth boundary.
+    const result = buildSettlementResult({
+      mode: "invalidate",
+      invalidatedReason: "auth-profile",
+    });
+    expect(result.meta.agentMeta?.clearCliSessionBinding).toBe(true);
+
+    const entry = { sessionId: "s1" } as SessionEntry;
+    setCliSessionBinding(entry, "claude-cli", {
+      sessionId: "sid-prev",
+      authProfileId: "anthropic:old-profile",
+      authEpoch: "epoch-old",
+      authEpochVersion: 1,
+    });
+    clearCliSession(entry, "claude-cli");
+
+    // The resumable handle and its legacy mirrors are gone.
+    expect(getCliSessionBinding(entry, "claude-cli")?.sessionId).toBeUndefined();
+    expect(entry.cliSessionIds?.["claude-cli"]).toBeUndefined();
+    expect(entry.claudeCliSessionId).toBeUndefined();
+
+    // The auth identity it was written under survives.
+    expect(
+      resolveCliSessionReuse({
+        binding: getCliSessionBinding(entry, "claude-cli"),
+        authProfileId: "anthropic:new-profile",
+        authEpoch: "epoch-new",
+        authEpochVersion: 1,
+      }),
+    ).toEqual({ mode: "invalidate", invalidatedReason: "auth-profile" });
+  });
+
+  it("keeps the surviving boundary scoped to a real auth change", () => {
+    // The tombstone must not masquerade as an invalidation forever: once the
+    // next turn carries the same auth identity, raw reseed no longer crosses a
+    // boundary and the session must read as unbound again.
+    const sameIdentity = { sessionId: "s1" } as SessionEntry;
+    setCliSessionBinding(sameIdentity, "claude-cli", {
+      sessionId: "sid-prev",
+      authProfileId: "anthropic:same-profile",
+      authEpoch: "epoch-same",
+      authEpochVersion: 1,
+    });
+    clearCliSession(sameIdentity, "claude-cli");
+    expect(
+      resolveCliSessionReuse({
+        binding: getCliSessionBinding(sameIdentity, "claude-cli"),
+        authProfileId: "anthropic:same-profile",
+        authEpoch: "epoch-same",
+        authEpochVersion: 1,
+      }),
+    ).toEqual({ mode: "none" });
+
+    // A binding with no auth identity records no boundary, so it is erased.
+    const noIdentity = { sessionId: "s2" } as SessionEntry;
+    setCliSessionBinding(noIdentity, "claude-cli", { sessionId: "sid-prev" });
+    clearCliSession(noIdentity, "claude-cli");
+    expect(noIdentity.cliSessionBindings).toBeUndefined();
   });
 });
 

@@ -99,6 +99,22 @@ export function getCliSessionBinding(
   if (normalizedFromMap) {
     return { sessionId: normalizedFromMap };
   }
+  // A binding record with no session id is the auth-boundary tombstone
+  // `clearCliSession` leaves behind. It resumes nothing — every caller gates on
+  // `sessionId` — but it must still reach reuse resolution, which is the only
+  // thing that can tell "never bound" apart from "bound under a different auth
+  // identity". Checked after the legacy maps so a real id always wins.
+  const clearedAuthProfileId = normalizeOptionalString(fromBindings?.authProfileId);
+  const clearedAuthEpoch = normalizeOptionalString(fromBindings?.authEpoch);
+  if (clearedAuthProfileId || clearedAuthEpoch) {
+    return {
+      ...(clearedAuthProfileId ? { authProfileId: clearedAuthProfileId } : {}),
+      ...(clearedAuthEpoch ? { authEpoch: clearedAuthEpoch } : {}),
+      ...(typeof fromBindings?.authEpochVersion === "number"
+        ? { authEpochVersion: fromBindings.authEpochVersion }
+        : {}),
+    };
+  }
   if (normalized === CLAUDE_CLI_BACKEND_ID) {
     // Keep accepting the shipped Claude-only field until stored sessions migrate.
     const legacy = normalizeOptionalString(entry.claudeCliSessionId);

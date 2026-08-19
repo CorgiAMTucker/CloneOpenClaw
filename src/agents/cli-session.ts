@@ -39,7 +39,7 @@ export function setCliSessionBinding(
   binding: CliSessionBinding,
 ): void {
   const normalized = normalizeProviderId(provider);
-  const trimmed = binding.sessionId.trim();
+  const trimmed = normalizeOptionalString(binding.sessionId);
   if (!trimmed) {
     return;
   }
@@ -94,12 +94,53 @@ export function setCliSessionBinding(
   }
 }
 
-/** Remove the stored CLI session binding for one provider. */
+/**
+ * Reduces a cleared binding to the auth identity its transcript was written under.
+ *
+ * Returns undefined when the binding carried no auth identity, which means the
+ * clear can erase the record outright.
+ */
+function toClearedCliSessionAuthBoundary(
+  binding: CliSessionBinding | undefined,
+): CliSessionBinding | undefined {
+  const authProfileId = normalizeOptionalString(binding?.authProfileId);
+  const authEpoch = normalizeOptionalString(binding?.authEpoch);
+  if (!authProfileId && !authEpoch) {
+    return undefined;
+  }
+  return {
+    ...(authProfileId ? { authProfileId } : {}),
+    ...(authEpoch ? { authEpoch } : {}),
+    ...(typeof binding?.authEpochVersion === "number" && Number.isFinite(binding.authEpochVersion)
+      ? { authEpochVersion: binding.authEpochVersion }
+      : {}),
+  };
+}
+
+/**
+ * Remove the stored CLI session binding for one provider.
+ *
+ * Sole owner of binding removal: settlement (`clearCliSessionBinding` meta, both
+ * the command and auto-reply lanes), `clearCliSessionInStore`, and
+ * `clearCliSessionBindingForRun` all land here, so the auth-boundary invariant
+ * belongs here rather than at each caller. Erasing a binding outright would also
+ * erase the only record that this session's transcript belongs to a different
+ * auth identity, and the next turn would read the missing binding as "never
+ * bound" and raw-reseed prior-auth history. The resumable handle is what a clear
+ * must destroy, so it drops `sessionId` and the legacy mirrors while leaving an
+ * auth-boundary tombstone: reuse resolution still refuses to resume it, but it
+ * resolves as `auth-profile`/`auth-epoch` instead of `missing-transcript`.
+ */
 export function clearCliSession(entry: SessionEntry, provider: string): void {
   const normalized = normalizeProviderId(provider);
   if (entry.cliSessionBindings?.[normalized] !== undefined) {
     const next = { ...entry.cliSessionBindings };
-    delete next[normalized];
+    const boundary = toClearedCliSessionAuthBoundary(next[normalized]);
+    if (boundary) {
+      next[normalized] = boundary;
+    } else {
+      delete next[normalized];
+    }
     entry.cliSessionBindings = Object.keys(next).length > 0 ? next : undefined;
   }
   if (entry.cliSessionIds?.[normalized] !== undefined) {
@@ -151,6 +192,44 @@ export type CliSessionReuseResult =
     }
   | { mode: "invalidate"; invalidatedReason: CliSessionInvalidatedReason };
 
+type CliSessionAuthIdentity = {
+  authProfileId?: string;
+  authEpoch?: string;
+  authEpochVersion: number;
+};
+
+/**
+ * Auth-identity half of reuse resolution.
+ *
+ * Shared with the cleared-binding path so an auth-boundary tombstone is judged
+ * by exactly the same rule as a live binding; a second copy of this comparison
+ * is how the boundary drifts out of sync.
+ */
+function resolveCliSessionAuthInvalidation(
+  binding: CliSessionBinding,
+  params: CliSessionAuthIdentity,
+): "auth-profile" | "auth-epoch" | undefined {
+  const currentAuthProfileId = normalizeOptionalString(params.authProfileId);
+  const currentAuthEpoch = normalizeOptionalString(params.authEpoch);
+  const storedAuthProfileId = normalizeOptionalString(binding.authProfileId);
+  const storedAuthEpoch = normalizeOptionalString(binding.authEpoch);
+  const hasMatchingVersionedAuthEpoch =
+    binding.authEpochVersion === params.authEpochVersion &&
+    storedAuthEpoch !== undefined &&
+    currentAuthEpoch !== undefined &&
+    storedAuthEpoch === currentAuthEpoch;
+  if (storedAuthProfileId !== currentAuthProfileId && !hasMatchingVersionedAuthEpoch) {
+    return "auth-profile";
+  }
+  if (
+    binding.authEpochVersion === params.authEpochVersion &&
+    storedAuthEpoch !== currentAuthEpoch
+  ) {
+    return "auth-epoch";
+  }
+  return undefined;
+}
+
 /** Decide whether a stored CLI session can be reused for the current auth/prompt/cwd/MCP state. */
 export function resolveCliSessionReuse(params: {
   binding?: CliSessionBinding;
@@ -167,36 +246,29 @@ export function resolveCliSessionReuse(params: {
   const binding = params.binding;
   const sessionId = normalizeOptionalString(binding?.sessionId);
   if (!sessionId) {
-    return { mode: "none" };
+    // No resumable handle. A binding record still present here is the
+    // auth-boundary tombstone `clearCliSession` leaves behind, and reporting its
+    // auth mismatch is what keeps the next turn's raw-reseed reason on the auth
+    // boundary instead of degrading to "never bound".
+    const clearedAuthInvalidation = binding
+      ? resolveCliSessionAuthInvalidation(binding, params)
+      : undefined;
+    return clearedAuthInvalidation
+      ? { mode: "invalidate", invalidatedReason: clearedAuthInvalidation }
+      : { mode: "none" };
   }
   if (binding?.forceReuse === true) {
     return { mode: "reuse", sessionId };
   }
-  const currentAuthProfileId = normalizeOptionalString(params.authProfileId);
-  const currentAuthEpoch = normalizeOptionalString(params.authEpoch);
   const currentExtraSystemPromptHash = normalizeOptionalString(params.extraSystemPromptHash);
   const currentMessageToolPolicyHash = normalizeOptionalString(params.messageToolPolicyHash);
   const currentPromptToolNamesHash = normalizeOptionalString(params.promptToolNamesHash);
   const currentCwdHash = normalizeOptionalString(params.cwdHash);
   const currentMcpConfigHash = normalizeOptionalString(params.mcpConfigHash);
   const currentMcpResumeHash = normalizeOptionalString(params.mcpResumeHash);
-  const storedAuthProfileId = normalizeOptionalString(binding?.authProfileId);
-  const storedAuthEpoch = normalizeOptionalString(binding?.authEpoch);
-  const hasMatchingVersionedAuthEpoch =
-    binding?.authEpochVersion === params.authEpochVersion &&
-    storedAuthEpoch !== undefined &&
-    currentAuthEpoch !== undefined &&
-    storedAuthEpoch === currentAuthEpoch;
-  if (storedAuthProfileId !== currentAuthProfileId) {
-    if (!hasMatchingVersionedAuthEpoch) {
-      return { mode: "invalidate", invalidatedReason: "auth-profile" };
-    }
-  }
-  if (
-    binding?.authEpochVersion === params.authEpochVersion &&
-    storedAuthEpoch !== currentAuthEpoch
-  ) {
-    return { mode: "invalidate", invalidatedReason: "auth-epoch" };
+  const authInvalidation = binding ? resolveCliSessionAuthInvalidation(binding, params) : undefined;
+  if (authInvalidation) {
+    return { mode: "invalidate", invalidatedReason: authInvalidation };
   }
   const storedMessageToolPolicyHash = normalizeOptionalString(binding?.messageToolPolicyHash);
   if (storedMessageToolPolicyHash !== currentMessageToolPolicyHash) {

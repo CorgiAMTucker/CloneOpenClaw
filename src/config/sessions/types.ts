@@ -120,7 +120,14 @@ export type SessionDiffBaseline = {
 };
 
 export type CliSessionBinding = {
-  sessionId: string;
+  /**
+   * Absent only on an auth-boundary tombstone left by `clearCliSession`: the
+   * resumable handle is gone, but the auth identity the transcript was written
+   * under survives so the next turn can still tell "never bound" apart from
+   * "bound under a different auth identity". Reuse resolution never resumes a
+   * binding without this field.
+   */
+  sessionId?: string;
   /** Last successful assistant boundary accepted by the backend's resume contract. */
   resumeCheckpointId?: string;
   /** Resume with the backend's fork argument once, then clear before process start. */
