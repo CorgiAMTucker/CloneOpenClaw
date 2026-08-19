@@ -1,3 +1,4 @@
+import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/account-id";
 import type { PluginRuntime } from "openclaw/plugin-sdk/channel-core";
 import { waitUntilAbort } from "openclaw/plugin-sdk/channel-outbound";
 import { attachChannelToResult } from "openclaw/plugin-sdk/channel-send-result";
@@ -73,7 +74,12 @@ export async function startBuzzGatewayAccount(ctx: ChannelGatewayContext<Resolve
     .filter(([, config]) => config.enabled !== false)
     .map(([channelId]) => parseBuzzTarget(channelId));
   if (channelIds.length === 0) {
-    throw new Error("Buzz requires at least one channels.buzz.groups entry");
+    if (account.accountId === DEFAULT_ACCOUNT_ID) {
+      throw new Error("Buzz requires at least one channels.buzz.groups entry");
+    }
+    throw new Error(
+      `Buzz account "${account.accountId}" requires at least one channels.buzz.accounts.${account.accountId}.groups entry`,
+    );
   }
   const configuredChannelIds = new Set(channelIds);
   const profileName = resolveBuzzProfileName({ cfg: ctx.cfg, account, channelIds });
@@ -233,8 +239,11 @@ export const buzzOutboundAdapter = {
     replyToId?: string | number | null;
   }) => {
     const runtime = getBuzzRuntime();
-    const resolvedAccountId = accountId ?? resolveDefaultBuzzAccountId(cfg);
-    const account = resolveBuzzAccount({ cfg, accountId: resolvedAccountId });
+    const account = resolveBuzzAccount({
+      cfg,
+      accountId: accountId ?? resolveDefaultBuzzAccountId(cfg),
+    });
+    const resolvedAccountId = account.accountId;
     if (!account.enabled) {
       throw new Error(`Buzz is disabled for account ${resolvedAccountId}`);
     }
@@ -273,7 +282,10 @@ export async function sendBuzzTyping(params: {
   accountId?: string | null;
   threadId?: string | number | null;
 }): Promise<void> {
-  const resolvedAccountId = params.accountId ?? resolveDefaultBuzzAccountId(params.cfg);
+  const resolvedAccountId = resolveBuzzAccount({
+    cfg: params.cfg,
+    accountId: params.accountId ?? resolveDefaultBuzzAccountId(params.cfg),
+  }).accountId;
   const bus = activeBuses.get(resolvedAccountId);
   if (!bus) {
     return;
