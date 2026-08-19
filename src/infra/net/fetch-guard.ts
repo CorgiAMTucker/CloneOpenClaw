@@ -309,12 +309,6 @@ function isRedirectStatus(status: number): boolean {
   return status === 301 || status === 302 || status === 303 || status === 307 || status === 308;
 }
 
-function cancelResponseBodyBestEffort(response: Response | undefined): void {
-  // Debug capture can tee the body, so cancellation may wait for a sibling branch.
-  // Reader-locked bodies reject here; their reader owner must cancel and unlock them.
-  void response?.body?.cancel().catch(() => undefined);
-}
-
 function isAmbientGlobalFetch(params: {
   fetchImpl: FetchLike | undefined;
   globalFetch: FetchLike | undefined;
@@ -527,7 +521,8 @@ async function fetchWithSsrFGuardInternal(
       return;
     }
     finished = true;
-    cancelResponseBodyBestEffort(response);
+    // Reader owners must cancel and unlock first; a locked body rejects stream-level cancellation.
+    void response?.body?.cancel().catch(() => undefined);
     cleanup();
     await releaseDispatcher?.();
   };
@@ -764,7 +759,8 @@ async function fetchWithSsrFGuardInternal(
           throw new Error("Redirect loop detected");
         }
         visited.add(nextVisitKey);
-        cancelResponseBodyBestEffort(response);
+        // Debug capture can tee the body, so cancellation must not delay dispatcher release.
+        void response.body?.cancel().catch(() => undefined);
         activeResponse = undefined;
         await releaseDispatcher();
         currentUrl = nextUrl;
