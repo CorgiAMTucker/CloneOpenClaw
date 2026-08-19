@@ -238,6 +238,7 @@ export {
   replaceTranscriptEventsSync,
   rewriteTranscriptEventRowsExact,
   rewriteTranscriptMessageAtAnchor,
+  transcriptTailOmitsBranchControlSync,
   resolveTranscriptSessionKeyBySessionId,
   trimSessionTranscriptForManualCompact,
   withTranscriptWriteLock,

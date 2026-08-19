@@ -138,6 +138,68 @@ export function loadTranscriptTailEventsSync(
   );
 }
 
+/**
+ * True when the bounded tail window would cut off a branch-control row.
+ *
+ * A tail with no leaf rows is ambiguous on its own: the transcript may be an
+ * ordinary linear conversation, or its controls may simply sit above the cut.
+ * Callers that project the tail must tell those apart, because a flat
+ * projection of a severed branch history exposes abandoned branches. This
+ * answers it with a bounded existence check rather than a full read.
+ */
+export function transcriptTailOmitsBranchControlSync(
+  scope: SessionTranscriptReadScope,
+  maxEvents: number,
+): boolean {
+  const limit = Number.isFinite(maxEvents) ? Math.max(0, Math.floor(maxEvents)) : 0;
+  if (limit === 0) {
+    return false;
+  }
+  const resolved = resolveSqliteTranscriptReadScope(scope);
+  const database = openOpenClawAgentDatabase(toDatabaseOptions(resolved));
+  const db = getSessionKysely(database.db);
+  return runSqliteDeferredTransactionSync(
+    database.db,
+    () => {
+      // Share the tail reader's fence so both observe the same window.
+      const fence = resolveSqliteSessionTranscriptReadFence({ database, ...resolved });
+      const tail = executeSqliteQuerySync(
+        database.db,
+        db
+          .selectFrom("transcript_events")
+          .select("seq")
+          .where("session_id", "=", resolved.sessionId)
+          .$if(fence !== undefined, (query) => query.where("seq", "<", fence!.beforeRawSeq))
+          .orderBy("seq", "desc")
+          .limit(limit),
+      ).rows;
+      if (tail.length < limit) {
+        // The whole transcript fits in the window; nothing was cut off.
+        return false;
+      }
+      const cutoff = tail[tail.length - 1]?.seq;
+      if (cutoff === undefined) {
+        return false;
+      }
+      const controlAbove = executeSqliteQuerySync(
+        database.db,
+        db
+          .selectFrom("transcript_events")
+          .select("seq")
+          .where("session_id", "=", resolved.sessionId)
+          .where("seq", "<", cutoff)
+          .where(sql<string>`json_extract(event_json, '$.type')`, "=", "leaf")
+          .limit(1),
+      ).rows;
+      return controlAbove.length > 0;
+    },
+    {
+      databaseLabel: database.path,
+      operationLabel: "session transcript branch-control probe",
+    },
+  );
+}
+
 /** Loads additive transcript rows after one durable sequence checkpoint. */
 export function loadTranscriptEventRowsAfterSeqSync(
   scope: SessionTranscriptReadScope,

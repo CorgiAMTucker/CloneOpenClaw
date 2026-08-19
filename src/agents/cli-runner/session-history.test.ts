@@ -822,6 +822,72 @@ describe("loadCliSessionReseedMessages", () => {
     }
   });
 
+  it("skips transcript-store tails when branch controls sit above the bound", async () => {
+    // The file loader may project a flat transcript because it reads the whole
+    // file, so its branch controls are always in hand. The store read returns a
+    // bounded tail: if the leaf marker sits above the cut, a flat projection
+    // would feed abandoned branches into the reseed prompt.
+    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-cli-state-"));
+    const sessionsDir = path.join(stateDir, "agents", "main", "sessions");
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const storePath = path.join(sessionsDir, "sessions.json");
+    const sessionId = "session-store-severed-branch";
+    const warnSpy = vi.spyOn(cliBackendLog, "warn").mockImplementation(() => undefined);
+    const fillerCount = MAX_CLI_SESSION_HISTORY_MESSAGES + 50;
+
+    await replaceTranscriptEvents(
+      { agentId: "main", sessionId, sessionKey: "agent:main:main", storePath },
+      [
+        {
+          type: "session",
+          version: CURRENT_SESSION_VERSION,
+          id: sessionId,
+          timestamp: new Date(0).toISOString(),
+          cwd: stateDir,
+        },
+        {
+          type: "message",
+          id: "root",
+          parentId: null,
+          timestamp: new Date(1).toISOString(),
+          message: { role: "user", content: "root" },
+        },
+        // The only branch control, deliberately old enough to fall above the tail.
+        {
+          type: "leaf",
+          id: "active-leaf",
+          parentId: "side-entry",
+          timestamp: new Date(2).toISOString(),
+          targetId: "root",
+        },
+        ...Array.from({ length: fillerCount }, (_unused, index) => ({
+          type: "message" as const,
+          id: `filler-${index}`,
+          parentId: index > 0 ? `filler-${index - 1}` : "root",
+          timestamp: new Date(index + 3).toISOString(),
+          message: { role: "user" as const, content: `filler-${index}` },
+        })),
+      ],
+    );
+
+    try {
+      await withCliSessionState(stateDir, async () => {
+        const messages = await loadCliSessionContextEngineMessages({
+          sessionId,
+          sessionFile: path.join(sessionsDir, `${sessionId}.jsonl`),
+          sessionKey: "agent:main:main",
+          agentId: "main",
+          config: { session: { store: storePath } } as OpenClawConfig,
+        });
+        expect(messages).toHaveLength(0);
+        expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("omits its branch controls"));
+      });
+    } finally {
+      warnSpy.mockRestore();
+      fs.rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
   it("raw-reseeds consecutive ambient user rows", async () => {
     const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-cli-state-"));
     const sessionFile = createSessionTranscript({

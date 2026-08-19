@@ -11,7 +11,10 @@ import {
   resolveSessionFilePathCore,
   resolveSessionFilePathOptions,
 } from "../../config/sessions/paths.js";
-import { loadTranscriptTailEventsSync } from "../../config/sessions/session-accessor.js";
+import {
+  loadTranscriptTailEventsSync,
+  transcriptTailOmitsBranchControlSync,
+} from "../../config/sessions/session-accessor.js";
 import {
   parseSessionTranscriptTreeEntry,
   scanSessionTranscriptTree,
@@ -534,9 +537,31 @@ async function loadCliSessionEntriesFromStore(params: {
     if (sessionEntries.length === 0) {
       return [];
     }
-    return projectLatestCliHistoryBoundary(
-      selectSessionTranscriptLeafControlledPath(sessionEntries) ?? sessionEntries,
-    );
+    const leafControlled = selectSessionTranscriptLeafControlledPath(sessionEntries);
+    if (
+      !leafControlled &&
+      transcriptTailOmitsBranchControlSync(
+        {
+          sessionId: params.sessionId,
+          ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
+          ...(params.agentId ? { agentId: params.agentId } : {}),
+          ...(params.config?.session?.store ? { storePath: params.config.session.store } : {}),
+        },
+        MAX_CLI_SESSION_HISTORY_ENTRIES,
+      )
+    ) {
+      // A transcript with no branch controls anywhere is an ordinary linear
+      // conversation and projects flat safely. This reader returns a bounded
+      // TAIL, though, so the controls may instead sit above the cut — and a flat
+      // projection of that would feed abandoned branches into the reseed prompt.
+      // The probe distinguishes the two; refuse only the severed case. Mirrors
+      // the file loader's oversized-tail guard.
+      cliBackendLog.warn(
+        "cli session history transcript-store tail omits its branch controls; refusing to reseed from it",
+      );
+      return [];
+    }
+    return projectLatestCliHistoryBoundary(leafControlled ?? sessionEntries);
   } catch (error) {
     cliBackendLog.warn(
       `cli session history transcript-store load failed: ${formatErrorMessage(error)}`,
