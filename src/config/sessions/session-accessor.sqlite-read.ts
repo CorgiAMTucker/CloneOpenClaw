@@ -138,6 +138,10 @@ export function loadTranscriptTailEventsSync(
   );
 }
 
+function sqliteTranscriptEventType() {
+  return /* kysely-allow-raw: row type lives inside canonical transcript JSON. */ sql<string>`json_extract(event_json, '$.type')`;
+}
+
 /**
  * True when the bounded tail window would cut off a branch-control row.
  *
@@ -188,7 +192,7 @@ export function transcriptTailOmitsBranchControlSync(
           .select("seq")
           .where("session_id", "=", resolved.sessionId)
           .where("seq", "<", cutoff)
-          .where(sql<string>`json_extract(event_json, '$.type')`, "=", "leaf")
+          .where(sqliteTranscriptEventType(), "=", "leaf")
           .limit(1),
       ).rows;
       return controlAbove.length > 0;
