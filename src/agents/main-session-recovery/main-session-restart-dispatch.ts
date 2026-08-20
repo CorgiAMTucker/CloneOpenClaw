@@ -10,6 +10,7 @@ import {
   resolveRestartRecoveryChannelAuthority,
 } from "../../config/sessions/restart-recovery-state.js";
 import { applySessionEntryReplacements } from "../../config/sessions/session-accessor.js";
+import { resolveSqliteTargetFromSessionStorePath } from "../../config/sessions/session-sqlite-target.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isTrustedMessageActionTurnIngress } from "../../gateway/message-action-turn-capability.js";
 import type { GatewayRecoveryRuntime } from "../../gateway/server-instance-runtime.types.js";
@@ -39,7 +40,10 @@ import {
   type MainSessionRecoveryObservation,
   type MainSessionRecoveryReservation,
 } from "./main-session-recovery-state.js";
-import { commitMainSessionRecovery } from "./main-session-recovery-store.js";
+import {
+  commitMainSessionRecovery,
+  createRestoreAdmittedRecoveryInterrupted,
+} from "./main-session-recovery-store.js";
 import { normalizeFiniteTimestamp } from "./main-session-restart-recovery-shared.js";
 
 const log = createSubsystemLogger("main-session-restart-recovery");
@@ -148,11 +152,13 @@ async function settleRestartRecoveryDispatch(params: {
   sessionKeys: readonly string[];
   shouldContinue?: () => boolean;
   storePath: string;
+  agentId?: string;
   terminalStatus?: RestartRecoveryTerminalStatus;
 }): Promise<void> {
   await applySessionEntryReplacements({
     sessionKeys: params.sessionKeys,
     storePath: params.storePath,
+    ...(params.agentId ? { agentId: params.agentId } : {}),
     update: (entries) => {
       if (params.shouldContinue?.() === false) {
         return { result: undefined };
@@ -242,6 +248,7 @@ async function settleAcceptedRestartRecovery(params: {
   sessionKeys: readonly string[];
   shouldContinue?: () => boolean;
   storePath: string;
+  agentId?: string;
   terminalStatus?: RestartRecoveryTerminalStatus;
 }): Promise<boolean> {
   const admission = await commitMainSessionRecovery({
@@ -254,6 +261,7 @@ async function settleAcceptedRestartRecovery(params: {
     },
     shouldContinue: params.shouldContinue,
     target: { sessionKey: params.sessionKey, storePath: params.storePath },
+    agentId: params.agentId,
   });
   if (
     admission.transition.kind !== "admitted_recovery" &&
@@ -274,6 +282,7 @@ async function settleAcceptedRestartRecovery(params: {
     await commitMainSessionRecovery({
       command: { kind: "abandon_reservation", reservation: params.reservation },
       target: { sessionKey: params.sessionKey, storePath: params.storePath },
+      agentId: params.agentId,
     });
   }
   if (params.shouldContinue?.() !== false) {
@@ -289,12 +298,14 @@ async function rollbackRestartRecoveryReservation(params: {
   reservation: MainSessionRecoveryReservation;
   sessionKey: string;
   storePath: string;
+  agentId?: string;
 }) {
   return await retryMainSessionRecoveryMutation(async () =>
     commitMainSessionRecovery({
       command: { kind: params.kind, reservation: params.reservation },
       requireWriteSuccess: true,
       target: { sessionKey: params.sessionKey, storePath: params.storePath },
+      agentId: params.agentId,
     }),
   );
 }
@@ -321,6 +332,7 @@ function scheduleRestartRecoveryReservationRollback(
           sessionId: entry.sessionId,
           sessionKey,
           storePath: params.storePath,
+          ...(params.agentId ? { agentId: params.agentId } : {}),
         });
       }
     },
@@ -329,6 +341,8 @@ function scheduleRestartRecoveryReservationRollback(
 
 export async function resumeMainSession(params: {
   agentId: string;
+  /** Durable SQLite owner partition for reads/writes. Defaults to the store's resolved owner when omitted. */
+  dbAgentId?: string;
   canonicalSessionKey?: string;
   cfg?: OpenClawConfig;
   entry: SessionEntry;
@@ -390,6 +404,7 @@ export async function resumeMainSession(params: {
       reservation: current,
       sessionKey: params.sessionKey,
       storePath: params.storePath,
+      agentId: params.dbAgentId,
     });
     reservation = undefined;
     return { current, result };
@@ -410,6 +425,7 @@ export async function resumeMainSession(params: {
       requireWriteSuccess: true,
       shouldContinue: params.shouldContinue,
       target: { sessionKey: params.sessionKey, storePath: params.storePath },
+      agentId: params.dbAgentId,
     });
     if (reserved.transition.kind !== "reserved") {
       return "skipped";
@@ -424,6 +440,7 @@ export async function resumeMainSession(params: {
     const recoveryStatePrepared = await applySessionEntryReplacements({
       sessionKeys: [params.sessionKey],
       storePath: params.storePath,
+      agentId: params.dbAgentId,
       update: (entries) => {
         if (params.shouldContinue?.() === false) {
           return { result: false };
@@ -544,6 +561,7 @@ export async function resumeMainSession(params: {
         sessionKeys: recoverySessionKeys,
         shouldContinue: params.shouldContinue,
         storePath: params.storePath,
+        agentId: params.dbAgentId,
         terminalStatus,
       }))
     ) {
@@ -577,6 +595,7 @@ export async function resumeMainSession(params: {
             sessionKeys: recoverySessionKeys,
             shouldContinue: params.shouldContinue,
             storePath: params.storePath,
+            agentId: params.dbAgentId,
             terminalStatus,
           });
           if (!settled) {
@@ -592,44 +611,46 @@ export async function resumeMainSession(params: {
         log.warn(
           `failed to settle ambiguous restart recovery ${params.sessionKey}: ${String(settlementError)}`,
         );
-        const restoreAdmittedRecovery = async () => {
-          if (params.shouldContinue?.() === false) {
-            return undefined;
-          }
-          const restored = await commitMainSessionRecovery({
-            command: {
-              kind: "mark_admitted_recovery_interrupted",
-              lifecycleGeneration,
-              now: Date.now(),
-              runId: recoveryRunId,
-              sessionId: params.entry.sessionId,
-            },
-            requireWriteSuccess: true,
+        // Resolve the trajectory target inside this recovery path only: a
+        // resolver failure must not throw past the settlement catch and skip
+        // the reservation rollback below. Without a resolved target the
+        // admitted row keeps its normal startup-orphan recovery path.
+        let restoreAdmittedRecovery:
+          | ReturnType<typeof createRestoreAdmittedRecoveryInterrupted>
+          | undefined;
+        try {
+          restoreAdmittedRecovery = createRestoreAdmittedRecoveryInterrupted({
+            agentId: params.dbAgentId ?? params.agentId,
+            lifecycleGeneration,
+            logWarn: (message) => log.warn(message),
+            runId: recoveryRunId,
+            sessionId: () => params.entry.sessionId,
+            sessionKey: params.sessionKey,
             shouldContinue: params.shouldContinue,
-            target: { sessionKey: params.sessionKey, storePath: params.storePath },
+            storePath: params.storePath,
+            trajectoryTarget: resolveSqliteTargetFromSessionStorePath(params.storePath, {
+              agentId: params.dbAgentId ?? params.agentId,
+            }),
           });
-          return params.shouldContinue?.() !== false &&
-            restored.transition.kind === "applied" &&
-            restored.entry &&
-            restored.sessionKey
-            ? {
-                sessionId: restored.entry.sessionId,
-                sessionKey: restored.sessionKey,
-                storePath: params.storePath,
-              }
-            : undefined;
-        };
-        const restored = await repairMainSessionRecoveryMutation({
-          mutation: restoreAdmittedRecovery,
-          onDeferredSuccess: scheduleMainSessionRecoveryPendingTarget,
-          onError: (restoreError) => {
-            if (params.shouldContinue?.() !== false) {
-              log.warn(
-                `failed to restore ambiguous restart recovery ${params.sessionKey}: ${String(restoreError)}`,
-              );
-            }
-          },
-        });
+        } catch (resolveError) {
+          log.warn(
+            `failed to resolve trajectory target for ambiguous restart recovery ${params.sessionKey}: ${String(resolveError)}`,
+          );
+          restoreAdmittedRecovery = undefined;
+        }
+        const restored = restoreAdmittedRecovery
+          ? await repairMainSessionRecoveryMutation({
+              mutation: restoreAdmittedRecovery,
+              onDeferredSuccess: scheduleMainSessionRecoveryPendingTarget,
+              onError: (restoreError) => {
+                if (params.shouldContinue?.() !== false) {
+                  log.warn(
+                    `failed to restore ambiguous restart recovery ${params.sessionKey}: ${String(restoreError)}`,
+                  );
+                }
+              },
+            })
+          : undefined;
         if (params.shouldContinue?.() !== false) {
           scheduleMainSessionRecoveryPendingTarget(restored);
         }
@@ -647,6 +668,7 @@ export async function resumeMainSession(params: {
           reservation: reservation!,
           sessionKey: params.sessionKey,
           storePath: params.storePath,
+          agentId: params.dbAgentId,
         });
       });
     }
