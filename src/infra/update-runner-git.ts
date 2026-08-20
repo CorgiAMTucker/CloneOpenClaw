@@ -370,7 +370,12 @@ export async function updateGitCheckout(params: {
   } else {
     const fetchFailure = await runRequiredStep(
       "git fetch",
-      ["git", "-C", gitRoot, "fetch", "--all", "--prune", "--tags"],
+      // Recreated upstream tags clobber-reject a plain `--tags` fetch, aborting
+      // `openclaw update` at fetch-failed while stale remote-tracking refs still
+      // report "up to date". `--force` overwrites the local tag; mirrors
+      // `--tags --force` in scripts/generate-dependency-release-evidence.mts
+      // (dev uses --no-tags above).
+      ["git", "-C", gitRoot, "fetch", "--all", "--prune", "--tags", "--force"],
       "fetch-failed",
     );
     if (fetchFailure) {
