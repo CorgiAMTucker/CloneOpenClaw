@@ -7,9 +7,12 @@ import { stringifyRouteThreadId } from "../../../plugin-sdk/channel-route.js";
 import { defaultRuntime } from "../../../runtime.js";
 import {
   isAgentMediatedCompletionSourceTool,
+  type InputProvenance,
   shouldPreserveUserFacingSessionStateForInputProvenance,
 } from "../../../sessions/input-provenance.js";
 import { isCronRunSessionKey } from "../../../sessions/session-key-utils.js";
+import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
+import type { UserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.types.js";
 import { sessionDeliveryChannel } from "../../../utils/delivery-context.shared.js";
 import {
   INTERNAL_MESSAGE_CHANNEL,
@@ -86,6 +89,40 @@ async function runAnnounceAgentCall(params: {
   });
 }
 
+export function createActiveCompletionUserTurnRecorder(params: {
+  directIdempotencyKey: string;
+  inputProvenance: InputProvenance;
+  requesterAgentId?: string;
+  requesterSessionId: string;
+  requesterSessionKey: string;
+  triggerMessage: string;
+}): UserTurnTranscriptRecorder {
+  return createUserTurnTranscriptRecorder({
+    input: {
+      text: params.triggerMessage,
+      idempotencyKey: `${params.directIdempotencyKey}:active-wake`,
+      provenance: params.inputProvenance,
+    },
+    target: () => {
+      const loaded = loadRequesterSessionEntry(params.requesterSessionKey, params.requesterAgentId);
+      const latestSessionId = loaded.entry?.sessionId?.trim();
+      if (!loaded.entry || latestSessionId !== params.requesterSessionId || !loaded.agentId) {
+        return undefined;
+      }
+      return {
+        sessionId: loaded.entry.sessionId,
+        expectedSessionId: params.requesterSessionId,
+        sessionKey: loaded.canonicalKey,
+        sessionEntry: loaded.entry,
+        ...(loaded.storePath ? { storePath: loaded.storePath } : {}),
+        agentId: loaded.agentId,
+        config: loaded.cfg,
+      };
+    },
+    errorContext: "active requester completion transcript",
+  });
+}
+
 export async function sendSubagentAnnounceDirectly(params: {
   requesterSessionKey: string;
   requesterAgentId?: string;
@@ -105,6 +142,7 @@ export async function sendSubagentAnnounceDirectly(params: {
   isSourceSessionEffectsAllowed?: () => boolean;
   isCompletionOwnedByRequesterYield?: () => boolean;
   requesterIsSubagent: boolean;
+  activeCompletionUserTurnRecorder?: UserTurnTranscriptRecorder;
   onDeliveryResult?: (delivery: SubagentAnnounceDeliveryResult) => void;
   signal?: AbortSignal;
   resolveGatewayContext?: import("../../../gateway/server-methods/types.js").GatewayContextResolver;
@@ -155,6 +193,12 @@ export async function sendSubagentAnnounceDirectly(params: {
     const sourceToolId =
       normalizeOptionalLowercaseString(params.sourceTool) ??
       (params.expectsCompletionMessage ? "subagent_announce" : "");
+    const inputProvenance: InputProvenance = {
+      kind: "inter_session",
+      ...(params.sourceSessionKey ? { sourceSessionKey: params.sourceSessionKey } : {}),
+      sourceChannel: params.sourceChannel ?? INTERNAL_MESSAGE_CHANNEL,
+      sourceTool: params.sourceTool ?? "subagent_announce",
+    };
     const isSubagentCompletion = sourceToolId === "subagent_announce";
     const subagentCompletionEvents = params.internalEvents?.filter(
       (event) =>
@@ -247,6 +291,16 @@ export async function sendSubagentAnnounceDirectly(params: {
       requesterActivity.sessionId &&
       requesterActivity.isActive
     ) {
+      const activeCompletionUserTurnRecorder =
+        params.activeCompletionUserTurnRecorder ??
+        createActiveCompletionUserTurnRecorder({
+          directIdempotencyKey: params.directIdempotencyKey,
+          inputProvenance,
+          requesterSessionId: requesterActivity.sessionId,
+          requesterSessionKey: canonicalRequesterSessionKey,
+          triggerMessage: params.triggerMessage,
+          ...(params.requesterAgentId ? { requesterAgentId: params.requesterAgentId } : {}),
+        });
       const wakeOptions: EmbeddedAgentQueueMessageOptions = {
         deliveryTimeoutMs: announceTimeoutMs,
         steeringMode: "all",
@@ -256,6 +310,7 @@ export async function sendSubagentAnnounceDirectly(params: {
         ...(requesterQueueSettings.debounceMs !== undefined
           ? { debounceMs: requesterQueueSettings.debounceMs }
           : {}),
+        userTurnTranscriptRecorder: activeCompletionUserTurnRecorder,
         waitForTranscriptCommit: true,
       };
       // Ordinary subagent and harness handoffs must wait through compaction
@@ -329,12 +384,7 @@ export async function sendSubagentAnnounceDirectly(params: {
           ? sessionOnlyOrigin?.to
           : undefined,
       threadId: directAgentThreadId,
-      inputProvenance: {
-        kind: "inter_session",
-        sourceSessionKey: params.sourceSessionKey,
-        sourceChannel: params.sourceChannel ?? INTERNAL_MESSAGE_CHANNEL,
-        sourceTool: params.sourceTool ?? "subagent_announce",
-      },
+      inputProvenance,
       ...(completionSourceReplyDeliveryMode
         ? { sourceReplyDeliveryMode: completionSourceReplyDeliveryMode }
         : {}),
