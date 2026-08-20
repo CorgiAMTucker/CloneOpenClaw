@@ -114,6 +114,10 @@ function readBody(
   return readRequestBodyWithLimit(req, {
     maxBytes,
     timeoutMs,
+    // Keep the request readable so the caller can still write its 408/413. Destroying
+    // it here kills the socket before the response is flushed, so Mattermost only ever
+    // observes a connection reset.
+    destroyOnLimit: false,
   });
 }
 

@@ -22,6 +22,10 @@ export async function readLineWebhookRequestBody(
   return await readRequestBodyWithLimit(req, {
     maxBytes,
     timeoutMs,
+    // Keep the request readable so the handlers below can still write their 413/408.
+    // Destroying it here kills the socket before the response is flushed, which turns
+    // an over-limit or slow webhook into a connection reset LINE cannot interpret.
+    destroyOnLimit: false,
   });
 }
 

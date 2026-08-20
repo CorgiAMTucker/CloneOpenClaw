@@ -1020,7 +1020,10 @@ export class VoiceCallWebhookServer {
     maxBytes: number,
     timeoutMs = WEBHOOK_BODY_TIMEOUT_MS,
   ): Promise<string> {
-    return readRequestBodyWithLimit(req, { maxBytes, timeoutMs });
+    // Keep the request readable so the caller can still write its 413/408. Destroying
+    // it here kills the socket before the response is flushed, so the provider only
+    // ever observes a connection reset.
+    return readRequestBodyWithLimit(req, { maxBytes, timeoutMs, destroyOnLimit: false });
   }
 
   /**

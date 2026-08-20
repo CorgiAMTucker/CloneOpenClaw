@@ -563,6 +563,88 @@ describe("monitorLineProvider lifecycle", () => {
     }
   });
 
+  it("answers an over-limit webhook with 413 over a real socket instead of resetting it", async () => {
+    // A mocked request still records res.status(413) after the body reader destroys it,
+    // so this case only reproduces over a real socket that has to carry the response.
+    const monitor = await monitorLineProvider({
+      channelAccessToken: "token",
+      channelSecret: "secret", // pragma: allowlist secret
+      accountId: "default",
+      config: {} as OpenClawConfig,
+      runtime: {} as RuntimeEnv,
+    });
+    const route = requireRegisteredRoute();
+    const server = createServer((req, res) => {
+      void route.handler(req, res);
+    });
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(0, "127.0.0.1", () => {
+          server.removeListener("error", reject);
+          resolve();
+        });
+      });
+      const address = server.address();
+      if (!address || typeof address === "string") {
+        throw new Error("expected LINE webhook test server to have a TCP address");
+      }
+      const webhookUrl = `http://127.0.0.1:${address.port}/line/webhook`;
+
+      const oversizedPayload = JSON.stringify({
+        events: [{ type: "message" }],
+        padding: "x".repeat(70 * 1024),
+      });
+      const oversized = await fetch(webhookUrl, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-line-signature": crypto
+            .createHmac("SHA256", "secret")
+            .update(oversizedPayload)
+            .digest("base64"),
+        },
+        body: oversizedPayload,
+      });
+      expect(oversized.status).toBe(413);
+      expect(await oversized.json()).toEqual({ error: "Payload too large" });
+      expect(oversized.headers.get("x-openclaw-delivery-accepted")).toBeNull();
+
+      // Same route, same socket handling: an in-limit webhook is still admitted.
+      const acceptedPayload = JSON.stringify({ events: [{ type: "message" }] });
+      const accepted = await fetch(webhookUrl, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-line-signature": crypto
+            .createHmac("SHA256", "secret")
+            .update(acceptedPayload)
+            .digest("base64"),
+        },
+        body: acceptedPayload,
+      });
+      expect(accepted.status).toBe(200);
+      expect(await accepted.json()).toEqual({ status: "ok" });
+    } finally {
+      try {
+        if (server.listening) {
+          await new Promise<void>((resolve, reject) => {
+            server.close((error) => {
+              if (error) {
+                reject(error);
+                return;
+              }
+              resolve();
+            });
+          });
+        }
+      } finally {
+        await monitor.stop();
+      }
+    }
+  });
+
   it("dispatches a signed POST through the canonical configured webhook route", async () => {
     const monitor = await monitorLineProvider({
       channelAccessToken: "token",

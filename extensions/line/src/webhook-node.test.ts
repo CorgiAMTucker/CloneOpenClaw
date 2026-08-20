@@ -1,5 +1,6 @@
 // Line tests cover webhook node plugin behavior.
 import crypto from "node:crypto";
+import { EventEmitter } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { NextFunction, Request, Response } from "express";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
@@ -569,6 +570,33 @@ describe("readLineWebhookRequestBody", () => {
   it("rejects oversized body", async () => {
     const req = createMockIncomingRequest(["x".repeat(2048)]);
     await expect(readLineWebhookRequestBody(req, 128)).rejects.toThrow("PayloadTooLarge");
+  });
+
+  // Both limit paths must leave the request intact: the handlers answer 413/408 from the
+  // catch block, and a destroyed request takes the socket with it before that response
+  // can be flushed.
+  it("leaves the request undestroyed when the body exceeds the limit", async () => {
+    const req = createMockIncomingRequest(["x".repeat(2048)]);
+    await expect(readLineWebhookRequestBody(req, 128)).rejects.toThrow("PayloadTooLarge");
+    expect(req.destroyed).toBe(false);
+  });
+
+  it("leaves the request undestroyed when the body read times out", async () => {
+    // A stalled request delivers nothing and never ends, which the shared chunk-replay
+    // mock cannot express because it always ends after its chunks.
+    const req = Object.assign(new EventEmitter(), {
+      headers: {},
+      destroyed: false,
+      destroy() {
+        req.destroyed = true;
+        return req;
+      },
+      pause() {
+        return req;
+      },
+    }) as unknown as IncomingMessage;
+    await expect(readLineWebhookRequestBody(req, 1024, 1)).rejects.toThrow("RequestBodyTimeout");
+    expect(req.destroyed).toBe(false);
   });
 });
 

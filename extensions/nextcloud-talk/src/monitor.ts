@@ -98,6 +98,10 @@ function readNextcloudTalkWebhookBody(req: IncomingMessage, maxBodyBytes: number
     // body budget bounded even if the operator-configured post-parse limit is larger.
     maxBytes: Math.min(maxBodyBytes, PREAUTH_WEBHOOK_MAX_BODY_BYTES),
     timeoutMs: PREAUTH_WEBHOOK_BODY_TIMEOUT_MS,
+    // Keep the request readable so the handler can still write its 413/408. Destroying
+    // it here kills the socket before the response is flushed, so the caller only ever
+    // observes a connection reset.
+    destroyOnLimit: false,
   });
 }
 

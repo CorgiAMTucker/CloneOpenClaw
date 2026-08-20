@@ -245,6 +245,36 @@ describe("createNextcloudTalkWebhookServer payload validation", () => {
     expect(onMessage).not.toHaveBeenCalled();
   });
 
+  it("answers an over-limit webhook with 413 over a real socket instead of resetting it", async () => {
+    // The pre-auth reader must leave the request readable, otherwise the socket is gone
+    // before this 413 is flushed and the caller only observes a connection reset.
+    const body = JSON.stringify({ type: "Create", padding: "x".repeat(70 * 1024) });
+    const { random, signature } = generateNextcloudTalkSignature({
+      body,
+      secret: "nextcloud-secret", // pragma: allowlist secret
+    });
+    const onMessage = vi.fn();
+    const harness = await startWebhookServer({
+      path: "/nextcloud-oversized-body",
+      onMessage,
+    });
+
+    const response = await fetch(harness.webhookUrl, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-nextcloud-talk-random": random,
+        "x-nextcloud-talk-signature": signature,
+        "x-nextcloud-talk-backend": "https://nextcloud.example",
+      },
+      body,
+    });
+
+    expect(response.status).toBe(413);
+    expect(await response.json()).toEqual({ error: "Payload too large" });
+    expect(onMessage).not.toHaveBeenCalled();
+  });
+
   it("acknowledges signed non-Create Talk events instead of rejecting them", async () => {
     const payload = {
       type: "Join",
