@@ -472,8 +472,8 @@ describe("short-term promotion", () => {
       "wrapper failed at run (/tmp/openclaw-run/index.js:1:2) during startup",
       "2026-08-05T03:00:00Z ERROR failed to download logs",
       '```json\n{"error":"timeout"}\n```',
-      "OPENAI_API_KEY=sk-proj_123456789abcdefghijklmnop",
-      "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.abcdefghijklmnopqrstuvwxyz.123456789abcd",
+      "OPENAI_API_KEY=sk-proj_123456789abcdefghijklmnop", // pragma: allowlist secret
+      "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.abcdefghijklmnopqrstuvwxyz.123456789abcd", // pragma: allowlist secret
       "uat-client: refresh_token expired for ou_...57cdd, clearing error: need_user_authorization",
       "The job failed with exit code 1; attempt 3/5 failed and retries are exhausted.",
     ];
