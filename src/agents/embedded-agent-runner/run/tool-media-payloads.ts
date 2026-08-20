@@ -32,7 +32,11 @@ export function mergeAttemptToolMediaPayloads(params: {
     new Set(params.toolMediaUrls?.map((url) => url.trim()).filter(Boolean) ?? []),
   );
   const payloads = params.payloads?.length ? [...params.payloads] : [];
-  const payloadIndex = payloads.findIndex((payload) => !payload.isReasoning);
+  // Timeout finalization replaces synthesized timeout payloads; keep tool media
+  // attached to the surviving reply so that replacement cannot discard it.
+  const payloadIndex = payloads.findIndex(
+    (payload) => !payload.isReasoning && !isReplyPayloadSynthesizedTimeoutError(payload),
+  );
   const visiblePayload = payloads.at(payloadIndex);
   const isSourceReplyTranscriptMirror =
     params.sourceReplyDeliveryMode === "message_tool_only" &&
@@ -89,11 +93,6 @@ export function mergeAttemptToolMediaPayloads(params: {
     ];
   };
 
-  // Terminal timeout finalization replaces synthesized timeout payloads. Keep
-  // tool media separate so replacing that copy cannot discard attachments.
-  const payloadIndex = payloads.findIndex(
-    (payload) => !payload.isReasoning && !isReplyPayloadSynthesizedTimeoutError(payload),
-  );
   if (payloadIndex >= 0) {
     const payload = payloads.at(payloadIndex);
     if (!payload) {
