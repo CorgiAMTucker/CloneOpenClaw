@@ -24,6 +24,8 @@ export type TelegramMediaRef = {
   kind: TelegramMediaKind;
   path?: string;
   contentType?: string;
+  /** Telegram source identity, stable across file-id changes and local restaging. */
+  fileUniqueId?: string;
   stickerMetadata?: StickerMetadata;
   sourceMessageId?: string;
 };
