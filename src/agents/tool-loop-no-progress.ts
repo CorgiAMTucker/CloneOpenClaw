@@ -1,5 +1,4 @@
 import type { ToolCallRecord } from "../logging/diagnostic-session-state.js";
-import { getExecFailureIdentityHash } from "./tool-loop-exec-identity.js";
 
 export function getNoProgressStreak(
   history: readonly ToolCallRecord[],
@@ -56,7 +55,7 @@ function countNoProgressStreak(
     if (!latestResultHash) {
       latestResultHash = record.resultHash;
       latestArgsHash = record.argsHash;
-      latestFailureIdentityHash = getExecFailureIdentityHash(record);
+      latestFailureIdentityHash = record.failureIdentityHash;
       streak = pendingLoopVetoes + 1;
       pendingLoopVetoes = 0;
       continue;
@@ -74,7 +73,7 @@ function countNoProgressStreak(
       // code, timeout) while its diagnostics text drifts across attempts, which
       // is not progress. This identity comparison anchors on the newest
       // recorded call, so a new failure cause still resets the tail.
-      const failureIdentityHash = getExecFailureIdentityHash(record);
+      const failureIdentityHash = record.failureIdentityHash;
       const repeatsSameFailure =
         terminalExecFailuresOnly &&
         failureIdentityHash !== undefined &&

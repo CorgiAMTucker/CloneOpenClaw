@@ -1,22 +1,3 @@
-import type { ToolCallRecord } from "../logging/diagnostic-session-state.js";
-
-const failureIdentityHashes = new WeakMap<ToolCallRecord, string>();
-
-export function getExecFailureIdentityHash(record: ToolCallRecord): string | undefined {
-  return failureIdentityHashes.get(record);
-}
-
-export function setExecFailureIdentityHash(
-  record: ToolCallRecord,
-  failureIdentityHash: string | undefined,
-): void {
-  if (failureIdentityHash === undefined) {
-    failureIdentityHashes.delete(record);
-    return;
-  }
-  failureIdentityHashes.set(record, failureIdentityHash);
-}
-
 // Numbers that name *when* an attempt happened rather than *why* it failed.
 // Only these are erased from a failure's identity: a clock or ISO timestamp, an
 // explicit attempt/retry counter, an elapsed duration, and a pid. Every other

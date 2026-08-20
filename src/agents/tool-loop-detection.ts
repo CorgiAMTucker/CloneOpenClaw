@@ -19,7 +19,7 @@ import {
   getArgumentChurnNoProgressStreak,
 } from "./tool-loop-argument-churn.js";
 import { isKnownPollToolCall } from "./tool-loop-call-kind.js";
-import { execFailureIdentityInput, setExecFailureIdentityHash } from "./tool-loop-exec-identity.js";
+import { execFailureIdentityInput } from "./tool-loop-exec-identity.js";
 import { getNoProgressStreak } from "./tool-loop-no-progress.js";
 import { TOOL_LOOP_WARNING_THRESHOLD } from "./tool-loop-thresholds.js";
 import { isWriteNoProgressOutcome } from "./tool-loop-write-outcome.js";
@@ -285,10 +285,8 @@ function isLoopVetoResult(details: Record<string, unknown>): boolean {
 
 type ToolCallOutcome = Pick<
   ToolCallRecord,
-  "outcomeKind" | "resultHash" | "noProgress" | "unknownToolName"
-> & {
-  failureIdentityHash?: string;
-};
+  "failureIdentityHash" | "outcomeKind" | "resultHash" | "noProgress" | "unknownToolName"
+>;
 
 function hashToolOutcome(
   toolName: string,
@@ -766,7 +764,7 @@ export function recordToolCallOutcome(
     }
     call.outcomeKind = outcome.outcomeKind;
     call.resultHash = outcome.resultHash;
-    setExecFailureIdentityHash(call, outcome.failureIdentityHash);
+    call.failureIdentityHash = outcome.failureIdentityHash;
     if (outcome.noProgress) {
       call.noProgress = true;
     } else {
@@ -786,11 +784,11 @@ export function recordToolCallOutcome(
       ...(runId && { runId }),
       outcomeKind: outcome.outcomeKind,
       resultHash: outcome.resultHash,
+      failureIdentityHash: outcome.failureIdentityHash,
       ...(outcome.noProgress ? { noProgress: true as const } : {}),
       unknownToolName: outcome.unknownToolName,
       timestamp: Date.now(),
     };
-    setExecFailureIdentityHash(record, outcome.failureIdentityHash);
     state.toolCallHistory.push(record);
     recordedOutcome = record;
   }
