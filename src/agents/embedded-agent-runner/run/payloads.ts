@@ -43,6 +43,7 @@ import {
   isTimeoutErrorMessage,
   normalizeTextForComparison,
 } from "../../embedded-agent-helpers.js";
+import { SYNTHESIZED_TIMEOUT_ERROR_TEXT } from "../../embedded-agent-helpers/error-text.js";
 import type {
   MessagingToolSend,
   MessagingToolSourceReplyPayload,
@@ -255,7 +256,8 @@ export function buildEmbeddedRunPayloads(params: {
       ? formatAssistantErrorText(assistantForPayload, assistantErrorTextOptions)
       : undefined;
   const synthesizedTimeoutError =
-    formattedTimeoutErrorText !== undefined && errorText === formattedTimeoutErrorText;
+    formattedTimeoutErrorText === SYNTHESIZED_TIMEOUT_ERROR_TEXT &&
+    errorText === formattedTimeoutErrorText;
   if (assistantErrorReplyItem) {
     replyItems.push(assistantErrorReplyItem);
   }
