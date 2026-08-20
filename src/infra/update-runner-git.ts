@@ -370,11 +370,8 @@ export async function updateGitCheckout(params: {
   } else {
     const fetchFailure = await runRequiredStep(
       "git fetch",
-      // Recreated upstream tags clobber-reject a plain `--tags` fetch, aborting
-      // `openclaw update` at fetch-failed while stale remote-tracking refs still
-      // report "up to date". `--force` overwrites the local tag; mirrors
-      // `--tags --force` in scripts/generate-dependency-release-evidence.mts
-      // (dev uses --no-tags above).
+      // `--force` so a recreated upstream tag overwrites the local copy instead
+      // of clobber-rejecting; mirrors `--tags --force` in scripts/generate-dependency-release-evidence.mts.
       ["git", "-C", gitRoot, "fetch", "--all", "--prune", "--tags", "--force"],
       "fetch-failed",
     );
