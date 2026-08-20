@@ -31,8 +31,9 @@ import { processImage } from "../../utils/image-resize.js";
 import { detectSupportedImageMimeType } from "../../utils/mime.js";
 import { formatPathRelativeToCwdOrAbsolute } from "../../utils/paths.js";
 import type { ToolDefinition, ToolRenderResultOptions } from "../extensions/types.js";
+import { withFileMutationQueue } from "./file-mutation-queue.js";
 import { normalizePositiveLimit } from "./limits.js";
-import { getReadPathVariants, resolveReadPath } from "./path-utils.js";
+import { getReadPathVariants, resolveReadPath, resolveToCwd } from "./path-utils.js";
 import { getTextOutput, invalidArgText, replaceTabs, shortenPath, str } from "./render-utils.js";
 import type { ReadToolDetails, ReadToolTruncationDetails } from "./tool-contracts.js";
 import { wrapToolDefinition } from "./tool-definition-wrapper.js";
@@ -475,128 +476,140 @@ export function createReadToolDefinition(
 
         void (async () => {
           try {
-            const { absolutePath, note } = await resolveReadToolPath(ops, path, cwd);
-            if (aborted) {
-              return;
-            }
-            const buffer = await ops.readFile(absolutePath);
-            const mimeType = await detectReadImageMimeType(ops, buffer, absolutePath);
-            let content: (TextContent | ImageContent)[];
-            let truncationDetails: TruncationResult | undefined;
-            const nonVisionImageNote = getNonVisionImageNote(ctx?.model);
-            if (mimeType) {
-              const base64 = buffer.toString("base64");
-              const processed = await processImage(
-                { type: "image", data: base64, mimeType },
-                { autoResizeImages },
-              );
-              if (!processed.ok) {
-                let textNote = `Read image file [${mimeType}]\n${processed.message}`;
-                if (nonVisionImageNote) {
-                  textNote += `\n${nonVisionImageNote}`;
-                }
-                content = [{ type: "text", text: textNote }];
-              } else {
-                let textNote = `Read image file [${processed.image.mimeType}]`;
-                if (processed.hints.length > 0) {
-                  textNote += `\n${processed.hints.join("\n")}`;
-                }
-                if (nonVisionImageNote) {
-                  textNote += `\n${nonVisionImageNote}`;
-                }
-                content = [{ type: "text", text: textNote }, processed.image];
+            // Queue behind any in-flight write/edit of the same file: without
+            // this, a read issued in the same turn as a write can race ahead
+            // of the write's pre-write I/O (stat precheck + mkdirp) and
+            // observe a stale ENOENT for a file that was just created.
+            const queueKey = resolveToCwd(path, cwd);
+            const result = await withFileMutationQueue(queueKey, async () => {
+              const { absolutePath, note } = await resolveReadToolPath(ops, path, cwd);
+              if (aborted) {
+                return undefined;
               }
-            } else {
-              const decodedText =
-                ops.decodeText?.({ buffer, absolutePath }) ?? buffer.toString("utf8");
-              const textContent = (
-                decodedText.startsWith("\uFEFF") ? decodedText.slice(1) : decodedText
-              ).replaceAll("\r\n", "\n");
-              const allLines = textContent.split("\n");
-              if (allLines.at(-1) === "") {
-                allLines.pop();
-              }
-              const totalFileLines = allLines.length;
-              // Apply offset if specified. Convert from 1-indexed input to 0-indexed array access.
-              const startLine = offset === undefined ? 0 : offset - 1;
-              const startLineDisplay = startLine + 1;
-              let outputText: string;
-              if (totalFileLines === 0) {
-                outputText =
-                  buffer.length === 0
-                    ? "File is empty (0 bytes)."
-                    : `File contains no readable text (${buffer.length} bytes).`;
-              } else if (startLine >= totalFileLines) {
-                outputText = `Offset ${offset} is beyond end of file (${totalFileLines} lines total). Retry with offset <= ${totalFileLines}.`;
-              } else {
-                const endLine =
-                  limit === undefined
-                    ? totalFileLines
-                    : Math.min(
-                        startLine + normalizePositiveLimit(limit, DEFAULT_MAX_LINES),
-                        totalFileLines,
-                      );
-                const selectedLines = allLines.slice(startLine, endLine);
-                const userLimitedLines = limit === undefined ? undefined : endLine - startLine;
-                if (selectedLines.every((line) => line.length === 0)) {
-                  const selectedLineCount = selectedLines.length;
-                  const subject =
-                    startLine === 0 && endLine === totalFileLines ? "File" : "Selected range";
-                  outputText = `${subject} contains ${selectedLineCount} blank line${selectedLineCount === 1 ? "" : "s"}.`;
-                  if (userLimitedLines !== undefined && endLine < totalFileLines) {
-                    const remaining = totalFileLines - endLine;
-                    outputText += `\n\n[${remaining} more line${remaining === 1 ? "" : "s"} in file. Use offset=${endLine + 1} to continue.]`;
+              const buffer = await ops.readFile(absolutePath);
+              const mimeType = await detectReadImageMimeType(ops, buffer, absolutePath);
+              let content: (TextContent | ImageContent)[];
+              let truncationDetails: TruncationResult | undefined;
+              const nonVisionImageNote = getNonVisionImageNote(ctx?.model);
+              if (mimeType) {
+                const base64 = buffer.toString("base64");
+                const processed = await processImage(
+                  { type: "image", data: base64, mimeType },
+                  { autoResizeImages },
+                );
+                if (!processed.ok) {
+                  let textNote = `Read image file [${mimeType}]\n${processed.message}`;
+                  if (nonVisionImageNote) {
+                    textNote += `\n${nonVisionImageNote}`;
                   }
+                  content = [{ type: "text", text: textNote }];
                 } else {
-                  let selectedContent = selectedLines.join("\n");
-                  if (endLine === totalFileLines && textContent.endsWith("\n")) {
-                    selectedContent += "\n";
+                  let textNote = `Read image file [${processed.image.mimeType}]`;
+                  if (processed.hints.length > 0) {
+                    textNote += `\n${processed.hints.join("\n")}`;
                   }
-                  const truncation = truncateHead(selectedContent);
-                  if (truncation.firstLineExceedsLimit) {
-                    const lineBreak = selectedContent.indexOf("\n");
-                    const firstLine =
-                      lineBreak === -1 ? selectedContent : selectedContent.slice(0, lineBreak);
-                    const firstLineSize = formatSize(Buffer.byteLength(firstLine, "utf-8"));
-                    outputText = `[Line ${startLineDisplay} is ${firstLineSize}, exceeds ${formatSize(DEFAULT_MAX_BYTES)} limit. Use bash: sed -n '${startLineDisplay}p' ${quotePosixShellArg(path)} | head -c ${DEFAULT_MAX_BYTES}]`;
-                    truncationDetails = { ...truncation, totalLines: totalFileLines };
-                  } else if (truncation.truncated) {
-                    const endLineDisplay = startLineDisplay + truncation.outputLines - 1;
-                    const nextOffset = endLineDisplay + 1;
-                    outputText = truncation.content;
-                    if (truncation.truncatedBy === "lines") {
-                      outputText += `\n\n[Showing lines ${startLineDisplay}-${endLineDisplay} of ${totalFileLines}. Use offset=${nextOffset} to continue.]`;
-                    } else {
-                      outputText += `\n\n[Showing lines ${startLineDisplay}-${endLineDisplay} of ${totalFileLines} (${formatSize(DEFAULT_MAX_BYTES)} limit). Use offset=${nextOffset} to continue.]`;
+                  if (nonVisionImageNote) {
+                    textNote += `\n${nonVisionImageNote}`;
+                  }
+                  content = [{ type: "text", text: textNote }, processed.image];
+                }
+              } else {
+                const decodedText =
+                  ops.decodeText?.({ buffer, absolutePath }) ?? buffer.toString("utf8");
+                const textContent = (
+                  decodedText.startsWith("\uFEFF") ? decodedText.slice(1) : decodedText
+                ).replaceAll("\r\n", "\n");
+                const allLines = textContent.split("\n");
+                if (allLines.at(-1) === "") {
+                  allLines.pop();
+                }
+                const totalFileLines = allLines.length;
+                // Apply offset if specified. Convert from 1-indexed input to 0-indexed array access.
+                const startLine = offset === undefined ? 0 : offset - 1;
+                const startLineDisplay = startLine + 1;
+                let outputText: string;
+                if (totalFileLines === 0) {
+                  outputText =
+                    buffer.length === 0
+                      ? "File is empty (0 bytes)."
+                      : `File contains no readable text (${buffer.length} bytes).`;
+                } else if (startLine >= totalFileLines) {
+                  outputText = `Offset ${offset} is beyond end of file (${totalFileLines} lines total). Retry with offset <= ${totalFileLines}.`;
+                } else {
+                  const endLine =
+                    limit === undefined
+                      ? totalFileLines
+                      : Math.min(
+                          startLine + normalizePositiveLimit(limit, DEFAULT_MAX_LINES),
+                          totalFileLines,
+                        );
+                  const selectedLines = allLines.slice(startLine, endLine);
+                  const userLimitedLines = limit === undefined ? undefined : endLine - startLine;
+                  if (selectedLines.every((line) => line.length === 0)) {
+                    const selectedLineCount = selectedLines.length;
+                    const subject =
+                      startLine === 0 && endLine === totalFileLines ? "File" : "Selected range";
+                    outputText = `${subject} contains ${selectedLineCount} blank line${selectedLineCount === 1 ? "" : "s"}.`;
+                    if (userLimitedLines !== undefined && endLine < totalFileLines) {
+                      const remaining = totalFileLines - endLine;
+                      outputText += `\n\n[${remaining} more line${remaining === 1 ? "" : "s"} in file. Use offset=${endLine + 1} to continue.]`;
                     }
-                    truncationDetails = { ...truncation, totalLines: totalFileLines };
-                  } else if (
-                    userLimitedLines !== undefined &&
-                    startLine + userLimitedLines < totalFileLines
-                  ) {
-                    const remaining = totalFileLines - (startLine + userLimitedLines);
-                    const nextOffset = startLine + userLimitedLines + 1;
-                    outputText = `${truncation.content}\n\n[${remaining} more lines in file. Use offset=${nextOffset} to continue.]`;
                   } else {
-                    outputText = truncation.content;
+                    let selectedContent = selectedLines.join("\n");
+                    if (endLine === totalFileLines && textContent.endsWith("\n")) {
+                      selectedContent += "\n";
+                    }
+                    const truncation = truncateHead(selectedContent);
+                    if (truncation.firstLineExceedsLimit) {
+                      const lineBreak = selectedContent.indexOf("\n");
+                      const firstLine =
+                        lineBreak === -1 ? selectedContent : selectedContent.slice(0, lineBreak);
+                      const firstLineSize = formatSize(Buffer.byteLength(firstLine, "utf-8"));
+                      outputText = `[Line ${startLineDisplay} is ${firstLineSize}, exceeds ${formatSize(DEFAULT_MAX_BYTES)} limit. Use bash: sed -n '${startLineDisplay}p' ${quotePosixShellArg(path)} | head -c ${DEFAULT_MAX_BYTES}]`;
+                      truncationDetails = { ...truncation, totalLines: totalFileLines };
+                    } else if (truncation.truncated) {
+                      const endLineDisplay = startLineDisplay + truncation.outputLines - 1;
+                      const nextOffset = endLineDisplay + 1;
+                      outputText = truncation.content;
+                      if (truncation.truncatedBy === "lines") {
+                        outputText += `\n\n[Showing lines ${startLineDisplay}-${endLineDisplay} of ${totalFileLines}. Use offset=${nextOffset} to continue.]`;
+                      } else {
+                        outputText += `\n\n[Showing lines ${startLineDisplay}-${endLineDisplay} of ${totalFileLines} (${formatSize(DEFAULT_MAX_BYTES)} limit). Use offset=${nextOffset} to continue.]`;
+                      }
+                      truncationDetails = { ...truncation, totalLines: totalFileLines };
+                    } else if (
+                      userLimitedLines !== undefined &&
+                      startLine + userLimitedLines < totalFileLines
+                    ) {
+                      const remaining = totalFileLines - (startLine + userLimitedLines);
+                      const nextOffset = startLine + userLimitedLines + 1;
+                      outputText = `${truncation.content}\n\n[${remaining} more lines in file. Use offset=${nextOffset} to continue.]`;
+                    } else {
+                      outputText = truncation.content;
+                    }
                   }
                 }
+                content = [{ type: "text", text: outputText }];
               }
-              content = [{ type: "text", text: outputText }];
-            }
 
-            if (note && content[0]?.type === "text") {
-              content = [
-                { ...content[0], text: `${note}\n${content[0].text}` },
-                ...content.slice(1),
-              ];
-            }
+              if (note && content[0]?.type === "text") {
+                content = [
+                  { ...content[0], text: `${note}\n${content[0].text}` },
+                  ...content.slice(1),
+                ];
+              }
 
-            if (aborted) {
+              if (aborted) {
+                return undefined;
+              }
+              return { content, details: createReadDetails(content, truncationDetails) };
+            });
+
+            if (aborted || !result) {
               return;
             }
             signal?.removeEventListener("abort", onAbort);
-            resolve({ content, details: createReadDetails(content, truncationDetails) });
+            resolve(result);
           } catch (error: unknown) {
             signal?.removeEventListener("abort", onAbort);
             if (!aborted) {
