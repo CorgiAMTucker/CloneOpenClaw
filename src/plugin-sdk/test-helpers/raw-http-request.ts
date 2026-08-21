@@ -38,11 +38,18 @@ function decodeChunkedBody(raw: string): string {
 export async function postRawWebhook(params: {
   /** Absolute URL of the webhook endpoint. */
   url: string;
-  /** Request body; sent in chunks so the server can answer mid-upload. */
+  /** Request body. */
   body: string;
   headers?: Record<string, string>;
   /** How long to keep the socket open before reporting it as retained. */
   idleTimeoutMs?: number;
+  /**
+   * Send the body incrementally instead of in one write, so the server decides while the
+   * upload is still active rather than from the declared length alone.
+   */
+  chunk?: { bytes: number; intervalMs: number };
+  /** Content-Length to declare; defaults to the body's real length. */
+  contentLength?: number;
 }): Promise<RawHttpResult> {
   const target = new URL(params.url);
   const port = Number(target.port);
@@ -55,7 +62,7 @@ export async function postRawWebhook(params: {
     `POST ${target.pathname}${target.search} HTTP/1.1\r\n` +
     `Host: ${target.hostname}:${port}\r\n` +
     headerLines +
-    `Content-Length: ${payload.length}\r\n\r\n`;
+    `Content-Length: ${params.contentLength ?? payload.length}\r\n\r\n`;
 
   return await new Promise<RawHttpResult>((resolve) => {
     const socket = net.connect(port, target.hostname);
@@ -84,7 +91,22 @@ export async function postRawWebhook(params: {
 
     socket.on("connect", () => {
       socket.write(head);
-      socket.write(payload);
+      if (!params.chunk) {
+        socket.write(payload);
+      } else {
+        const { bytes, intervalMs } = params.chunk;
+        let offset = 0;
+        const pump = () => {
+          if (settled || socket.destroyed || offset >= payload.length) {
+            return;
+          }
+          const end = Math.min(offset + bytes, payload.length);
+          socket.write(payload.subarray(offset, end));
+          offset = end;
+          setTimeout(pump, intervalMs).unref?.();
+        };
+        pump();
+      }
       // Only the idle timeout reports a retained connection; a server that answers and
       // closes always reaches "close" below.
       timer = setTimeout(() => settle(false), idleTimeoutMs);

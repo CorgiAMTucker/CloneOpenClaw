@@ -381,8 +381,8 @@ export async function readWebhookBodyForResponse(params: {
       destroyOnLimit: false,
     });
   } catch (error) {
-    if (isRequestBodyLimitError(error) && !params.res.headersSent) {
-      params.res.setHeader("Connection", "close");
+    if (isRequestBodyLimitError(error)) {
+      closeRequestAfterResponse(params.req, params.res);
     }
     throw error;
   }

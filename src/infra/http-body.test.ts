@@ -332,7 +332,7 @@ describe("http body limits", () => {
     expect(pause).toHaveBeenCalledOnce();
   });
 
-  it("closes a limited request only after its response transport closes", () => {
+  it("marks the connection for close and leaves the request for the runtime to release", () => {
     const req = createMockRequest({ emitEnd: false });
     const res = new EventEmitter() as ServerResponse;
     const setHeader = vi.fn();
@@ -341,14 +341,18 @@ describe("http body limits", () => {
     closeRequestAfterResponse(req, res);
 
     expect(setHeader).toHaveBeenCalledWith("Connection", "close");
+    // Destroying the request from the response's own close event races the flush and can
+    // discard the rejection entirely; the runtime releases the socket after sending it.
+    // The delivered-and-released contract is asserted on a real socket in
+    // src/plugin-sdk/webhook-request-guards.test.ts.
     expect(req.destroyed).toBe(false);
     res.emit("finish");
     expect(req.destroyed).toBe(false);
     res.emit("close");
-    expect(req.destroyed).toBe(true);
+    expect(req.destroyed).toBe(false);
   });
 
-  it("flushes an installed guard response before destroying the request", async () => {
+  it("flushes an installed guard response without destroying the request", async () => {
     const req = createMockRequest({ chunks: ["oversized"], emitEnd: false });
     const res = new EventEmitter() as ServerResponse;
     const setHeader = vi.fn();
@@ -366,7 +370,7 @@ describe("http body limits", () => {
     res.emit("finish");
     expect(req.destroyed).toBe(false);
     res.emit("close");
-    expect(req.destroyed).toBe(true);
+    expect(req.destroyed).toBe(false);
   });
 
   it("allows lightweight responses without finish listeners", () => {
