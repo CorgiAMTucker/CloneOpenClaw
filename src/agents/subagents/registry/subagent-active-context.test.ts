@@ -348,4 +348,38 @@ describe("buildActiveSubagentSystemPromptAddition", () => {
       expect(prompt).not.toContain(`taskName=cap_task_${dropped};`);
     }
   });
+
+  it("shows a completed child only on the later parent turn", () => {
+    const firstParentTurn = buildActiveSubagentSystemPromptAddition({
+      cfg: {} as OpenClawConfig,
+      controllerSessionKey: "agent:main:main",
+    });
+    expect(firstParentTurn).toBeUndefined();
+
+    const endedAt = Date.now() - 15_000;
+    addSubagentRunForTests({
+      runId: "run-later-parent-turn",
+      childSessionKey: "agent:main:subagent:later-parent-turn",
+      controllerSessionKey: "agent:main:main",
+      requesterSessionKey: "agent:main:main",
+      requesterDisplayKey: "main",
+      task: "summarize the inbox",
+      taskName: "summarize_inbox",
+      cleanup: "delete",
+      createdAt: endedAt - 30_000,
+      startedAt: endedAt - 30_000,
+      endedAt,
+      outcome: { status: "ok" as const },
+    } satisfies SubagentRunRecordOverrides);
+
+    const laterParentTurn = buildActiveSubagentSystemPromptAddition({
+      cfg: {} as OpenClawConfig,
+      controllerSessionKey: "agent:main:main",
+    });
+
+    expect(laterParentTurn).toContain("## Recently Completed Subagents");
+    expect(laterParentTurn).toContain("run-later-parent-turn");
+    expect(laterParentTurn).toContain("taskName=summarize_inbox");
+    expect(laterParentTurn).toContain("avoid blind duplicate spawns");
+  });
 });
