@@ -379,7 +379,7 @@ describe("acp translator stop reason mapping", () => {
     const eventLedger = createInMemoryAcpEventLedger();
     await eventLedger.startSession({ sessionId, sessionKey, cwd: "/tmp", complete: true });
     const connection = createAcpConnection();
-    const sessionUpdate = connection.__sessionUpdateMock;
+    const sessionUpdate = connection["__sessionUpdateMock"];
     const request = vi.fn(async (method: string) => {
       if (method === "chat.send") {
         return {};
@@ -432,7 +432,7 @@ describe("acp translator stop reason mapping", () => {
     const sessionStore = createInMemorySessionStore();
     sessionStore.createSession({ sessionId, sessionKey, cwd: "/tmp" });
     const connection = createAcpConnection();
-    const sessionUpdate = connection.__sessionUpdateMock;
+    const sessionUpdate = connection["__sessionUpdateMock"];
     let runId: string | undefined;
     const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
       if (method === "chat.send") {
@@ -482,7 +482,7 @@ describe("acp translator stop reason mapping", () => {
     const sessionStore = createInMemorySessionStore();
     sessionStore.createSession({ sessionId, sessionKey, cwd: "/tmp" });
     const connection = createAcpConnection();
-    const sessionUpdate = connection.__sessionUpdateMock;
+    const sessionUpdate = connection["__sessionUpdateMock"];
     const request = vi.fn(async (method: string) => {
       if (method === "chat.send") {
         return {};
