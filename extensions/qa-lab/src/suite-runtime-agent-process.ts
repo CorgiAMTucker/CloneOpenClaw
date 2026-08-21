@@ -77,7 +77,10 @@ async function startAgentRun(
 ) {
   if (params.taskTracking === false) {
     const target = params.to ?? "dm:qa-operator";
-    const delivery = env.transport.buildAgentDelivery({ target });
+    const delivery = env.transport.buildAgentDelivery({
+      target,
+      ...(params.threadId ? { threadId: params.threadId } : {}),
+    });
     const started = (await env.gateway.call(
       "chat.send",
       {
@@ -87,6 +90,8 @@ async function startAgentRun(
         deliver: true,
         originatingChannel: delivery.replyChannel,
         originatingTo: delivery.replyTo,
+        // chat.send routes threads separately; omitting this replies at the conversation root.
+        originatingThreadId: params.threadId,
       },
       {
         timeoutMs: params.timeoutMs ?? 30_000,
@@ -98,7 +103,10 @@ async function startAgentRun(
     return started;
   }
   const target = params.to ?? "dm:qa-operator";
-  const delivery = env.transport.buildAgentDelivery({ target });
+  const delivery = env.transport.buildAgentDelivery({
+    target,
+    ...(params.threadId ? { threadId: params.threadId } : {}),
+  });
   const started = (await env.gateway.call(
     "agent",
     {
