@@ -671,15 +671,19 @@ export class AcpTranslatorPromptStream {
         // terminal reply recovered via agent.wait is the only copy left. When
         // a prefix already streamed before the disconnect, emit only the
         // missing suffix; when the reply does not extend the delivered
-        // prefix, suppress it to avoid duplicating content.
-        const sentText = pending.sentText ?? "";
-        if (!sentText) {
+        // prefix, suppress it to avoid duplicating content. Streaming
+        // preserves leading whitespace (snapshots are only trimEnd'd) while
+        // the terminal reply producer trims both ends, so compare against the
+        // trimStart'd prefix — otherwise a streamed " final" fails the prefix
+        // check against terminal "final answer" and the suffix is lost.
+        const sentPrefix = (pending.sentText ?? "").trimStart();
+        if (!sentPrefix) {
           await this.emitRecoveredChunk(pending, terminalReply.text);
         } else if (
-          terminalReply.text.length > sentText.length &&
-          terminalReply.text.startsWith(sentText)
+          terminalReply.text.length > sentPrefix.length &&
+          terminalReply.text.startsWith(sentPrefix)
         ) {
-          await this.emitRecoveredChunk(pending, terminalReply.text.slice(sentText.length));
+          await this.emitRecoveredChunk(pending, terminalReply.text.slice(sentPrefix.length));
         }
       }
       await this.finishPrompt(sessionId, pending, "end_turn", { claimed: true });

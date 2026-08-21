@@ -294,4 +294,61 @@ describe("acp translator disconnect reconciliation", () => {
     await lateEvent;
     await settled;
   });
+
+  it("recovers the suffix when the streamed prefix carries leading whitespace", async () => {
+    const sessionId = "session-1";
+    const sessionKey = "agent:main:main";
+    const sessionStore = createInMemorySessionStore();
+    sessionStore.createSession({ sessionId, sessionKey, cwd: "/tmp" });
+    const eventLedger = createInMemoryAcpEventLedger();
+    await eventLedger.startSession({ sessionId, sessionKey, cwd: "/tmp", complete: true });
+    const connection = createAcpConnection();
+    const sessionUpdate = connection["__sessionUpdateMock"];
+    let runId: string | undefined;
+    const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "chat.send") {
+        runId = params?.idempotencyKey as string | undefined;
+        return {};
+      }
+      if (method === "agent.wait") {
+        return {
+          status: "ok",
+          terminalReply: { disposition: "visible", text: "final answer" },
+        };
+      }
+      return {};
+    }) as GatewayClient["request"];
+    const agent = new AcpGatewayAgent(connection, createAcpGateway(request), {
+      eventLedger,
+      sessionStore,
+    });
+    const promptPromise = promptAgent(agent, sessionId);
+
+    await vi.waitFor(() => {
+      expect(runId).toBeTypeOf("string");
+    });
+    // Streaming preserves leading whitespace while the terminal reply producer
+    // trims it; the suffix must still be recovered from the trimmed prefix.
+    await agent.handleGatewayEvent(
+      createChatEvent({
+        runId,
+        sessionKey,
+        seq: 1,
+        state: "delta",
+        message: { content: [{ type: "text", text: " final" }] },
+      }),
+    );
+
+    agent.handleGatewayDisconnect("1006: connection lost");
+    agent.handleGatewayReconnect();
+
+    await expect(promptPromise).resolves.toEqual({ stopReason: "end_turn" });
+    expect(sessionUpdate).toHaveBeenCalledWith({
+      sessionId,
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: " answer" },
+      },
+    });
+  });
 });
