@@ -5,7 +5,7 @@ import {
   WEBHOOK_RATE_LIMIT_DEFAULTS,
   createAuthRateLimiter,
   isRequestBodyLimitError,
-  readRequestBodyWithLimit,
+  readWebhookBodyForResponse,
   resolveRequestClientIp,
   requestBodyErrorToText,
 } from "openclaw/plugin-sdk/webhook-ingress";
@@ -97,15 +97,13 @@ function readNextcloudTalkWebhookBody(
   maxBodyBytes: number,
   res: ServerResponse,
 ): Promise<string> {
-  return readRequestBodyWithLimit(req, {
+  return readWebhookBodyForResponse({
+    req,
+    res,
     // This read happens before signature verification, so keep the unauthenticated
     // body budget bounded even if the operator-configured post-parse limit is larger.
     maxBytes: Math.min(maxBodyBytes, PREAUTH_WEBHOOK_MAX_BODY_BYTES),
     timeoutMs: PREAUTH_WEBHOOK_BODY_TIMEOUT_MS,
-    // Hand the response over so the 413/408 below is flushed before the request is torn
-    // down. Destroying here would take the socket first and the caller would only ever
-    // observe a connection reset.
-    closeAfterResponse: res,
   });
 }
 

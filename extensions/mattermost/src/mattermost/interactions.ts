@@ -11,7 +11,7 @@ import { getMattermostRuntime } from "../runtime.js";
 import { updateMattermostPost, type MattermostClient, type MattermostPost } from "./client.js";
 import {
   isTrustedProxyAddress,
-  readRequestBodyWithLimit,
+  readWebhookBodyForResponse,
   resolveClientIp,
   type OpenClawConfig,
 } from "./runtime-api.js";
@@ -353,9 +353,10 @@ export function buildButtonProps(params: {
 // ── Request body reader ────────────────────────────────────────────────
 
 function readInteractionBody(req: IncomingMessage, res: ServerResponse): Promise<string> {
-  return readRequestBodyWithLimit(req, {
-    // Hand the response over so the rejection below is flushed before the connection ends.
-    closeAfterResponse: res,
+  // The response is handed over so the rejection below is flushed before the close.
+  return readWebhookBodyForResponse({
+    req,
+    res,
     maxBytes: INTERACTION_MAX_BODY_BYTES,
     timeoutMs: INTERACTION_BODY_TIMEOUT_MS,
   });

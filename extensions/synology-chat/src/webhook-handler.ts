@@ -11,7 +11,7 @@ import {
   beginWebhookRequestPipelineOrReject,
   createWebhookInFlightLimiter,
   isRequestBodyLimitError,
-  readRequestBodyWithLimit,
+  readWebhookBodyForResponse,
   resolveRequestClientIp,
   requestBodyErrorToText,
 } from "openclaw/plugin-sdk/webhook-ingress";
@@ -152,8 +152,8 @@ function getSynologyWebhookInFlightKey(account: ResolvedSynologyChatAccount): st
 /** Read the full request body as a string. */
 async function readBody(
   req: IncomingMessage,
-  timeoutMs = PREAUTH_BODY_TIMEOUT_MS,
-  res?: ServerResponse,
+  res: ServerResponse,
+  timeoutMs: number = PREAUTH_BODY_TIMEOUT_MS,
 ): Promise<
   | { ok: true; body: string }
   | {
@@ -163,12 +163,13 @@ async function readBody(
     }
 > {
   try {
-    const body = await readRequestBodyWithLimit(req, {
+    // The response is handed over so the rejection below is flushed before the close;
+    // destroying first would leave the caller with only a connection reset.
+    const body = await readWebhookBodyForResponse({
+      req,
+      res,
       maxBytes: PREAUTH_MAX_BODY_BYTES,
       timeoutMs,
-      // Hand the response over so the rejection below is flushed before the connection
-      // ends; destroying here would leave the caller with only a connection reset.
-      ...(res ? { closeAfterResponse: res } : {}),
     });
     return { ok: true, body };
   } catch (err) {
@@ -411,7 +412,7 @@ async function parseWebhookPayloadRequest(params: {
 }): Promise<
   { ok: false } | { ok: true; payload: SynologyWebhookPayload; rawEvent: SynologyWebhookRawEvent }
 > {
-  const bodyResult = await readBody(params.req, params.bodyTimeoutMs, params.res);
+  const bodyResult = await readBody(params.req, params.res, params.bodyTimeoutMs);
   if (!bodyResult.ok) {
     params.log?.error("Failed to read request body", bodyResult.error);
     respondJson(params.res, bodyResult.statusCode, { error: bodyResult.error });

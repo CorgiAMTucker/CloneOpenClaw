@@ -20,7 +20,7 @@ import {
 } from "openclaw/plugin-sdk/webhook-ingress";
 import {
   isRequestBodyLimitError,
-  readRequestBodyWithLimit,
+  readWebhookBodyForResponse,
   requestBodyErrorToText,
 } from "../api.js";
 import type { OpenClawPluginApi } from "../api.js";
@@ -1019,17 +1019,12 @@ export class VoiceCallWebhookServer {
   private readBody(
     req: http.IncomingMessage,
     maxBytes: number,
-    timeoutMs = WEBHOOK_BODY_TIMEOUT_MS,
-    res?: http.ServerResponse,
+    timeoutMs: number,
+    res: http.ServerResponse,
   ): Promise<string> {
-    // Hand the response over so the 413/408 below is flushed before the connection ends.
-    // Destroying here would take the socket first and the provider would only ever
-    // observe a connection reset.
-    return readRequestBodyWithLimit(req, {
-      maxBytes,
-      timeoutMs,
-      ...(res ? { closeAfterResponse: res } : {}),
-    });
+    // The response is handed over so the 413/408 below is flushed before the connection
+    // ends; destroying first takes the socket and the provider only observes a reset.
+    return readWebhookBodyForResponse({ req, res, maxBytes, timeoutMs });
   }
 
   /**

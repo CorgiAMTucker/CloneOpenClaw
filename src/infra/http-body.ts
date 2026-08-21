@@ -98,12 +98,6 @@ export type ReadRequestBodyOptions = {
   encoding?: BufferEncoding;
   /** Pause instead of destroying on size/timeout failures so a caller can flush a response first. */
   destroyOnLimit?: boolean;
-  /**
-   * Response that will carry the limit failure. Pausing alone leaves a rejected sender free to
-   * keep streaming into a request nobody will read, so pass the response here to pause, mark the
-   * connection for close, and tear the request down once that reply has flushed.
-   */
-  closeAfterResponse?: ServerResponse;
 };
 
 type RequestBodyLimitValues = {
@@ -148,22 +142,8 @@ function advanceRequestBodyChunk(
   };
 }
 
-function stopRequestBodyAfterLimit(
-  req: IncomingMessage,
-  destroyOnLimit: boolean,
-  closeAfterResponse?: ServerResponse,
-): void {
+function stopRequestBodyAfterLimit(req: IncomingMessage, destroyOnLimit: boolean): void {
   if (req.destroyed) {
-    return;
-  }
-  if (closeAfterResponse) {
-    // Stop reading, then let the response itself end the connection. Marking it for close
-    // makes the runtime flush the caller's status and only then tear the socket down, so a
-    // rejected sender still gets its status and cannot keep streaming afterwards.
-    req.pause();
-    if (!closeAfterResponse.headersSent) {
-      closeAfterResponse.setHeader("Connection", "close");
-    }
     return;
   }
   if (destroyOnLimit) {
@@ -396,12 +376,11 @@ export async function readRequestBodyWithLimit(
   const { maxBytes, timeoutMs } = resolveRequestBodyLimitValues(options);
   const encoding = options.encoding ?? "utf-8";
   const destroyOnLimit = options.destroyOnLimit !== false;
-  const closeAfterResponse = options.closeAfterResponse;
 
   const declaredLength = parseContentLengthHeader(req);
   if (declaredLength !== null && declaredLength > maxBytes) {
     const error = new RequestBodyLimitError({ code: "PAYLOAD_TOO_LARGE" });
-    stopRequestBodyAfterLimit(req, destroyOnLimit, closeAfterResponse);
+    stopRequestBodyAfterLimit(req, destroyOnLimit);
     throw error;
   }
 
@@ -434,7 +413,7 @@ export async function readRequestBodyWithLimit(
 
     const timer = setNodeTimeout(() => {
       const error = new RequestBodyLimitError({ code: "REQUEST_BODY_TIMEOUT" });
-      stopRequestBodyAfterLimit(req, destroyOnLimit, closeAfterResponse);
+      stopRequestBodyAfterLimit(req, destroyOnLimit);
       fail(error);
     }, timeoutMs);
 
@@ -446,7 +425,7 @@ export async function readRequestBodyWithLimit(
       totalBytes = progress.totalBytes;
       if (progress.exceeded) {
         const error = new RequestBodyLimitError({ code: "PAYLOAD_TOO_LARGE" });
-        stopRequestBodyAfterLimit(req, destroyOnLimit, closeAfterResponse);
+        stopRequestBodyAfterLimit(req, destroyOnLimit);
         fail(error);
         return;
       }
