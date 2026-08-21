@@ -3,6 +3,7 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayRecoveryRuntime } from "../../../gateway/server-instance-runtime.types.js";
 import { resetGatewayWorkAdmission } from "../../../process/gateway-work-admission.js";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
+import { buildSubagentList } from "./subagent-list.js";
 import { reconcileDurableSubagentKillIntent } from "./subagent-registry-sweep-kill.js";
 import { retireSupersededSubagentRun } from "./subagent-registry-sweeper-retire.js";
 import { createSubagentRegistrySweeper } from "./subagent-registry-sweeper.js";
@@ -613,8 +614,7 @@ describe("subagent registry recovery scheduling", () => {
 
   it("retries sessions.delete when expiry hits a dispatched but failed cleanup", async () => {
     const runtime = { current: {} as GatewayRecoveryRuntime };
-    const { entry, runs, callGateway, notifyContextEngineSubagentEnded, sweeper } =
-      createHarness(runtime);
+    const { entry, runs, callGateway, sweeper } = createHarness(runtime);
     const endedAt = Date.now() - 40 * 60_000;
     entry.cleanup = "delete";
     entry.deleteCleanupDispatchedAt = endedAt + 500;
@@ -665,6 +665,40 @@ describe("subagent registry recovery scheduling", () => {
       expect.objectContaining({ method: "sessions.delete" }),
     );
     expect(notifyContextEngineSubagentEnded).not.toHaveBeenCalled();
+    expect(runs.has(entry.runId)).toBe(false);
+  });
+
+  it("keeps a successful delete-cleanup receipt on the list until expiry", async () => {
+    const runtime = { current: {} as GatewayRecoveryRuntime };
+    const { entry, runs, callGateway, sweeper } = createHarness(runtime);
+    const endedAt = Date.now() - 5 * 60_000;
+    entry.cleanup = "delete";
+    entry.deleteCleanupDispatchedAt = endedAt + 500;
+    entry.deleteCleanupCompletedAt = endedAt + 800;
+    entry.cleanupCompletedAt = endedAt + 1_000;
+    entry.cleanupHandled = true;
+    entry.archiveAtMs = endedAt + 30 * 60_000;
+    entry.execution = {
+      status: "terminal",
+      startedAt: endedAt - 5_000,
+      endedAt,
+      outcome: { status: "ok" },
+    };
+
+    const listed = buildSubagentList({
+      cfg: {},
+      runs: [...runs.values()],
+      recentMinutes: 30,
+    });
+    expect(listed.recent.map((item) => item.runId)).toContain(entry.runId);
+    expect(callGateway).not.toHaveBeenCalled();
+
+    entry.archiveAtMs = Date.now() - 1;
+    await sweeper.sweepOnce();
+
+    expect(callGateway).not.toHaveBeenCalledWith(
+      expect.objectContaining({ method: "sessions.delete" }),
+    );
     expect(runs.has(entry.runId)).toBe(false);
   });
 
