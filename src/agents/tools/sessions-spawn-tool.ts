@@ -153,7 +153,12 @@ function createSessionsSpawnToolSchema(params: {
       { description: 'Runtime; visible=true requires "subagent".' },
     ),
     agentId: Type.Optional(Type.String()),
-    model: Type.Optional(Type.String()),
+    model: Type.Optional(
+      Type.String({
+        description:
+          "Child model override. For native sub-agents, append @<auth-profile> to pin a compatible configured profile; missing or provider-incompatible profiles reject the spawn before child state is created.",
+      }),
+    ),
     runTimeoutSeconds: Type.Optional(
       Type.Integer({
         minimum: 0,
