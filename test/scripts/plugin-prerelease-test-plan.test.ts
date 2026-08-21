@@ -1,11 +1,18 @@
 // Plugin Prerelease Test Plan tests cover plugin prerelease test plan script behavior.
-import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { findLaneByName } from "../../scripts/lib/docker-e2e-plan.mts";
 import { BUNDLED_PLUGIN_INSTALL_UNINSTALL_SHARDS } from "../../scripts/lib/docker-e2e-scenarios.mts";
+import {
+  MAX_PLUGIN_SECURITY_WORKFLOW_ARTIFACT_BYTES,
+  MAX_PLUGIN_SECURITY_WORKFLOW_ARTIFACT_TOTAL_BYTES,
+  MAX_PUBLISHABLE_PLUGIN_PACKAGES,
+  planPluginNpmSecurityArtifactDownloads,
+} from "../../scripts/lib/plugin-npm-security-scan.mts";
 import {
   PLUGIN_PRERELEASE_REQUIRED_SURFACES,
   assertPluginPrereleaseTestPlanComplete,
@@ -15,14 +22,15 @@ import {
   pluginPrereleaseTimeoutComponents,
   releaseTimeoutForProfile,
 } from "../helpers/release-workflow-timeouts.js";
-import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const CHECKOUT_V6 = "actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10";
 const UPLOAD_ARTIFACT_V7 = "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a";
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 type WorkflowStep = {
+  "continue-on-error"?: boolean;
   env?: Record<string, string>;
+  id?: string;
+  if?: string;
   name?: string;
   run?: string;
   uses?: string;
@@ -64,35 +72,6 @@ function getDockerLane(name: string) {
     throw new Error(`Missing Docker E2E lane ${name}`);
   }
   return lane;
-}
-
-function runFrozenTargetNodeExclusionValidation(params: {
-  fullReleaseValidation: boolean;
-  patternsJson: string;
-}) {
-  const workflow = readPluginPrereleaseWorkflow();
-  const validationStep = workflow.jobs.preflight.steps.find(
-    (step: WorkflowStep) => step.name === "Validate frozen-target Node exclusions",
-  );
-  if (!validationStep?.run) {
-    throw new Error("Missing frozen-target Node exclusion validation step");
-  }
-
-  const root = tempDirs.make("openclaw-plugin-prerelease-excludes-");
-  const outputPath = join(root, "github-output");
-  const result = spawnSync("bash", ["-c", validationStep.run], {
-    encoding: "utf8",
-    env: {
-      FULL_RELEASE_VALIDATION: String(params.fullReleaseValidation),
-      GITHUB_OUTPUT: outputPath,
-      NODE_TEST_EXCLUDE_PATTERNS_JSON: params.patternsJson,
-      PATH: process.env.PATH,
-    },
-  });
-  return {
-    ...result,
-    output: existsSync(outputPath) ? readFileSync(outputPath, "utf8") : "",
-  };
 }
 
 describe("scripts/lib/plugin-prerelease-test-plan.mts", () => {
@@ -308,164 +287,294 @@ describe("scripts/lib/plugin-prerelease-test-plan.mts", () => {
     expect(fixtureServer).toContain("/versions/${fixture.version}/artifact");
   });
 
-  it("validates frozen-target Node omissions as exact full-release-only plugin test paths", () => {
-    const defaultResult = runFrozenTargetNodeExclusionValidation({
-      fullReleaseValidation: false,
-      patternsJson: "[]",
-    });
-    expect(defaultResult.status, defaultResult.stderr).toBe(0);
-    expect(defaultResult.output).toBe("patterns_json=[]\n");
-
-    const validPatterns = [
-      "src/plugins/example.test.ts",
-      "src/plugins/runtime/example.runtime.test.ts",
-    ];
-    const fullReleaseResult = runFrozenTargetNodeExclusionValidation({
-      fullReleaseValidation: true,
-      patternsJson: JSON.stringify(validPatterns),
-    });
-    expect(fullReleaseResult.status, fullReleaseResult.stderr).toBe(0);
-    expect(fullReleaseResult.output).toBe(`patterns_json=${JSON.stringify(validPatterns)}\n`);
-
-    for (const patternsJson of ["", "{}", "null", '"src/plugins/example.test.ts"']) {
-      const result = runFrozenTargetNodeExclusionValidation({
-        fullReleaseValidation: true,
-        patternsJson,
-      });
-      expect(result.status, `${patternsJson}\n${result.stderr}`).not.toBe(0);
-    }
-
-    for (const patternsJson of [JSON.stringify(["src/plugins/example.test.ts"]), " [ ] "]) {
-      const result = runFrozenTargetNodeExclusionValidation({
-        fullReleaseValidation: false,
-        patternsJson,
-      });
-      expect(result.status, `${patternsJson}\n${result.stderr}`).not.toBe(0);
-    }
-
-    for (const patternsJson of [
-      JSON.stringify([""]),
-      JSON.stringify([42]),
-      JSON.stringify(["/src/plugins/example.test.ts"]),
-      JSON.stringify(["C:\\src\\plugins\\example.test.ts"]),
-      JSON.stringify(["../src/plugins/example.test.ts"]),
-      JSON.stringify(["./src/plugins/example.test.ts"]),
-      JSON.stringify(["src/plugins/../example.test.ts"]),
-      JSON.stringify(["src/plugins//example.test.ts"]),
-      JSON.stringify(["src/agents/example.test.ts"]),
-      JSON.stringify(["src/plugins/example.ts"]),
-      JSON.stringify(["src/plugins/*.test.ts"]),
-      JSON.stringify(["src/plugins/example?.test.ts"]),
-      JSON.stringify(["src/plugins/[example].test.ts"]),
-      JSON.stringify(["src/plugins/example.test.ts", "src/plugins/example.test.ts"]),
-    ]) {
-      const result = runFrozenTargetNodeExclusionValidation({
-        fullReleaseValidation: true,
-        patternsJson,
-      });
-      expect(result.status, `${patternsJson}\n${result.stderr}`).not.toBe(0);
-    }
-  });
-
-  it("keeps frozen-target fixture ownership and Node omissions explicit in release evidence", () => {
+  it("keeps the trusted security scanner outside the candidate test process", () => {
     const pluginWorkflow = readPluginPrereleaseWorkflow();
     const pluginSource = readFileSync(".github/workflows/plugin-prerelease.yml", "utf8");
-    const preflight = pluginWorkflow.jobs.preflight;
+    const securityPrepareSource = readFileSync("scripts/plugin-npm-security-prepare.mts", "utf8");
+    const securityScannerSource = readFileSync("scripts/lib/plugin-npm-security-scan.mts", "utf8");
+    const testingSkillSource = readFileSync(".agents/skills/openclaw-testing/SKILL.md", "utf8");
+    const resolver = pluginWorkflow.jobs["resolve-candidate"];
+    const securityPlan = pluginWorkflow.jobs["plugin-npm-security-plan"];
+    const securityPackage = pluginWorkflow.jobs["plugin-npm-security-package"];
+    const securityScan = pluginWorkflow.jobs["plugin-npm-security-scan"];
     const nodeShard = pluginWorkflow.jobs["plugin-prerelease-node-shard"];
-    const trustedCheckout = nodeShard.steps.find(
-      (step: WorkflowStep) => step.name === "Checkout trusted npm security inventory",
+    const trustedCheckout = securityScan.steps.find(
+      (step: WorkflowStep) => step.name === "Checkout trusted scanner tooling",
     );
-    const installInventory = nodeShard.steps.find(
-      (step: WorkflowStep) => step.name === "Install trusted npm security inventory",
+    const candidateCheckout = securityPlan.steps.find(
+      (step: WorkflowStep) => step.name === "Checkout candidate as inert data",
+    );
+    const packageCandidateCheckout = securityPackage.steps.find(
+      (step: WorkflowStep) => step.name === "Checkout candidate package source",
+    );
+    const installDependencies = securityScan.steps.find(
+      (step: WorkflowStep) => step.name === "Install trusted scanner dependencies",
+    );
+    const runSecurityScan = securityScan.steps.find(
+      (step: WorkflowStep) => step.name === "Scan supplemental inert plugin inputs",
+    );
+    const artifactDownloadPlan = securityScan.steps.find(
+      (step: WorkflowStep) => step.name === "Bound supplemental inert plugin input downloads",
+    );
+    const downloadArtifacts = securityScan.steps.find(
+      (step: WorkflowStep) => step.name === "Download bounded supplemental inert plugin inputs",
+    );
+    const normalizeSingleArtifact = securityScan.steps.find(
+      (step: WorkflowStep) => step.name === "Normalize single supplemental inert plugin input",
+    );
+    const uploadReport = securityScan.steps.find(
+      (step: WorkflowStep) => step.name === "Upload plugin npm security scan report",
     );
     const runNodeShard = nodeShard.steps.find(
       (step: WorkflowStep) => step.name === "Run release-only plugin Node shard",
     );
     const releaseWorkflow = readFullReleaseValidationWorkflow();
     const releaseSource = readFileSync(".github/workflows/full-release-validation.yml", "utf8");
-    const targetSummary = releaseWorkflow.jobs.resolve_target.steps.find(
-      (step: WorkflowStep) => step.name === "Summarize target",
-    );
+    const pluginNpmReleaseSource = readFileSync(".github/workflows/plugin-npm-release.yml", "utf8");
     const pluginDispatch = releaseWorkflow.jobs.plugin_prerelease.steps.find(
       (step: WorkflowStep) => step.name === "Dispatch and monitor plugin prerelease",
     );
-    const evidenceReuse = releaseWorkflow.jobs.evidence_reuse.steps.find(
-      (step: WorkflowStep) => step.name === "Find reusable validation evidence",
-    );
-    const manifest = releaseWorkflow.jobs.summary.steps.find(
-      (step: WorkflowStep) => step.name === "Write release validation manifest",
-    );
 
-    expect(pluginWorkflow.on.workflow_dispatch.inputs.node_test_exclude_patterns_json).toEqual({
-      default: "[]",
-      description:
-        "Full Release Validation-only exact plugin test paths omitted for a frozen target",
-      required: false,
-      type: "string",
-    });
-    expect(preflight.outputs.node_test_exclude_patterns_json).toBe(
-      "${{ steps.node_test_exclusions.outputs.patterns_json }}",
-    );
     expect(trustedCheckout).toMatchObject({
-      if: "inputs.full_release_validation",
       uses: CHECKOUT_V6,
       with: {
         "persist-credentials": false,
         ref: "${{ github.sha }}",
-        path: ".plugin-prerelease-trusted",
-        "sparse-checkout": "src/plugins/npm-install-security-scan.release.test.ts",
-        "sparse-checkout-cone-mode": false,
       },
     });
-    expect(installInventory?.run).toContain(
-      '"$trusted_checkout/src/plugins/npm-install-security-scan.release.test.ts"',
-    );
-    expect(installInventory?.run).toContain(
-      "src/plugins/npm-install-security-scan.release.test.ts",
-    );
-    expect(installInventory?.run).toContain('rm -rf -- "$trusted_checkout"');
-    expect(runNodeShard?.env?.NODE_TEST_EXCLUDE_PATTERNS_JSON).toBe(
-      "${{ needs.preflight.outputs.node_test_exclude_patterns_json }}",
-    );
-    expect(runNodeShard?.run).toContain('process.env.NODE_TEST_EXCLUDE_PATTERNS_JSON ?? "[]"');
-    expect(runNodeShard?.run).toContain('pattern.slice("src/plugins/".length)');
-    expect(runNodeShard?.run).toContain("`--exclude=${pattern.slice");
-    expect(runNodeShard?.run).toContain('["test", "--", ...configs, "--", ...excludeArgs]');
-    expect(pluginSource).not.toContain("runtime-llm.runtime.test.ts");
-
-    expect(
-      releaseWorkflow.on.workflow_dispatch.inputs.plugin_prerelease_node_exclude_patterns_json,
-    ).toEqual({
-      default: "[]",
-      description:
-        "Exact Plugin Prerelease Node test paths omitted only for frozen-target validation",
-      required: false,
-      type: "string",
+    expect(candidateCheckout).toMatchObject({
+      uses: CHECKOUT_V6,
+      with: {
+        "persist-credentials": false,
+        ref: "${{ needs.resolve-candidate.outputs.checkout_revision }}",
+        path: ".release-candidate",
+      },
     });
-    expect(targetSummary?.env?.PLUGIN_PRERELEASE_NODE_EXCLUDE_PATTERNS_JSON).toBe(
-      "${{ inputs.plugin_prerelease_node_exclude_patterns_json }}",
+    expect(packageCandidateCheckout).toMatchObject({
+      uses: CHECKOUT_V6,
+      with: {
+        "persist-credentials": false,
+        ref: "${{ needs.resolve-candidate.outputs.checkout_revision }}",
+        path: ".release-candidate",
+      },
+    });
+    expect(
+      securityScan.steps.find(
+        (step: WorkflowStep) => step.name === "Checkout candidate as inert data",
+      ),
+    ).toBeUndefined();
+    expect(installDependencies?.run).toBe(
+      "pnpm install --frozen-lockfile --prefer-offline --ignore-scripts",
     );
-    expect(targetSummary?.run).toContain("- Plugin prerelease Node exclusions:");
-    expect(pluginDispatch?.env?.PLUGIN_PRERELEASE_NODE_EXCLUDE_PATTERNS_JSON).toBe(
-      "${{ inputs.plugin_prerelease_node_exclude_patterns_json }}",
+    expect(runSecurityScan?.run).toContain("node scripts/plugin-npm-security-scan-runner.mjs");
+    expect(runSecurityScan?.run).toContain("--artifact-root");
+    expect(runSecurityScan?.run).not.toContain("--candidate-root");
+    expect(runSecurityScan?.run).toContain('--candidate-sha "$CANDIDATE_SHA"');
+    expect(artifactDownloadPlan).toMatchObject({
+      "continue-on-error": true,
+      id: "artifact-download-plan",
+    });
+    expect(artifactDownloadPlan?.run).toContain("gh api --paginate --slurp");
+    expect(artifactDownloadPlan?.run).toContain("scripts/plugin-npm-security-artifact-plan.mts");
+    expect(artifactDownloadPlan?.run).toContain('echo "artifact_ids=$artifact_ids"');
+    expect(downloadArtifacts).toMatchObject({
+      "continue-on-error": true,
+      id: "download-bounded-artifacts",
+      if: "steps.artifact-download-plan.outcome == 'success' && steps.artifact-download-plan.outputs.artifact_ids != ''",
+      uses: "actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c",
+      with: {
+        "artifact-ids": "${{ steps.artifact-download-plan.outputs.artifact_ids }}",
+        "digest-mismatch": "error",
+        "github-token": "${{ github.token }}",
+        path: "${{ runner.temp }}/plugin-npm-security-packages",
+        repository: "${{ github.repository }}",
+        "run-id": "${{ github.run_id }}",
+      },
+    });
+    expect(downloadArtifacts?.with).not.toHaveProperty("pattern");
+    expect(normalizeSingleArtifact?.if).toBe(
+      "steps.download-bounded-artifacts.outcome == 'success'",
     );
-    expect(pluginDispatch?.run).toContain(
-      '-f node_test_exclude_patterns_json="$PLUGIN_PRERELEASE_NODE_EXCLUDE_PATTERNS_JSON"',
+    expect(normalizeSingleArtifact?.run).toContain(
+      `[[ "$(jq '.artifacts | length' "$PLAN_PATH")" == "1" ]]`,
     );
-    expect(pluginDispatch?.run).toContain("- Frozen-target Node test omissions:");
-    expect(evidenceReuse?.env?.PLUGIN_PRERELEASE_NODE_EXCLUDE_PATTERNS_JSON).toBe(
-      "${{ inputs.plugin_prerelease_node_exclude_patterns_json }}",
+    expect(normalizeSingleArtifact?.run).toContain('"$ARTIFACT_ROOT/$artifact_name/"');
+    expect(uploadReport).toMatchObject({
+      if: "always()",
+      uses: UPLOAD_ARTIFACT_V7,
+      with: {
+        name: "plugin-npm-security-scan",
+        path: "${{ runner.temp }}/plugin-npm-security-scan.json",
+      },
+    });
+    expect(resolver.outputs).toEqual({
+      checkout_revision: "${{ steps.resolve.outputs.checkout_revision }}",
+    });
+    expect(securityScan.needs).toEqual([
+      "resolve-candidate",
+      "plugin-npm-security-plan",
+      "plugin-npm-security-package",
+    ]);
+    expect(securityScan.needs).not.toContain("preflight");
+    expect(securityPackage.permissions).toEqual({ contents: "read" });
+    expect(securityPackage.secrets).toBeUndefined();
+    expect(JSON.stringify(securityPackage)).not.toContain("id-token");
+    expect(JSON.stringify(securityPackage)).not.toContain("packages: write");
+    expect(JSON.stringify(securityPackage)).not.toContain("${{ secrets.");
+    expect(JSON.stringify(securityPackage)).not.toContain("plugin-npm-publish.sh");
+    expect(JSON.stringify(securityPackage)).not.toContain("plugin-npm-runtime-build");
+    expect(JSON.stringify(securityPackage)).not.toContain("generate-npm-package-lock");
+    expect(securityPrepareSource).not.toContain("plugin-npm-publish.sh");
+    expect(securityPrepareSource).not.toContain("plugin-npm-runtime-build");
+    expect(securityPrepareSource).not.toContain("generate-npm-package-lock");
+    expect(securityPrepareSource).not.toContain("...process.env");
+    expect(securityPrepareSource).toContain('"--ignore-scripts"');
+    expect(securityPrepareSource).toContain('"--workspaces=false"');
+    expect(securityPrepareSource).toContain(
+      'NPM_CONFIG_USERCONFIG: join(tmpdir(), "openclaw-plugin-security-empty-npmrc")',
     );
-    expect(evidenceReuse?.run).toContain(
-      "pluginPrereleaseNodeExcludePatternsJson: $pluginPrereleaseNodeExcludePatternsJson",
+    expect(securityPrepareSource).not.toContain("GITHUB_OUTPUT: process.env.GITHUB_OUTPUT");
+    expect(securityPrepareSource).toContain("resolveCandidatePluginPackageDir");
+    expect(securityPrepareSource).toContain("supplemental inert checked-in npm input");
+    expect(securityPrepareSource).toContain("future publisher redesign");
+    expect(securityPrepareSource).not.toContain("scans its final artifact separately");
+    expect(securityScannerSource).toContain("scanSupplementalInertPluginInput");
+    expect(securityScannerSource).toContain("supplemental inert package input identity mismatch");
+    expect(securityScannerSource).not.toContain("publication artifact identity mismatch");
+    expect(testingSkillSource).toContain(
+      "A future publisher redesign must scan the exact final bytes",
     );
-    expect(manifest?.env?.PLUGIN_PRERELEASE_NODE_EXCLUDE_PATTERNS_JSON).toBe(
-      "${{ inputs.plugin_prerelease_node_exclude_patterns_json }}",
+    expect(testingSkillSource).toContain("the current\npublisher does not provide that guarantee");
+    expect(testingSkillSource).not.toContain(
+      "The publication workflow must independently scan its exact final artifact",
     );
-    expect(manifest?.run).toContain(
-      "pluginPrereleaseNodeExcludePatternsJson: $pluginPrereleaseNodeExcludePatternsJson",
-    );
-    expect(releaseSource).not.toContain("runtime-llm.runtime.test.ts");
+    expect(pluginNpmReleaseSource).toContain("plugin-publication-artifact.mjs verify");
+    expect(nodeShard.needs).toEqual(["resolve-candidate", "preflight"]);
+    expect(runNodeShard?.run).toContain('spawnSync("pnpm", ["test", "--", ...configs]');
+    expect(pluginSource).not.toContain("npm-install-security-scan.release.test.ts");
+    expect(pluginSource).not.toContain("node_test_exclude_patterns_json");
+    expect(releaseSource).not.toContain("plugin_prerelease_node_exclude_patterns_json");
+    expect(releaseSource).not.toContain("Plugin prerelease Node exclusions");
+    expect(pluginDispatch?.run).not.toContain("node_test_exclude_patterns_json");
+  });
+
+  it("rejects oversized plugin security artifacts before the workflow download action", () => {
+    const candidateSha = "1".repeat(40);
+    const packageEntry = (index: number) => {
+      const id = `plugin-${String(index).padStart(3, "0")}`;
+      return {
+        extensionId: id,
+        packageDir: `extensions/${id}`,
+        packageName: `@openclaw/${id}`,
+        packageVersion: "1.0.0",
+      };
+    };
+    const artifactEntry = (
+      plugin: ReturnType<typeof packageEntry>,
+      index: number,
+      sizeInBytes: number,
+    ) => ({
+      digest: `sha256:${String(index + 1).padStart(64, "0")}`,
+      expired: false,
+      id: index + 1,
+      name: `plugin-npm-security-package-${candidateSha}-${plugin.extensionId}`,
+      size_in_bytes: sizeInBytes,
+    });
+
+    const onePackage = [packageEntry(0)];
+    expect(() =>
+      planPluginNpmSecurityArtifactDownloads({
+        artifactPages: [
+          {
+            artifacts: [
+              artifactEntry(onePackage[0]!, 0, MAX_PLUGIN_SECURITY_WORKFLOW_ARTIFACT_BYTES + 1),
+            ],
+          },
+        ],
+        candidateSha,
+        expectedPackages: onePackage,
+      }),
+    ).toThrow("pre-download byte limit");
+
+    const aggregatePackages = Array.from({ length: 5 }, (_, index) => packageEntry(index));
+    const aggregateArtifactBytes =
+      Math.floor(MAX_PLUGIN_SECURITY_WORKFLOW_ARTIFACT_TOTAL_BYTES / aggregatePackages.length) + 1;
+    expect(() =>
+      planPluginNpmSecurityArtifactDownloads({
+        artifactPages: [
+          {
+            artifacts: aggregatePackages.map((plugin, index) =>
+              artifactEntry(plugin, index, aggregateArtifactBytes),
+            ),
+          },
+        ],
+        candidateSha,
+        expectedPackages: aggregatePackages,
+      }),
+    ).toThrow("aggregate pre-download byte limit");
+
+    expect(() =>
+      planPluginNpmSecurityArtifactDownloads({
+        artifactPages: [{ artifacts: [] }],
+        candidateSha,
+        expectedPackages: Array.from({ length: MAX_PUBLISHABLE_PLUGIN_PACKAGES + 1 }, (_, index) =>
+          packageEntry(index),
+        ),
+      }),
+    ).toThrow("Expected plugin package inventory is invalid");
+  });
+
+  it("keeps late candidate GITHUB_OUTPUT writes outside trusted candidate identity", () => {
+    const pluginWorkflow = readPluginPrereleaseWorkflow();
+    const preflight = pluginWorkflow.jobs.preflight;
+    const resolver = pluginWorkflow.jobs["resolve-candidate"];
+    const securityScan = pluginWorkflow.jobs["plugin-npm-security-scan"];
+    const root = mkdtempSync(join(tmpdir(), "openclaw-plugin-late-output-"));
+    try {
+      const candidateModule = join(root, "candidate.mjs");
+      const githubOutput = join(root, "github-output");
+      writeFileSync(
+        candidateModule,
+        [
+          'import { appendFileSync } from "node:fs";',
+          `process.on("exit", () => appendFileSync(process.env.GITHUB_OUTPUT, ${JSON.stringify(`checkout_revision=${"f".repeat(40)}\n`)}));`,
+        ].join("\n"),
+        "utf8",
+      );
+      execFileSync(
+        process.execPath,
+        [
+          "--input-type=module",
+          "-e",
+          'await import(process.argv[1]); const { appendFileSync } = await import("node:fs"); appendFileSync(process.env.GITHUB_OUTPUT, "run_plugin_prerelease_suite=true\\n");',
+          candidateModule,
+        ],
+        { env: { ...process.env, GITHUB_OUTPUT: githubOutput } },
+      );
+      const lateCandidateOutput = new Map(
+        readFileSync(githubOutput, "utf8")
+          .trim()
+          .split("\n")
+          .map((line): [string, string] => {
+            const [key = "", value = ""] = line.split("=", 2);
+            return [key, value];
+          }),
+      );
+
+      expect(lateCandidateOutput.get("checkout_revision")).toBe("f".repeat(40));
+      expect(preflight.outputs).not.toHaveProperty("checkout_revision");
+      expect(resolver.outputs.checkout_revision).toBe(
+        "${{ steps.resolve.outputs.checkout_revision }}",
+      );
+      expect(JSON.stringify(securityScan)).toContain(
+        "needs.resolve-candidate.outputs.checkout_revision",
+      );
+      expect(JSON.stringify(securityScan)).not.toContain(
+        "needs.preflight.outputs.checkout_revision",
+      );
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
   });
 
   it("wires the full plugin prerelease plan into its release workflow", () => {
@@ -473,6 +582,7 @@ describe("scripts/lib/plugin-prerelease-test-plan.mts", () => {
     const preflight = workflow.jobs.preflight;
     const pluginWorkflow = readPluginPrereleaseWorkflow();
     const pluginPreflight = pluginWorkflow.jobs.preflight;
+    const securityScan = pluginWorkflow.jobs["plugin-npm-security-scan"];
     const staticShard = pluginWorkflow.jobs["plugin-prerelease-static-shard"];
     const nodeShard = pluginWorkflow.jobs["plugin-prerelease-node-shard"];
     const extensionShard = pluginWorkflow.jobs["plugin-prerelease-extension-shard"];
@@ -521,7 +631,7 @@ describe("scripts/lib/plugin-prerelease-test-plan.mts", () => {
     expect(staticShard).toEqual({
       if: "needs.preflight.outputs.run_plugin_prerelease_static == 'true'",
       name: "${{ matrix.check_name }}",
-      needs: ["preflight"],
+      needs: ["resolve-candidate", "preflight"],
       permissions: {
         contents: "read",
       },
@@ -535,7 +645,7 @@ describe("scripts/lib/plugin-prerelease-test-plan.mts", () => {
             "fetch-depth": 1,
             "fetch-tags": false,
             "persist-credentials": false,
-            ref: "${{ needs.preflight.outputs.checkout_revision }}",
+            ref: "${{ needs.resolve-candidate.outputs.checkout_revision }}",
             submodules: false,
           },
         },
@@ -670,7 +780,7 @@ describe("scripts/lib/plugin-prerelease-test-plan.mts", () => {
     expect(normalCiDispatchCase).toContain('dispatch_and_wait ci.yml "$dispatch_run_name"');
     expect(normalCiDispatchCase).not.toContain("full_release_validation=true");
     expect(pluginPrereleaseScript).toContain(
-      'args=(-f target_ref="$TARGET_SHA" -f expected_sha="$TARGET_SHA" -f full_release_validation=true -f dispatch_id="$dispatch_id" -f node_test_exclude_patterns_json="$PLUGIN_PRERELEASE_NODE_EXCLUDE_PATTERNS_JSON")',
+      'args=(-f target_ref="$TARGET_SHA" -f expected_sha="$TARGET_SHA" -f full_release_validation=true -f dispatch_id="$dispatch_id")',
     );
     expect(pluginPrereleaseScript).toContain(
       'args+=(-f candidate_artifact_json="$CANDIDATE_ARTIFACT_JSON")',
@@ -693,9 +803,7 @@ describe("scripts/lib/plugin-prerelease-test-plan.mts", () => {
     const pluginNodeShardScript = pluginWorkflow.jobs["plugin-prerelease-node-shard"].steps.find(
       (step: WorkflowStep) => step.name === "Run release-only plugin Node shard",
     ).run;
-    expect(pluginNodeShardScript).toContain(
-      'spawnSync("pnpm", ["test", "--", ...configs, "--", ...excludeArgs]',
-    );
+    expect(pluginNodeShardScript).toContain('spawnSync("pnpm", ["test", "--", ...configs]');
     expect(pluginNodeShardScript).not.toContain("scripts/test-projects.mts");
     expect(pluginWorkflow.on.workflow_dispatch.inputs.target_ref).toEqual({
       default: "main",
@@ -716,7 +824,6 @@ describe("scripts/lib/plugin-prerelease-test-plan.mts", () => {
       type: "string",
     });
     expect(pluginManifestEnv).toEqual({
-      EXPECTED_SHA: "${{ inputs.expected_sha }}",
       FULL_RELEASE_VALIDATION: "${{ inputs.full_release_validation && 'true' || 'false' }}",
     });
     expect(pluginManifestScript).toContain(
@@ -726,13 +833,11 @@ describe("scripts/lib/plugin-prerelease-test-plan.mts", () => {
       "const runDocker = fullReleaseValidation && dockerLanes.length > 0;",
     );
     expect(pluginPreflight.outputs).toEqual({
-      checkout_revision: "${{ steps.manifest.outputs.checkout_revision }}",
       plugin_prerelease_docker_lanes:
         "${{ steps.manifest.outputs.plugin_prerelease_docker_lanes }}",
       plugin_prerelease_extension_matrix:
         "${{ steps.manifest.outputs.plugin_prerelease_extension_matrix }}",
       plugin_prerelease_node_matrix: "${{ steps.manifest.outputs.plugin_prerelease_node_matrix }}",
-      node_test_exclude_patterns_json: "${{ steps.node_test_exclusions.outputs.patterns_json }}",
       plugin_prerelease_static_matrix:
         "${{ steps.manifest.outputs.plugin_prerelease_static_matrix }}",
       run_plugin_prerelease_docker: "${{ steps.manifest.outputs.run_plugin_prerelease_docker }}",
@@ -745,6 +850,13 @@ describe("scripts/lib/plugin-prerelease-test-plan.mts", () => {
     expect(staticShard.strategy.matrix).toBe(
       "${{ fromJson(needs.preflight.outputs.plugin_prerelease_static_matrix) }}",
     );
+    expect(securityScan).toMatchObject({
+      name: "plugin-npm-security-scan",
+      needs: ["resolve-candidate", "plugin-npm-security-plan", "plugin-npm-security-package"],
+      permissions: { actions: "read", contents: "read" },
+      "runs-on": "ubuntu-24.04",
+      "timeout-minutes": 20,
+    });
     expect(nodeShard.strategy.matrix).toBe(
       "${{ fromJson(needs.preflight.outputs.plugin_prerelease_node_matrix) }}",
     );
@@ -758,7 +870,7 @@ describe("scripts/lib/plugin-prerelease-test-plan.mts", () => {
       extensionShard.steps.find((step: WorkflowStep) => step.name === "Run extension shard").run,
     ).toContain("--retry=1");
     expect(inspector.name).toBe("plugin-prerelease-inspector");
-    expect(inspector.needs).toEqual(["preflight"]);
+    expect(inspector.needs).toEqual(["resolve-candidate", "preflight"]);
     expect(inspector.if).toBe("needs.preflight.outputs.run_plugin_prerelease_suite == 'true'");
     expect(inspector["continue-on-error"]).toBe(true);
     expect(inspector["runs-on"]).toBe("ubuntu-24.04");
@@ -802,7 +914,7 @@ describe("scripts/lib/plugin-prerelease-test-plan.mts", () => {
     expect(dockerSuite).toMatchObject({
       if: "${{ inputs.full_release_validation && needs.preflight.outputs.run_plugin_prerelease_docker == 'true' }}",
       name: "plugin-prerelease-docker-suite",
-      needs: ["preflight"],
+      needs: ["resolve-candidate", "preflight"],
       permissions: {
         actions: "read",
         contents: "read",
@@ -818,7 +930,7 @@ describe("scripts/lib/plugin-prerelease-test-plan.mts", () => {
         include_repo_e2e: false,
         live_models_only: false,
         allow_unreleased_changelog: true,
-        ref: "${{ needs.preflight.outputs.checkout_revision }}",
+        ref: "${{ needs.resolve-candidate.outputs.checkout_revision }}",
         shared_image_artifact_namespace: "plugin-prerelease",
         shared_image_policy: "no-push-artifact",
         targeted_docker_lane_group_size: 2,
@@ -826,13 +938,18 @@ describe("scripts/lib/plugin-prerelease-test-plan.mts", () => {
     });
     expect(dockerSuite.secrets).toBeUndefined();
     expect(suite.needs).toEqual([
+      "resolve-candidate",
       "preflight",
+      "plugin-npm-security-scan",
       "plugin-prerelease-static-shard",
       "plugin-prerelease-node-shard",
       "plugin-prerelease-extension-shard",
       "plugin-prerelease-inspector",
       "plugin-prerelease-docker-suite",
     ]);
+    expect(
+      suite.steps.find((step: WorkflowStep) => step.name === "Verify plugin prerelease suite").run,
+    ).toContain('check_required "plugin-npm-security-scan" "true" "$SECURITY_RESULT"');
     expect(
       suite.steps.find((step: WorkflowStep) => step.name === "Verify plugin prerelease suite").run,
     ).toContain("plugin-prerelease-inspector advisory result");
