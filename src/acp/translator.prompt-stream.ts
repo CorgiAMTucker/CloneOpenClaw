@@ -20,7 +20,11 @@ import { extractAttachmentsFromPrompt, extractTextFromPrompt } from "./event-map
 import { parseSessionMeta } from "./session-mapper.js";
 import { AcpTranslatorAgentEvents } from "./translator.agent-events.js";
 import { AcpTranslatorDisconnects } from "./translator.disconnects.js";
-import type { AcpPendingApprovalRelay, AcpPendingPrompt } from "./translator.prompt-state.js";
+import type {
+  AcpAgentWaitResult,
+  AcpPendingApprovalRelay,
+  AcpPendingPrompt,
+} from "./translator.prompt-state.js";
 import type { GatewayChatContentBlock } from "./translator.replay.js";
 import type { AcpTranslatorSessionState } from "./translator.session-state.js";
 import type { AcpTranslatorSessionUpdates } from "./translator.session-updates.js";
@@ -131,23 +135,8 @@ export class AcpTranslatorPromptStream {
       gateway,
       this.pendingPrompts,
       (sessionId, runId) => this.getPendingPrompt(sessionId, runId),
-      (sessionId, pending, stopReason) => this.finishPrompt(sessionId, pending, stopReason),
+      (sessionId, pending, result) => this.settleRecoveredPrompt(sessionId, pending, result),
       (pending, error, options) => this.rejectPendingPrompt(pending, error, options),
-      (pending, text) =>
-        // Make the recovered chunk durable in the ledger, but do not let ACP
-        // client backpressure or a rejected delivery block prompt settlement.
-        this.sessionUpdates.emit({
-          sessionId: pending.sessionId,
-          sessionKey: pending.sessionKey,
-          ...(pending.ledgerSessionId ? { ledgerSessionId: pending.ledgerSessionId } : {}),
-          runId: pending.idempotencyKey,
-          record: true,
-          waitForDelivery: false,
-          update: {
-            sessionUpdate: "agent_message_chunk",
-            content: { type: "text", text },
-          },
-        }),
       log,
     );
   }
@@ -615,8 +604,9 @@ export class AcpTranslatorPromptStream {
     sessionId: string,
     pending: AcpPendingPrompt,
     stopReason: StopReason,
+    options: { claimed?: boolean } = {},
   ): Promise<void> {
-    if (!this.claimPendingPrompt(pending)) {
+    if (!options.claimed && !this.claimPendingPrompt(pending)) {
       return;
     }
     const promptKey = this.pendingPromptKey(sessionId, pending.idempotencyKey);
@@ -644,6 +634,60 @@ export class AcpTranslatorPromptStream {
     } finally {
       this.settlingPromptKeys.delete(promptKey);
     }
+  }
+
+  private async emitRecoveredChunk(pending: AcpPendingPrompt, text: string): Promise<void> {
+    // Make the recovered chunk durable in the ledger, but do not let ACP
+    // client backpressure or a rejected delivery block prompt settlement.
+    await this.sessionUpdates.emit({
+      sessionId: pending.sessionId,
+      sessionKey: pending.sessionKey,
+      ...(pending.ledgerSessionId ? { ledgerSessionId: pending.ledgerSessionId } : {}),
+      runId: pending.idempotencyKey,
+      record: true,
+      waitForDelivery: false,
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text },
+      },
+    });
+  }
+
+  private async settleRecoveredPrompt(
+    sessionId: string,
+    pending: AcpPendingPrompt,
+    result: AcpAgentWaitResult,
+  ): Promise<void> {
+    // Claim before awaiting the recovered delivery: while the prompt stays in
+    // the pending map, a late gateway chat event can still re-emit the
+    // recovered suffix or settle the run ahead of this reconciliation.
+    if (!this.claimPendingPrompt(pending)) {
+      return;
+    }
+    if (result.status === "ok") {
+      const terminalReply = result.terminalReply;
+      if (terminalReply?.disposition === "visible" && terminalReply.text) {
+        // Chat events are fire-and-forget with no replay on reconnect, so the
+        // terminal reply recovered via agent.wait is the only copy left. When
+        // a prefix already streamed before the disconnect, emit only the
+        // missing suffix; when the reply does not extend the delivered
+        // prefix, suppress it to avoid duplicating content.
+        const sentText = pending.sentText ?? "";
+        if (!sentText) {
+          await this.emitRecoveredChunk(pending, terminalReply.text);
+        } else if (
+          terminalReply.text.length > sentText.length &&
+          terminalReply.text.startsWith(sentText)
+        ) {
+          await this.emitRecoveredChunk(pending, terminalReply.text.slice(sentText.length));
+        }
+      }
+      await this.finishPrompt(sessionId, pending, "end_turn", { claimed: true });
+      return;
+    }
+    const message = result.error?.trim() || "run failed";
+    await this.emitRecoveredChunk(pending, `[OpenClaw interruption] ${message}`);
+    await this.rejectPendingPrompt(pending, new Error(message), { claimed: true });
   }
 
   private findPendingBySessionKey(
@@ -686,12 +730,11 @@ export class AcpTranslatorPromptStream {
   private async rejectPendingPrompt(
     pending: AcpPendingPrompt,
     error: Error,
-    options: { recordDisconnectNotice?: boolean } = {},
+    options: { claimed?: boolean; recordDisconnectNotice?: boolean } = {},
   ): Promise<void> {
-    if (!this.claimPendingPrompt(pending)) {
+    if (!options.claimed && !this.claimPendingPrompt(pending)) {
       return;
     }
-
     const promptKey = this.pendingPromptKey(pending.sessionId, pending.idempotencyKey);
     this.settlingPromptKeys.add(promptKey);
 

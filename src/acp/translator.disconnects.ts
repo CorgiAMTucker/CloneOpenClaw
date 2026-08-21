@@ -1,5 +1,4 @@
 /** Gateway disconnect grace period and pending-prompt reconciliation. */
-import type { StopReason } from "@agentclientprotocol/sdk";
 import type { GatewayClient } from "../gateway/client.js";
 import type {
   AcpAgentWaitResult,
@@ -21,17 +20,16 @@ export class AcpTranslatorDisconnects {
       sessionId: string,
       runId: string,
     ) => AcpPendingPrompt | undefined,
-    private readonly finishPrompt: (
+    private readonly settleRecoveredPrompt: (
       sessionId: string,
       pending: AcpPendingPrompt,
-      stopReason: StopReason,
+      result: AcpAgentWaitResult,
     ) => Promise<void>,
     private readonly rejectPendingPrompt: (
       pending: AcpPendingPrompt,
       error: Error,
       options?: { recordDisconnectNotice?: boolean },
     ) => Promise<void>,
-    private readonly emitRecoveredChunk: (pending: AcpPendingPrompt, text: string) => Promise<void>,
     private readonly log: (msg: string) => void,
   ) {}
 
@@ -196,31 +194,11 @@ export class AcpTranslatorDisconnects {
     if (!currentPending) {
       return false;
     }
-    if (result?.status === "ok") {
-      const terminalReply = result.terminalReply;
-      if (terminalReply?.disposition === "visible" && terminalReply.text) {
-        // Chat events are fire-and-forget with no replay on reconnect, so the
-        // terminal reply recovered via agent.wait is the only copy left. When
-        // a prefix already streamed before the disconnect, emit only the
-        // missing suffix; when the reply does not extend the delivered
-        // prefix, suppress it to avoid duplicating content.
-        const sentText = currentPending.sentText ?? "";
-        if (!sentText) {
-          await this.emitRecoveredChunk(currentPending, terminalReply.text);
-        } else if (
-          terminalReply.text.length > sentText.length &&
-          terminalReply.text.startsWith(sentText)
-        ) {
-          await this.emitRecoveredChunk(currentPending, terminalReply.text.slice(sentText.length));
-        }
-      }
-      await this.finishPrompt(sessionId, currentPending, "end_turn");
-      return false;
-    }
-    if (result?.status === "error") {
-      const message = result.error?.trim() || "run failed";
-      await this.emitRecoveredChunk(currentPending, `[OpenClaw interruption] ${message}`);
-      await this.rejectPendingPrompt(currentPending, new Error(message));
+    if (result?.status === "ok" || result?.status === "error") {
+      // The prompt owner claims the prompt before awaiting the recovered
+      // delivery, so a late gateway chat event can no longer re-emit the
+      // recovered text or settle the run ahead of this reconciliation.
+      await this.settleRecoveredPrompt(sessionId, currentPending, result);
       return false;
     }
     if (deadlineExpired) {
