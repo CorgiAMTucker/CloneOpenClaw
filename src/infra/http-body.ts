@@ -158,15 +158,30 @@ function stopRequestBodyAfterLimit(req: IncomingMessage, destroyOnLimit: boolean
 /**
  * Release a limited request once its rejection response has been sent.
  *
- * Marking the connection for close lets the runtime flush the caller's status and only
- * then tear the socket down. Destroying the request from the response's own close event
- * instead races that flush: when a sender uploads an over-limit body in a single write,
- * the teardown wins and the caller receives nothing at all.
+ * Ending the socket lets queued response bytes drain first. Destroying the request instead
+ * discards them: when a sender uploads an over-limit body in a single write, the teardown
+ * beats the flush and the caller receives nothing at all, while the same body delivered in
+ * small pieces arrives fine - which is why the loss looks intermittent.
  */
 export function closeRequestAfterResponse(req: IncomingMessage, res: ServerResponse): void {
-  if (!req.destroyed && !res.headersSent) {
+  if (!res.headersSent) {
     res.setHeader("Connection", "close");
   }
+  const once = Reflect.get(res, "once");
+  if (typeof once !== "function") {
+    return;
+  }
+  once.call(res, "close", () => {
+    if (req.destroyed) {
+      return;
+    }
+    const socket = req.socket;
+    if (socket && typeof socket.end === "function") {
+      socket.end();
+      return;
+    }
+    req.destroy();
+  });
 }
 
 type ReadResponsePrefixResult = {
