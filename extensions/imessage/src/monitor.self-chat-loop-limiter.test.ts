@@ -86,6 +86,19 @@ describe("monitorIMessageProvider self-chat loop rate limiter", () => {
 
   it("keeps delivering self-chat messages past the loop limit", async () => {
     const runtime = { error: vi.fn(), exit: vi.fn(), log: vi.fn() };
+    let resolveAllMessagesDelivered: () => void = () => {};
+    const allMessagesDelivered = new Promise<void>((resolve) => {
+      resolveAllMessagesDelivered = resolve;
+    });
+    dispatchReplyWithBufferedBlockDispatcherMock.mockImplementation(async () => {
+      if (dispatchReplyWithBufferedBlockDispatcherMock.mock.calls.length === USER_MESSAGE_COUNT) {
+        resolveAllMessagesDelivered();
+      }
+      return {
+        queuedFinal: false,
+        counts: { tool: 0, block: 0, final: 0 },
+      };
+    });
     let onNotification:
       | ((message: { method: string; params: unknown }) => void | Promise<void>)
       | undefined;
@@ -157,9 +170,7 @@ describe("monitorIMessageProvider self-chat loop rate limiter", () => {
       runtime,
     });
 
-    await new Promise<void>((resolve) => {
-      setTimeout(resolve, 50);
-    });
+    await allMessagesDelivered;
 
     const delivered = dispatchReplyWithBufferedBlockDispatcherMock.mock.calls.map(
       (call) => (call[0].ctx as { BodyForAgent?: string }).BodyForAgent,
