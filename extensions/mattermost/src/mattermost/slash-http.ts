@@ -42,7 +42,7 @@ import {
   buildModelsProviderData,
   isRequestBodyLimitError,
   logTypingFailure,
-  readRequestBodyWithLimit,
+  readWebhookBodyForResponse,
   type OpenClawConfig,
   type RuntimeEnv,
 } from "./runtime-api.js";
@@ -109,12 +109,12 @@ const SECRET_LOG_KEYS = new Set([
 function readBody(
   req: IncomingMessage,
   maxBytes: number,
-  timeoutMs = BODY_READ_TIMEOUT_MS,
+  res: ServerResponse,
+  timeoutMs: number = BODY_READ_TIMEOUT_MS,
 ): Promise<string> {
-  return readRequestBodyWithLimit(req, {
-    maxBytes,
-    timeoutMs,
-  });
+  // The response is handed over so the 408/413 below is flushed before the connection
+  // ends; destroying first takes the socket and Mattermost only observes a reset.
+  return readWebhookBodyForResponse({ req, res, maxBytes, timeoutMs });
 }
 
 function sendJsonResponse(
@@ -589,7 +589,7 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
 
     let body: string;
     try {
-      body = await readBody(req, MAX_BODY_BYTES, bodyTimeoutMs);
+      body = await readBody(req, MAX_BODY_BYTES, res, bodyTimeoutMs);
     } catch (error) {
       if (isRequestBodyLimitError(error, "REQUEST_BODY_TIMEOUT")) {
         res.statusCode = 408;

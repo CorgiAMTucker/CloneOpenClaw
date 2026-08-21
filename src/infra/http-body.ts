@@ -155,7 +155,14 @@ function stopRequestBodyAfterLimit(req: IncomingMessage, destroyOnLimit: boolean
   req.pause();
 }
 
-/** Close a limited request only after its response transport has closed. */
+/**
+ * Release a limited request once its rejection response has been sent.
+ *
+ * Ending the socket lets queued response bytes drain first. Destroying the request instead
+ * discards them: when a sender uploads an over-limit body in a single write, the teardown
+ * beats the flush and the caller receives nothing at all, while the same body delivered in
+ * small pieces arrives fine - which is why the loss looks intermittent.
+ */
 export function closeRequestAfterResponse(req: IncomingMessage, res: ServerResponse): void {
   if (!res.headersSent) {
     res.setHeader("Connection", "close");
@@ -165,9 +172,15 @@ export function closeRequestAfterResponse(req: IncomingMessage, res: ServerRespo
     return;
   }
   once.call(res, "close", () => {
-    if (!req.destroyed) {
-      req.destroy();
+    if (req.destroyed) {
+      return;
     }
+    const socket = req.socket;
+    if (socket && typeof socket.end === "function") {
+      socket.end();
+      return;
+    }
+    req.destroy();
   });
 }
 

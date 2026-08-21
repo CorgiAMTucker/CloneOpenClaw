@@ -34,6 +34,6 @@ export {
 export { registerPluginHttpRoute } from "openclaw/plugin-sdk/webhook-targets";
 export {
   isRequestBodyLimitError,
-  readRequestBodyWithLimit,
+  readWebhookBodyForResponse,
 } from "openclaw/plugin-sdk/webhook-ingress";
 export { isTrustedProxyAddress, resolveClientIp } from "openclaw/plugin-sdk/core";

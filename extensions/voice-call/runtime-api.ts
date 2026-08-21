@@ -6,7 +6,7 @@ export type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 export type { GatewayRequestHandlerOptions } from "openclaw/plugin-sdk/gateway-runtime";
 export {
   isRequestBodyLimitError,
-  readRequestBodyWithLimit,
+  readWebhookBodyForResponse,
   requestBodyErrorToText,
 } from "openclaw/plugin-sdk/webhook-request-guards";
 export { fetchWithSsrFGuard, isBlockedHostnameOrIp } from "openclaw/plugin-sdk/ssrf-runtime";
