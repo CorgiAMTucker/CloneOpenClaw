@@ -133,6 +133,18 @@ export class AcpTranslatorPromptStream {
       (sessionId, runId) => this.getPendingPrompt(sessionId, runId),
       (sessionId, pending, stopReason) => this.finishPrompt(sessionId, pending, stopReason),
       (pending, error, options) => this.rejectPendingPrompt(pending, error, options),
+      (pending, text) =>
+        this.sessionUpdates.emit({
+          sessionId: pending.sessionId,
+          sessionKey: pending.sessionKey,
+          ...(pending.ledgerSessionId ? { ledgerSessionId: pending.ledgerSessionId } : {}),
+          runId: pending.idempotencyKey,
+          record: true,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text },
+          },
+        }),
       log,
     );
   }

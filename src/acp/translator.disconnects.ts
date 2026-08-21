@@ -31,6 +31,7 @@ export class AcpTranslatorDisconnects {
       error: Error,
       options?: { recordDisconnectNotice?: boolean },
     ) => Promise<void>,
+    private readonly emitRecoveredChunk: (pending: AcpPendingPrompt, text: string) => Promise<void>,
     private readonly log: (msg: string) => void,
   ) {}
 
@@ -196,11 +197,23 @@ export class AcpTranslatorDisconnects {
       return false;
     }
     if (result?.status === "ok") {
+      const terminalReply = result.terminalReply;
+      if (
+        terminalReply?.disposition === "visible" &&
+        terminalReply.text &&
+        !(currentPending.sentTextLength ?? 0)
+      ) {
+        // Chat events are fire-and-forget with no replay on reconnect, so the
+        // terminal reply recovered via agent.wait is the only copy left.
+        await this.emitRecoveredChunk(currentPending, terminalReply.text);
+      }
       await this.finishPrompt(sessionId, currentPending, "end_turn");
       return false;
     }
     if (result?.status === "error") {
-      void this.finishPrompt(sessionId, currentPending, "end_turn");
+      const message = result.error?.trim() || "run failed";
+      await this.emitRecoveredChunk(currentPending, `[OpenClaw interruption] ${message}`);
+      await this.rejectPendingPrompt(currentPending, new Error(message));
       return false;
     }
     if (deadlineExpired) {
