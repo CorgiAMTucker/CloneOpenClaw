@@ -198,14 +198,21 @@ export class AcpTranslatorDisconnects {
     }
     if (result?.status === "ok") {
       const terminalReply = result.terminalReply;
-      if (
-        terminalReply?.disposition === "visible" &&
-        terminalReply.text &&
-        !(currentPending.sentTextLength ?? 0)
-      ) {
+      if (terminalReply?.disposition === "visible" && terminalReply.text) {
         // Chat events are fire-and-forget with no replay on reconnect, so the
-        // terminal reply recovered via agent.wait is the only copy left.
-        await this.emitRecoveredChunk(currentPending, terminalReply.text);
+        // terminal reply recovered via agent.wait is the only copy left. When
+        // a prefix already streamed before the disconnect, emit only the
+        // missing suffix; when the reply does not extend the delivered
+        // prefix, suppress it to avoid duplicating content.
+        const sentText = currentPending.sentText ?? "";
+        if (!sentText) {
+          await this.emitRecoveredChunk(currentPending, terminalReply.text);
+        } else if (
+          terminalReply.text.length > sentText.length &&
+          terminalReply.text.startsWith(sentText)
+        ) {
+          await this.emitRecoveredChunk(currentPending, terminalReply.text.slice(sentText.length));
+        }
       }
       await this.finishPrompt(sessionId, currentPending, "end_turn");
       return false;

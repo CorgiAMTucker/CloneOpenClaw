@@ -134,12 +134,15 @@ export class AcpTranslatorPromptStream {
       (sessionId, pending, stopReason) => this.finishPrompt(sessionId, pending, stopReason),
       (pending, error, options) => this.rejectPendingPrompt(pending, error, options),
       (pending, text) =>
+        // Make the recovered chunk durable in the ledger, but do not let ACP
+        // client backpressure or a rejected delivery block prompt settlement.
         this.sessionUpdates.emit({
           sessionId: pending.sessionId,
           sessionKey: pending.sessionKey,
           ...(pending.ledgerSessionId ? { ledgerSessionId: pending.ledgerSessionId } : {}),
           runId: pending.idempotencyKey,
           record: true,
+          waitForDelivery: false,
           update: {
             sessionUpdate: "agent_message_chunk",
             content: { type: "text", text },
