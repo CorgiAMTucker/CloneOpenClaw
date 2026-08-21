@@ -153,6 +153,7 @@ function getSynologyWebhookInFlightKey(account: ResolvedSynologyChatAccount): st
 async function readBody(
   req: IncomingMessage,
   timeoutMs = PREAUTH_BODY_TIMEOUT_MS,
+  res?: ServerResponse,
 ): Promise<
   | { ok: true; body: string }
   | {
@@ -165,6 +166,9 @@ async function readBody(
     const body = await readRequestBodyWithLimit(req, {
       maxBytes: PREAUTH_MAX_BODY_BYTES,
       timeoutMs,
+      // Hand the response over so the rejection below is flushed before the connection
+      // ends; destroying here would leave the caller with only a connection reset.
+      ...(res ? { closeAfterResponse: res } : {}),
     });
     return { ok: true, body };
   } catch (err) {
@@ -407,7 +411,7 @@ async function parseWebhookPayloadRequest(params: {
 }): Promise<
   { ok: false } | { ok: true; payload: SynologyWebhookPayload; rawEvent: SynologyWebhookRawEvent }
 > {
-  const bodyResult = await readBody(params.req, params.bodyTimeoutMs);
+  const bodyResult = await readBody(params.req, params.bodyTimeoutMs, params.res);
   if (!bodyResult.ok) {
     params.log?.error("Failed to read request body", bodyResult.error);
     respondJson(params.res, bodyResult.statusCode, { error: bodyResult.error });

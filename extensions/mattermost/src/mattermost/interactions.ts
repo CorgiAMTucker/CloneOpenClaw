@@ -352,8 +352,10 @@ export function buildButtonProps(params: {
 
 // ── Request body reader ────────────────────────────────────────────────
 
-function readInteractionBody(req: IncomingMessage): Promise<string> {
+function readInteractionBody(req: IncomingMessage, res: ServerResponse): Promise<string> {
   return readRequestBodyWithLimit(req, {
+    // Hand the response over so the rejection below is flushed before the connection ends.
+    closeAfterResponse: res,
     maxBytes: INTERACTION_MAX_BODY_BYTES,
     timeoutMs: INTERACTION_BODY_TIMEOUT_MS,
   });
@@ -437,7 +439,7 @@ export function createMattermostInteractionHandler(params: {
 
     let payload: MattermostInteractionPayload;
     try {
-      const raw = await readInteractionBody(req);
+      const raw = await readInteractionBody(req, res);
       payload = parseInteractionPayload(raw);
     } catch (err) {
       log?.(`mattermost interaction: failed to parse body: ${String(err)}`);

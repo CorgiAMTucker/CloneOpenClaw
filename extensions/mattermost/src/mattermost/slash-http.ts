@@ -110,14 +110,15 @@ function readBody(
   req: IncomingMessage,
   maxBytes: number,
   timeoutMs = BODY_READ_TIMEOUT_MS,
+  res?: ServerResponse,
 ): Promise<string> {
   return readRequestBodyWithLimit(req, {
     maxBytes,
     timeoutMs,
-    // Keep the request readable so the caller can still write its 408/413. Destroying
-    // it here kills the socket before the response is flushed, so Mattermost only ever
-    // observes a connection reset.
-    destroyOnLimit: false,
+    // Hand the response over so the 408/413 below is flushed before the connection ends.
+    // Destroying here would take the socket first and Mattermost would only ever observe
+    // a connection reset.
+    ...(res ? { closeAfterResponse: res } : {}),
   });
 }
 
@@ -593,7 +594,7 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
 
     let body: string;
     try {
-      body = await readBody(req, MAX_BODY_BYTES, bodyTimeoutMs);
+      body = await readBody(req, MAX_BODY_BYTES, bodyTimeoutMs, res);
     } catch (error) {
       if (isRequestBodyLimitError(error, "REQUEST_BODY_TIMEOUT")) {
         res.statusCode = 408;

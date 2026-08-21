@@ -4,7 +4,7 @@ import { EventEmitter } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
-import { createMockIncomingRequest } from "openclaw/plugin-sdk/test-env";
+import { createMockIncomingRequest, postRawWebhook } from "openclaw/plugin-sdk/test-env";
 import { WEBHOOK_IN_FLIGHT_DEFAULTS } from "openclaw/plugin-sdk/webhook-request-guards";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -563,9 +563,11 @@ describe("monitorLineProvider lifecycle", () => {
     }
   });
 
-  it("answers an over-limit webhook with 413 over a real socket instead of resetting it", async () => {
-    // A mocked request still records res.status(413) after the body reader destroys it,
-    // so this case only reproduces over a real socket that has to carry the response.
+  it("answers an over-limit webhook with 413 and then closes the connection", async () => {
+    // Driven over a raw socket rather than fetch: the server answers while the sender is
+    // still uploading and then closes, so both halves of the contract - the status reaches
+    // LINE, and the rejected request does not stay open - have to be observed on the wire.
+    // A mocked response records status(413) either way and proves neither half.
     const monitor = await monitorLineProvider({
       channelAccessToken: "token",
       channelSecret: "secret", // pragma: allowlist secret
@@ -596,8 +598,9 @@ describe("monitorLineProvider lifecycle", () => {
         events: [{ type: "message" }],
         padding: "x".repeat(70 * 1024),
       });
-      const oversized = await fetch(webhookUrl, {
-        method: "POST",
+      const oversized = await postRawWebhook({
+        url: webhookUrl,
+        body: oversizedPayload,
         headers: {
           "content-type": "application/json",
           "x-line-signature": crypto
@@ -605,13 +608,12 @@ describe("monitorLineProvider lifecycle", () => {
             .update(oversizedPayload)
             .digest("base64"),
         },
-        body: oversizedPayload,
       });
-      expect(oversized.status).toBe(413);
-      expect(await oversized.json()).toEqual({ error: "Payload too large" });
-      expect(oversized.headers.get("x-openclaw-delivery-accepted")).toBeNull();
+      expect(oversized.statusLine).toBe("HTTP/1.1 413 Payload Too Large");
+      expect(JSON.parse(oversized.body)).toEqual({ error: "Payload too large" });
+      expect(oversized.closedByServer).toBe(true);
 
-      // Same route, same socket handling: an in-limit webhook is still admitted.
+      // Same route: an in-limit webhook is still admitted and answered normally.
       const acceptedPayload = JSON.stringify({ events: [{ type: "message" }] });
       const accepted = await fetch(webhookUrl, {
         method: "POST",

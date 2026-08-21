@@ -334,6 +334,8 @@ export function registerSlashCommandRoute(api: OpenClawPluginApi) {
       bodyStr = await readRequestBodyWithLimit(req, {
         maxBytes: MULTI_ACCOUNT_BODY_MAX_BYTES,
         timeoutMs: MULTI_ACCOUNT_BODY_TIMEOUT_MS,
+        // Hand the response over so the 408/413 below is flushed before the connection ends.
+        closeAfterResponse: res,
       });
     } catch (error) {
       if (isRequestBodyLimitError(error, "REQUEST_BODY_TIMEOUT")) {

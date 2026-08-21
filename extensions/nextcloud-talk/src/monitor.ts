@@ -92,16 +92,20 @@ function verifyWebhookSignature(params: {
   return true;
 }
 
-function readNextcloudTalkWebhookBody(req: IncomingMessage, maxBodyBytes: number): Promise<string> {
+function readNextcloudTalkWebhookBody(
+  req: IncomingMessage,
+  maxBodyBytes: number,
+  res: ServerResponse,
+): Promise<string> {
   return readRequestBodyWithLimit(req, {
     // This read happens before signature verification, so keep the unauthenticated
     // body budget bounded even if the operator-configured post-parse limit is larger.
     maxBytes: Math.min(maxBodyBytes, PREAUTH_WEBHOOK_MAX_BODY_BYTES),
     timeoutMs: PREAUTH_WEBHOOK_BODY_TIMEOUT_MS,
-    // Keep the request readable so the handler can still write its 413/408. Destroying
-    // it here kills the socket before the response is flushed, so the caller only ever
-    // observes a connection reset.
-    destroyOnLimit: false,
+    // Hand the response over so the 413/408 below is flushed before the request is torn
+    // down. Destroying here would take the socket first and the caller would only ever
+    // observe a connection reset.
+    closeAfterResponse: res,
   });
 }
 
@@ -169,7 +173,7 @@ export function createNextcloudTalkWebhookServer(opts: NextcloudTalkWebhookServe
           return;
         }
 
-        const body = await readBody(req, maxBodyBytes);
+        const body = await readBody(req, maxBodyBytes, res);
 
         const hasValidSignature = verifyWebhookSignature({
           headers,

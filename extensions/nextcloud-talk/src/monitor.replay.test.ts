@@ -1,6 +1,6 @@
 // Nextcloud Talk tests cover monitor.replay plugin behavior.
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { createMockIncomingRequest } from "openclaw/plugin-sdk/test-env";
+import { createMockIncomingRequest, postRawWebhook } from "openclaw/plugin-sdk/test-env";
 import { describe, expect, it, vi } from "vitest";
 import { createNextcloudTalkWebhookServer as createRawNextcloudTalkWebhookServer } from "./monitor.js";
 import { createSignedCreateMessageRequest } from "./monitor.test-fixtures.js";
@@ -245,9 +245,11 @@ describe("createNextcloudTalkWebhookServer payload validation", () => {
     expect(onMessage).not.toHaveBeenCalled();
   });
 
-  it("answers an over-limit webhook with 413 over a real socket instead of resetting it", async () => {
-    // The pre-auth reader must leave the request readable, otherwise the socket is gone
-    // before this 413 is flushed and the caller only observes a connection reset.
+  it("answers an over-limit webhook with 413 and then closes the connection", async () => {
+    // Driven over a raw socket rather than fetch: the server answers while the sender is
+    // still uploading and then closes, so both halves of the contract - the status is
+    // delivered, and the rejected request does not stay open - have to be observed on the
+    // wire. A mocked response records status(413) either way and proves neither half.
     const body = JSON.stringify({ type: "Create", padding: "x".repeat(70 * 1024) });
     const { random, signature } = generateNextcloudTalkSignature({
       body,
@@ -259,19 +261,20 @@ describe("createNextcloudTalkWebhookServer payload validation", () => {
       onMessage,
     });
 
-    const response = await fetch(harness.webhookUrl, {
-      method: "POST",
+    const result = await postRawWebhook({
+      url: harness.webhookUrl,
+      body,
       headers: {
         "content-type": "application/json",
         "x-nextcloud-talk-random": random,
         "x-nextcloud-talk-signature": signature,
         "x-nextcloud-talk-backend": "https://nextcloud.example",
       },
-      body,
     });
 
-    expect(response.status).toBe(413);
-    expect(await response.json()).toEqual({ error: "Payload too large" });
+    expect(result.statusLine).toBe("HTTP/1.1 413 Payload Too Large");
+    expect(result.body).toBe(JSON.stringify({ error: "Payload too large" }));
+    expect(result.closedByServer).toBe(true);
     expect(onMessage).not.toHaveBeenCalled();
   });
 

@@ -18,18 +18,24 @@ export async function readLineWebhookRequestBody(
   req: IncomingMessage,
   maxBytes = LINE_WEBHOOK_MAX_BODY_BYTES,
   timeoutMs = LINE_WEBHOOK_PREAUTH_BODY_TIMEOUT_MS,
+  res?: ServerResponse,
 ): Promise<string> {
   return await readRequestBodyWithLimit(req, {
     maxBytes,
     timeoutMs,
-    // Keep the request readable so the handlers below can still write their 413/408.
-    // Destroying it here kills the socket before the response is flushed, which turns
-    // an over-limit or slow webhook into a connection reset LINE cannot interpret.
-    destroyOnLimit: false,
+    // Hand the response over so an over-limit or slow webhook is answered with the
+    // 413/408 below and only then closed. Destroying here would take the socket down
+    // first, which LINE sees as a bare connection reset.
+    ...(res ? { closeAfterResponse: res } : {}),
   });
 }
 
-type ReadBodyFn = (req: IncomingMessage, maxBytes: number, timeoutMs?: number) => Promise<string>;
+type ReadBodyFn = (
+  req: IncomingMessage,
+  maxBytes: number,
+  timeoutMs?: number,
+  res?: ServerResponse,
+) => Promise<string>;
 
 export function createLineNodeWebhookHandler(params: {
   channelSecret: string;
@@ -84,6 +90,7 @@ export function createLineNodeWebhookHandler(params: {
         req,
         Math.min(maxBodyBytes, LINE_WEBHOOK_PREAUTH_MAX_BODY_BYTES),
         LINE_WEBHOOK_PREAUTH_BODY_TIMEOUT_MS,
+        res,
       );
 
       if (!validateLineSignature(rawBody, signature, params.channelSecret)) {

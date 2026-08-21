@@ -643,13 +643,14 @@ export class VoiceCallWebhookServer {
     res: http.ServerResponse,
     webhookPath: string,
   ): Promise<void> {
-    const payload = await this.runWebhookPipeline(req, webhookPath);
+    const payload = await this.runWebhookPipeline(req, webhookPath, res);
     this.writeWebhookResponse(res, payload);
   }
 
   private async runWebhookPipeline(
     req: http.IncomingMessage,
     webhookPath: string,
+    res: http.ServerResponse,
   ): Promise<WebhookResponsePayload> {
     const url = buildRequestUrl(req.url);
 
@@ -697,7 +698,7 @@ export class VoiceCallWebhookServer {
     try {
       let body = "";
       try {
-        body = await this.readBody(req, MAX_WEBHOOK_BODY_BYTES, WEBHOOK_BODY_TIMEOUT_MS);
+        body = await this.readBody(req, MAX_WEBHOOK_BODY_BYTES, WEBHOOK_BODY_TIMEOUT_MS, res);
       } catch (err) {
         if (isRequestBodyLimitError(err, "PAYLOAD_TOO_LARGE")) {
           return { statusCode: 413, body: "Payload Too Large" };
@@ -1019,11 +1020,16 @@ export class VoiceCallWebhookServer {
     req: http.IncomingMessage,
     maxBytes: number,
     timeoutMs = WEBHOOK_BODY_TIMEOUT_MS,
+    res?: http.ServerResponse,
   ): Promise<string> {
-    // Keep the request readable so the caller can still write its 413/408. Destroying
-    // it here kills the socket before the response is flushed, so the provider only
-    // ever observes a connection reset.
-    return readRequestBodyWithLimit(req, { maxBytes, timeoutMs, destroyOnLimit: false });
+    // Hand the response over so the 413/408 below is flushed before the connection ends.
+    // Destroying here would take the socket first and the provider would only ever
+    // observe a connection reset.
+    return readRequestBodyWithLimit(req, {
+      maxBytes,
+      timeoutMs,
+      ...(res ? { closeAfterResponse: res } : {}),
+    });
   }
 
   /**
