@@ -7,6 +7,7 @@ import { createQaArtifactRunId } from "./artifact-run-id.js";
 import { ensureRepoBoundDirectory, resolveRepoRelativeOutputDir } from "./cli-paths.js";
 import type { QaCliBackendAuthMode } from "./gateway-child.js";
 import { splitQaModelRef as splitModelRef, type QaProviderMode } from "./model-selection.js";
+import { scenarioDeclaresQaChannel } from "./profile-planning.js";
 import { readQaBootstrapScenarioCatalog } from "./scenario-catalog.js";
 import {
   describeQaProviderLaneMismatches,
@@ -88,6 +89,9 @@ function selectQaFlowSuiteScenarios(params: {
   return params.scenarios.filter(
     (scenario) =>
       scenario.execution.kind === "flow" &&
+      (!params.channel ||
+        params.channelDriver === "qa-channel" ||
+        scenarioDeclaresQaChannel(scenario, params.channel)) &&
       scenarioMatchesQaProviderLane({
         scenario,
         providerMode: params.providerMode,
@@ -359,6 +363,7 @@ function normalizeQaSuiteConcurrency(
   value: number | undefined,
   scenarioCount: number,
   defaultConcurrency = DEFAULT_QA_SUITE_CONCURRENCY,
+  maxConcurrency = Number.POSITIVE_INFINITY,
 ) {
   const envValue = parseStrictNonNegativeInteger(process.env.OPENCLAW_QA_SUITE_CONCURRENCY);
   const raw =
@@ -367,7 +372,10 @@ function normalizeQaSuiteConcurrency(
       : envValue !== undefined
         ? envValue
         : defaultConcurrency;
-  return Math.max(1, Math.min(Math.floor(raw), Math.max(1, scenarioCount)));
+  return Math.max(
+    1,
+    Math.min(Math.floor(raw), Math.max(1, scenarioCount), Math.max(1, Math.floor(maxConcurrency))),
+  );
 }
 
 function resolveQaSuiteWorkerStartStaggerMs(

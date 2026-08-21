@@ -71,6 +71,7 @@ describe("qa suite planning helpers", () => {
     try {
       expect(normalizeQaSuiteConcurrency(undefined, 10)).toBe(10);
       expect(normalizeQaSuiteConcurrency(undefined, 80)).toBe(64);
+      expect(normalizeQaSuiteConcurrency(80, 80)).toBe(80);
       expect(
         normalizeQaSuiteConcurrency(
           undefined,
@@ -81,6 +82,7 @@ describe("qa suite planning helpers", () => {
       expect(normalizeQaSuiteConcurrency(2.8, 10)).toBe(2);
       expect(normalizeQaSuiteConcurrency(20, 3)).toBe(3);
       expect(normalizeQaSuiteConcurrency(0, 3)).toBe(1);
+      expect(normalizeQaSuiteConcurrency(8, 10, 4, 1)).toBe(1);
 
       process.env.OPENCLAW_QA_SUITE_CONCURRENCY = "3";
       expect(normalizeQaSuiteConcurrency(undefined, 10)).toBe(3);
@@ -988,8 +990,8 @@ describe("qa suite planning helpers", () => {
         channel: "telegram",
       }).map((scenario) => scenario.id);
 
-    expect(selectForDriver("crabline")).toEqual(["generic", "telegram"]);
-    expect(selectForDriver("live")).toEqual(["generic", "live-only", "telegram"]);
+    expect(selectForDriver("crabline")).toEqual(["telegram"]);
+    expect(selectForDriver("live")).toEqual(["live-only", "telegram"]);
   });
 
   it("rejects explicitly requested scenarios that do not match the current lane", () => {
