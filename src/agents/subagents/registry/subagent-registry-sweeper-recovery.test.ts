@@ -618,6 +618,7 @@ describe("subagent registry recovery scheduling", () => {
     const endedAt = Date.now() - 40 * 60_000;
     entry.cleanup = "delete";
     entry.deleteCleanupDispatchedAt = endedAt + 500;
+    entry.cleanupCompletedAt = endedAt + 1_000;
     entry.archiveAtMs = endedAt + 30 * 60_000;
     entry.execution = {
       status: "terminal",
@@ -647,6 +648,7 @@ describe("subagent registry recovery scheduling", () => {
     const endedAt = Date.now() - 40 * 60_000;
     entry.cleanup = "delete";
     entry.deleteCleanupDispatchedAt = endedAt + 500;
+    entry.deleteCleanupCompletedAt = endedAt + 800;
     entry.cleanupCompletedAt = endedAt + 1_000;
     entry.cleanupHandled = true;
     entry.archiveAtMs = endedAt + 30 * 60_000;
