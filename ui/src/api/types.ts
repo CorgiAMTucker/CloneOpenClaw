@@ -438,7 +438,9 @@ type SessionCompactionCheckpointPreview = Pick<
 
 export type GatewaySessionRow = SessionRow & {
   placement?: import("../../../packages/gateway-protocol/src/index.js").SessionPlacement;
+  placementMove?: import("../../../packages/gateway-protocol/src/index.js").SessionPlacementMove;
   icon?: string;
+  channelAvatarUrl?: string;
   /** User-defined organization bucket; unrelated to chat-group kind/groupChannel. */
   category?: string;
   surface?: string;
@@ -553,6 +555,7 @@ export type {
 export type CronRunStatus = NonNullable<ProtocolCronRunLogEntry["status"]>;
 export type CronDeliveryStatus = NonNullable<ProtocolCronRunLogEntry["deliveryStatus"]>;
 export type CronJobsEnabledFilter = NonNullable<CronListParams["enabled"]>;
+export type CronJobsTriggerFilter = NonNullable<CronListParams["trigger"]>;
 export type CronJobsSortBy = NonNullable<CronListParams["sortBy"]>;
 export type CronRunScope = NonNullable<CronRunsParams["scope"]>;
 export type CronRunsStatusValue = NonNullable<CronRunsParams["statuses"]>[number];
@@ -700,6 +703,7 @@ export type ModelCatalogEntry = {
   name: string;
   provider: string;
   alias?: string;
+  tags?: string[];
   available?: boolean;
   contextWindow?: number;
   reasoning?: boolean;
@@ -718,6 +722,12 @@ export type ToolCatalogProfile =
   import("../../../packages/gateway-protocol/src/schema.js").ToolCatalogProfile;
 export type ToolsCatalogResult =
   import("../../../packages/gateway-protocol/src/schema.js").ToolsCatalogResult;
+export type ToolsGitHubStatusResult =
+  import("../../../packages/gateway-protocol/src/schema.js").ToolsGitHubStatusResult;
+export type ToolsGitHubAuthorizeStartResult =
+  import("../../../packages/gateway-protocol/src/schema.js").ToolsGitHubAuthorizeStartResult;
+export type ToolsGitHubAuthorizePollResult =
+  import("../../../packages/gateway-protocol/src/schema.js").ToolsGitHubAuthorizePollResult;
 export type ToolsEffectiveEntry =
   import("../../../packages/gateway-protocol/src/schema.js").ToolsEffectiveEntry;
 export type ToolsEffectiveResult =
