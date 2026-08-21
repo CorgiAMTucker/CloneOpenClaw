@@ -11,6 +11,7 @@ import {
 import {
   clearAllCliSessions,
   clearCliSession,
+  CLI_SESSION_CLEAR_AUTH_UNKNOWN,
   getCliSessionBinding,
   hashCliSessionText,
   resolveCliSessionClearReason,
@@ -612,7 +613,7 @@ describe("cli-session helpers", () => {
     setCliSessionBinding(entry, "claude-cli", { sessionId: "claude-session" });
     setCliSessionBinding(entry, "codex-cli", { sessionId: "codex-session" });
 
-    clearCliSession(entry, "codex-cli");
+    clearCliSession(entry, "codex-cli", CLI_SESSION_CLEAR_AUTH_UNKNOWN);
     expect(getCliSessionBinding(entry, "codex-cli")).toBeUndefined();
     expect(getCliSessionBinding(entry, "claude-cli")?.sessionId).toBe("claude-session");
 

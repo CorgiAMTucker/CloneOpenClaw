@@ -3,6 +3,8 @@
 export { runCliAgent } from "./cli-runner.js";
 export {
   clearCliSession,
+  cliSessionClearAuthFromRun,
+  CLI_SESSION_CLEAR_AUTH_UNKNOWN,
   getCliSessionBinding,
   getCliSessionId,
   setCliSessionBinding,

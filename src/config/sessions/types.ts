@@ -119,6 +119,22 @@ export type SessionDiffBaseline = {
   truncated?: true;
 };
 
+/**
+ * The auth identity one CLI turn actually ran under.
+ *
+ * A binding records this when it is written; `clearCliSession` records it when
+ * the outgoing binding never did, so the tombstone still states which identity
+ * the transcript on disk belongs to. Every field may be absent: an install with
+ * neither an auth profile nor a resolvable credential epoch has an empty
+ * identity, and recording that faithfully is what lets the next turn tell
+ * "still the same (empty) identity" from "an identity appeared".
+ */
+export type CliSessionAuthIdentitySnapshot = {
+  authProfileId?: string;
+  authEpoch?: string;
+  authEpochVersion?: number;
+};
+
 export type CliSessionBinding = {
   /**
    * Absent only on an auth-boundary tombstone left by `clearCliSession`: the

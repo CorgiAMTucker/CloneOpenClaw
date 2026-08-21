@@ -15,7 +15,11 @@ import {
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
 import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.js";
-import { getCliSessionBinding, resolveCliSessionReuse } from "../cli-session.js";
+import {
+  CLI_SESSION_CLEAR_AUTH_UNKNOWN,
+  getCliSessionBinding,
+  resolveCliSessionReuse,
+} from "../cli-session.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent.js";
 import {
   clearCliSessionInStore,
@@ -3165,6 +3169,7 @@ describe("clearCliSessionInStore", () => {
         sessionKey,
         sessionStore,
         storePath,
+        clearAuthProvenance: CLI_SESSION_CLEAR_AUTH_UNKNOWN,
       });
 
       // The clear destroys the resumable handle and the legacy mirrors, and
@@ -3222,6 +3227,7 @@ describe("clearCliSessionInStore", () => {
         sessionKey: "agent:main:explicit:missing",
         sessionStore,
         storePath,
+        clearAuthProvenance: CLI_SESSION_CLEAR_AUTH_UNKNOWN,
       });
 
       expect(cleared).toBeUndefined();
@@ -3262,6 +3268,7 @@ describe("clearCliSessionInStore", () => {
         sessionKey,
         sessionStore,
         storePath,
+        clearAuthProvenance: CLI_SESSION_CLEAR_AUTH_UNKNOWN,
       });
 
       const persisted = loadPersistedSessionEntry(storePath, sessionKey);
@@ -3306,6 +3313,7 @@ describe("clearCliSessionInStore", () => {
         sessionStore,
         storePath,
         expectedSessionId: sessionId,
+        clearAuthProvenance: CLI_SESSION_CLEAR_AUTH_UNKNOWN,
       });
 
       expect(loadPersistedSessionEntry(storePath, sessionKey)).toBeUndefined();

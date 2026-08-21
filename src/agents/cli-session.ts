@@ -6,7 +6,11 @@
 import crypto from "node:crypto";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import type { CliSessionBinding, SessionEntry } from "../config/sessions.js";
+import type {
+  CliSessionAuthIdentitySnapshot,
+  CliSessionBinding,
+  SessionEntry,
+} from "../config/sessions.js";
 import { normalizeCliSessionReseedReceipt } from "../config/sessions/cli-session-binding.js";
 import { readErrorName } from "../infra/errors.js";
 import { isFailoverError } from "./failover-error.js";
@@ -27,9 +31,22 @@ export function hashCliSessionText(value: string | undefined): string | undefine
   return crypto.createHash("sha256").update(trimmed).digest("hex");
 }
 
-/** Store a reusable CLI session ID without extra reuse guards. */
-export function setCliSessionId(entry: SessionEntry, provider: string, sessionId: string): void {
-  setCliSessionBinding(entry, provider, { sessionId });
+/**
+ * Store a reusable CLI session ID without extra reuse guards.
+ *
+ * `authIdentity` is the identity the run that produced `sessionId` executed
+ * under. Passing it is what keeps this fallback from writing an auth-less
+ * binding: a binding with no recorded identity has no auth boundary for
+ * `clearCliSession` to preserve, which is how a later clear used to erase the
+ * record outright and let the next turn raw-reseed prior-auth history.
+ */
+export function setCliSessionId(
+  entry: SessionEntry,
+  provider: string,
+  sessionId: string,
+  authIdentity?: CliSessionAuthIdentitySnapshot,
+): void {
+  setCliSessionBinding(entry, provider, { sessionId, ...authIdentity });
 }
 
 /** Store a CLI session binding and mirror it to legacy/simple session-id fields. */
@@ -118,6 +135,60 @@ function toClearedCliSessionAuthBoundary(
 }
 
 /**
+ * Reduces the clearing turn's own auth identity to a tombstone.
+ *
+ * Used only when the outgoing binding recorded no identity of its own. Note
+ * that an all-empty identity still yields a tombstone carrying `authEpochVersion`:
+ * "this transcript belongs to an install with no auth identity" is a fact worth
+ * recording, and it is what makes a later-appearing profile or epoch read as a
+ * crossing rather than as a session that was never bound.
+ */
+function toCurrentCliSessionAuthBoundary(
+  identity: CliSessionAuthIdentitySnapshot,
+): CliSessionBinding | undefined {
+  const authProfileId = normalizeOptionalString(identity.authProfileId);
+  const authEpoch = normalizeOptionalString(identity.authEpoch);
+  const boundary: CliSessionBinding = {
+    ...(authProfileId ? { authProfileId } : {}),
+    ...(authEpoch ? { authEpoch } : {}),
+    ...(typeof identity.authEpochVersion === "number" && Number.isFinite(identity.authEpochVersion)
+      ? { authEpochVersion: identity.authEpochVersion }
+      : {}),
+  };
+  return Object.keys(boundary).length > 0 ? boundary : undefined;
+}
+
+/**
+ * Auth provenance a clear can record when the outgoing binding recorded none.
+ *
+ * `current` carries the identity the clearing turn itself resolved, which is
+ * the only identity anyone can honestly attribute to a binding that never
+ * recorded one. `unknown` is reserved for the clear paths that run before the
+ * turn resolves its auth (a pre-run repair) or after it failed without ever
+ * getting that far; those keep the pre-existing erase-outright behavior rather
+ * than attribute an identity nobody resolved.
+ *
+ * Deliberately not a bare optional: an empty tombstone written on every
+ * auth-less clear would never match a run that does have an auth profile, so
+ * reuse resolution would answer `auth-profile` forever and refuse the reseed
+ * this whole path exists to allow (#124991). Callers must say which case they
+ * are in.
+ */
+export type CliSessionClearAuthProvenance =
+  | { kind: "current"; identity: CliSessionAuthIdentitySnapshot }
+  | { kind: "unknown" };
+
+/** Clear provenance for the paths that run outside a turn's resolved auth. */
+export const CLI_SESSION_CLEAR_AUTH_UNKNOWN: CliSessionClearAuthProvenance = { kind: "unknown" };
+
+/** Clear provenance from the identity the clearing turn resolved, when it has one. */
+export function cliSessionClearAuthFromRun(
+  identity: CliSessionAuthIdentitySnapshot | undefined,
+): CliSessionClearAuthProvenance {
+  return identity ? { kind: "current", identity } : CLI_SESSION_CLEAR_AUTH_UNKNOWN;
+}
+
+/**
  * Remove the stored CLI session binding for one provider.
  *
  * Sole owner of binding removal: settlement (`clearCliSessionBinding` meta, both
@@ -130,12 +201,38 @@ function toClearedCliSessionAuthBoundary(
  * must destroy, so it drops `sessionId` and the legacy mirrors while leaving an
  * auth-boundary tombstone: reuse resolution still refuses to resume it, but it
  * resolves as `auth-profile`/`auth-epoch` instead of `missing-transcript`.
+ *
+ * Two record shapes carry no identity of their own and so cannot source that
+ * tombstone from the outgoing binding: the legacy `cliSessionIds` /
+ * `claudeCliSessionId` rows that predate bindings, and a modern binding written
+ * by the bare-id fallback. Both take the tombstone from `currentAuth` instead —
+ * the identity the clearing turn is running under. Same identity next turn:
+ * reuse resolution reports no invalidation, the turn reads as unbound, and raw
+ * reseed proceeds. Changed identity: it reports the crossing and reseed is
+ * refused. That is the boundary this file promises, extended to the records
+ * that never recorded one.
  */
-export function clearCliSession(entry: SessionEntry, provider: string): void {
+export function clearCliSession(
+  entry: SessionEntry,
+  provider: string,
+  currentAuth: CliSessionClearAuthProvenance,
+): void {
   const normalized = normalizeProviderId(provider);
-  if (entry.cliSessionBindings?.[normalized] !== undefined) {
+  const hadBinding = entry.cliSessionBindings?.[normalized] !== undefined;
+  const hadLegacyRow =
+    normalizeOptionalString(entry.cliSessionIds?.[normalized]) !== undefined ||
+    (normalized === CLAUDE_CLI_BACKEND_ID &&
+      normalizeOptionalString(entry.claudeCliSessionId) !== undefined);
+  const boundary =
+    toClearedCliSessionAuthBoundary(entry.cliSessionBindings?.[normalized]) ??
+    (currentAuth.kind === "current"
+      ? toCurrentCliSessionAuthBoundary(currentAuth.identity)
+      : undefined);
+  // A legacy row with no binding record still leaves a tombstone: erasing it
+  // is the same markerless delete, and it drops a session that reuse resolution
+  // would otherwise have reported as auth-invalidated.
+  if (hadBinding || (hadLegacyRow && boundary)) {
     const next = { ...entry.cliSessionBindings };
-    const boundary = toClearedCliSessionAuthBoundary(next[normalized]);
     if (boundary) {
       next[normalized] = boundary;
     } else {

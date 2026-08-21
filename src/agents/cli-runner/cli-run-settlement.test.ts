@@ -9,9 +9,12 @@ import {
 } from "../cli-runner.js";
 import {
   clearCliSession,
+  cliSessionClearAuthFromRun,
+  CLI_SESSION_CLEAR_AUTH_UNKNOWN,
   getCliSessionBinding,
   resolveCliSessionReuse,
   setCliSessionBinding,
+  setCliSessionId,
 } from "../cli-session.js";
 import { buildCliRunResult } from "./cli-run-settlement.js";
 import type { CliReusableSession, PreparedCliRunContext } from "./types.js";
@@ -104,7 +107,7 @@ describe("settlement binding clears preserve the auth boundary", () => {
       authEpoch: "epoch-old",
       authEpochVersion: 1,
     });
-    clearCliSession(entry, "claude-cli");
+    clearCliSession(entry, "claude-cli", CLI_SESSION_CLEAR_AUTH_UNKNOWN);
 
     // The resumable handle and its legacy mirrors are gone.
     expect(getCliSessionBinding(entry, "claude-cli")?.sessionId).toBeUndefined();
@@ -133,7 +136,7 @@ describe("settlement binding clears preserve the auth boundary", () => {
       authEpoch: "epoch-same",
       authEpochVersion: 1,
     });
-    clearCliSession(sameIdentity, "claude-cli");
+    clearCliSession(sameIdentity, "claude-cli", CLI_SESSION_CLEAR_AUTH_UNKNOWN);
     expect(
       resolveCliSessionReuse({
         binding: getCliSessionBinding(sameIdentity, "claude-cli"),
@@ -143,11 +146,161 @@ describe("settlement binding clears preserve the auth boundary", () => {
       }),
     ).toEqual({ mode: "none" });
 
-    // A binding with no auth identity records no boundary, so it is erased.
+    // A binding with no auth identity of its own takes the boundary from the
+    // identity the clearing turn resolved, so the record still survives.
     const noIdentity = { sessionId: "s2" } as SessionEntry;
     setCliSessionBinding(noIdentity, "claude-cli", { sessionId: "sid-prev" });
-    clearCliSession(noIdentity, "claude-cli");
-    expect(noIdentity.cliSessionBindings).toBeUndefined();
+    clearCliSession(
+      noIdentity,
+      "claude-cli",
+      cliSessionClearAuthFromRun({
+        authProfileId: "anthropic:current",
+        authEpoch: "epoch-current",
+        authEpochVersion: 1,
+      }),
+    );
+    expect(getCliSessionBinding(noIdentity, "claude-cli")).toEqual({
+      authProfileId: "anthropic:current",
+      authEpoch: "epoch-current",
+      authEpochVersion: 1,
+    });
+  });
+});
+
+describe("clears record the current auth identity when the binding recorded none", () => {
+  const currentIdentity = {
+    authProfileId: "anthropic:current",
+    authEpoch: "epoch-current",
+    authEpochVersion: 1,
+  } as const;
+
+  /** The reuse verdict the turn after a clear would see. */
+  function reuseAfterClear(
+    entry: SessionEntry,
+    current: { authProfileId?: string; authEpoch?: string; authEpochVersion: number },
+  ) {
+    return resolveCliSessionReuse({
+      binding: getCliSessionBinding(entry, "claude-cli"),
+      ...current,
+    });
+  }
+
+  it("keeps a bare binding's clear reseed-eligible under the same identity", () => {
+    // The P1 this closes: the bare-id fallback writes a binding with no auth
+    // identity, so a clear used to erase it outright. The next turn read
+    // `{mode:"none"}`, prepare defaulted to `missing-transcript`, and raw
+    // reseed replayed the prior transcript under whatever auth was current.
+    // Recording the clearing turn's identity keeps the reseed (identity
+    // unchanged) without giving up the refusal (identity changed).
+    const entry = { sessionId: "s1" } as SessionEntry;
+    setCliSessionId(entry, "claude-cli", "sid-bare");
+    expect(entry.cliSessionBindings?.["claude-cli"]?.authProfileId).toBeUndefined();
+
+    clearCliSession(entry, "claude-cli", cliSessionClearAuthFromRun(currentIdentity));
+
+    expect(getCliSessionBinding(entry, "claude-cli")?.sessionId).toBeUndefined();
+    expect(reuseAfterClear(entry, currentIdentity)).toEqual({ mode: "none" });
+  });
+
+  it("refuses the reseed when the identity changed after a bare binding's clear", () => {
+    const entry = { sessionId: "s1" } as SessionEntry;
+    setCliSessionId(entry, "claude-cli", "sid-bare");
+    clearCliSession(entry, "claude-cli", cliSessionClearAuthFromRun(currentIdentity));
+
+    expect(
+      reuseAfterClear(entry, {
+        authProfileId: "anthropic:other",
+        authEpoch: "epoch-other",
+        authEpochVersion: 1,
+      }),
+    ).toEqual({ mode: "invalidate", invalidatedReason: "auth-profile" });
+  });
+
+  it("leaves a tombstone when legacy rows are the only record", () => {
+    // Legacy `cliSessionIds` / `claudeCliSessionId` rows predate bindings and
+    // carry no identity at all. Erasing them was the same markerless delete.
+    const entry: SessionEntry = {
+      sessionId: "s1",
+      updatedAt: 1,
+      cliSessionIds: { "claude-cli": "sid-legacy" },
+      claudeCliSessionId: "sid-legacy",
+    };
+
+    clearCliSession(entry, "claude-cli", cliSessionClearAuthFromRun(currentIdentity));
+
+    expect(entry.cliSessionIds).toBeUndefined();
+    expect(entry.claudeCliSessionId).toBeUndefined();
+    expect(getCliSessionBinding(entry, "claude-cli")).toEqual(currentIdentity);
+    expect(
+      reuseAfterClear(entry, {
+        authProfileId: "anthropic:other",
+        authEpoch: "epoch-other",
+        authEpochVersion: 1,
+      }),
+    ).toEqual({ mode: "invalidate", invalidatedReason: "auth-profile" });
+  });
+
+  it("records an install with no auth identity as an identity, not as nothing", () => {
+    // Neither profile nor epoch resolves on this install. The empty identity is
+    // still a fact: the next turn matches it and reseeds, but a profile or epoch
+    // appearing later reads as a crossing rather than as "never bound".
+    const entry = { sessionId: "s1" } as SessionEntry;
+    setCliSessionId(entry, "claude-cli", "sid-bare");
+
+    clearCliSession(entry, "claude-cli", cliSessionClearAuthFromRun({ authEpochVersion: 1 }));
+
+    expect(reuseAfterClear(entry, { authEpochVersion: 1 })).toEqual({ mode: "none" });
+    expect(reuseAfterClear(entry, { authProfileId: "anthropic:new", authEpochVersion: 1 })).toEqual(
+      {
+        mode: "invalidate",
+        invalidatedReason: "auth-profile",
+      },
+    );
+  });
+
+  it("never fabricates an identity for a clear that resolved none", () => {
+    // The trap: an always-on empty marker would answer `auth-profile` against
+    // every run that has a profile, refusing the reseed on every bare-binding
+    // clear — #124991 again. A clear with unknown provenance keeps the old
+    // erase instead of inventing a boundary nobody resolved.
+    const entry = { sessionId: "s1" } as SessionEntry;
+    setCliSessionId(entry, "claude-cli", "sid-bare");
+
+    clearCliSession(entry, "claude-cli", CLI_SESSION_CLEAR_AUTH_UNKNOWN);
+
+    expect(entry.cliSessionBindings).toBeUndefined();
+    expect(
+      reuseAfterClear(entry, { authProfileId: "anthropic:current", authEpochVersion: 1 }),
+    ).toEqual({ mode: "none" });
+  });
+
+  it("prefers the binding's own identity over the clearing turn's", () => {
+    const entry = { sessionId: "s1" } as SessionEntry;
+    setCliSessionBinding(entry, "claude-cli", {
+      sessionId: "sid-prev",
+      authProfileId: "anthropic:written-under",
+      authEpoch: "epoch-written-under",
+      authEpochVersion: 1,
+    });
+
+    clearCliSession(entry, "claude-cli", cliSessionClearAuthFromRun(currentIdentity));
+
+    expect(getCliSessionBinding(entry, "claude-cli")).toEqual({
+      authProfileId: "anthropic:written-under",
+      authEpoch: "epoch-written-under",
+      authEpochVersion: 1,
+    });
+  });
+
+  it("reports the run's auth identity on results that ask for a clear", () => {
+    // The store writers get the identity off `agentMeta`; without it every
+    // result-driven clear would fall back to unknown provenance.
+    const result = buildSettlementResult({
+      mode: "invalidate",
+      invalidatedReason: "auth-profile",
+    });
+    expect(result.meta.agentMeta?.clearCliSessionBinding).toBe(true);
+    expect(result.meta.agentMeta?.cliSessionAuthIdentity).toEqual({ authEpochVersion: 0 });
   });
 });
 

@@ -1327,6 +1327,13 @@ async function prepareCliRunContextWithinReadFence(
       authProfileId: effectiveAuthProfileId,
       skipLocalCredential: skipLocalCredentialEpoch,
     });
+    // Published before the process starts so a turn that dies mid-run can still
+    // tell its clear paths which identity the run belonged to.
+    params.onCliSessionAuthIdentity?.({
+      ...(effectiveAuthProfileId ? { authProfileId: effectiveAuthProfileId } : {}),
+      ...(authEpoch ? { authEpoch } : {}),
+      authEpochVersion: CLI_AUTH_EPOCH_VERSION,
+    });
     const authBindingFingerprint = params.onSuccessfulAuthBinding
       ? resolveCliAuthBindingFingerprint({
           provider: params.provider,
