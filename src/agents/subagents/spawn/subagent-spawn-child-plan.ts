@@ -3,6 +3,8 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { isIncognitoSessionKey } from "../../../routing/session-key.js";
 import { resolveUserPath } from "../../../utils.js";
 import { resolveAgentDir } from "../../agent-scope-config.js";
+import { resolveAuthProfileEligibility } from "../../auth-profiles/order.js";
+import { ensureAuthProfileStore } from "../../auth-profiles/store.js";
 import { findModelCatalogEntry } from "../../model-catalog-lookup.js";
 import type { ModelCatalogEntry } from "../../model-catalog.types.js";
 import { splitTrailingAuthProfile } from "../../model-ref-profile.js";
@@ -299,6 +301,34 @@ export async function resolveSubagentChildPlan(params: {
     };
   }
   const resolvedLaunchModel = splitModelRef(resolvedModel);
+  const resolvedLaunchProvider = resolvedLaunchModel.provider ?? modelValidation.requestedProvider;
+  if (explicitModelSelection?.profile) {
+    if (!resolvedLaunchProvider) {
+      return {
+        ok: false,
+        result: { status: "error", error: "sessions_spawn could not resolve the auth provider." },
+      };
+    }
+    const authStore = ensureAuthProfileStore(targetAgentDir, {
+      allowKeychainPrompt: false,
+      readOnly: true,
+    });
+    const eligibility = resolveAuthProfileEligibility({
+      cfg: params.cfg,
+      store: authStore,
+      provider: resolvedLaunchProvider,
+      profileId: explicitModelSelection.profile,
+    });
+    if (!eligibility.eligible) {
+      return {
+        ok: false,
+        result: {
+          status: "error",
+          error: `sessions_spawn auth profile "${explicitModelSelection.profile}" cannot authenticate provider "${resolvedLaunchProvider}" (${eligibility.reasonCode}).`,
+        },
+      };
+    }
+  }
   if (
     explicitModelSelection?.profile &&
     modelValidation.requestedProvider &&
