@@ -491,9 +491,8 @@ export function createSubagentRegistrySweeper(params: {
         }
         params.clearPendingLifecycleError(runId);
         const suppressSessionEffects = shouldSuppressSubagentRecoverySessionEffects(entry);
-        // Skip sessions.delete only when delete-cleanup already dispatched it.
-        // Treat that receipt as already session-cleaned so expiry does not
-        // re-run context-engine tails scheduled during lifecycle bookkeeping.
+        // Skip sessions.delete only after delete-cleanup completed. Dispatch
+        // alone can remain after a failed delete; expiry must retry then.
         const receiptAlreadyDeleted = isDeleteCleanupReceiptAlreadySessionDeleted(entry);
         let sessionOwnershipChanged = receiptAlreadyDeleted;
         if (!suppressSessionEffects && !receiptAlreadyDeleted) {

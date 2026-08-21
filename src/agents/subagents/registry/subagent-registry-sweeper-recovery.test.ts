@@ -611,6 +611,35 @@ describe("subagent registry recovery scheduling", () => {
     expect(runs.has(entry.runId)).toBe(false);
   });
 
+  it("retries sessions.delete when expiry hits a dispatched but failed cleanup", async () => {
+    const runtime = { current: {} as GatewayRecoveryRuntime };
+    const { entry, runs, callGateway, notifyContextEngineSubagentEnded, sweeper } =
+      createHarness(runtime);
+    const endedAt = Date.now() - 40 * 60_000;
+    entry.cleanup = "delete";
+    entry.deleteCleanupDispatchedAt = endedAt + 500;
+    entry.archiveAtMs = endedAt + 30 * 60_000;
+    entry.execution = {
+      status: "terminal",
+      startedAt: endedAt - 5_000,
+      endedAt,
+      outcome: { status: "ok" },
+    };
+    killSessionEntry.current = {
+      sessionId: "child-session",
+      lifecycleRevision: "rev-1",
+      updatedAt: endedAt,
+    };
+    callGateway.mockResolvedValue({ ok: true });
+
+    await sweeper.sweepOnce();
+
+    expect(callGateway).toHaveBeenCalledWith(
+      expect.objectContaining({ method: "sessions.delete" }),
+    );
+    expect(runs.has(entry.runId)).toBe(false);
+  });
+
   it("drops an expired delete-cleanup receipt without re-running context cleanup", async () => {
     const runtime = { current: {} as GatewayRecoveryRuntime };
     const { entry, runs, callGateway, notifyContextEngineSubagentEnded, sweeper } =

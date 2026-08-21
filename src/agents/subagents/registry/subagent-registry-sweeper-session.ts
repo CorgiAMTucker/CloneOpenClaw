@@ -14,9 +14,10 @@ type FrozenSubagentSweepSessionIdentity = {
   lifecycleRevision: string;
 };
 
-/** Delete-cleanup already ran sessions.delete; expiry must not do it again. */
+/** Delete-cleanup finished sessions.delete; expiry must not do it again.
+ * Dispatch alone is not enough: a failed delete still needs retry at expiry. */
 export function isDeleteCleanupReceiptAlreadySessionDeleted(entry: SubagentRunRecord): boolean {
-  return entry.cleanup === "delete" && typeof entry.deleteCleanupDispatchedAt === "number";
+  return entry.cleanup === "delete" && typeof entry.cleanupCompletedAt === "number";
 }
 
 function freezeSubagentSweepSessionIdentity(
