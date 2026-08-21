@@ -181,30 +181,33 @@ describe("resolveMcpTransport", () => {
 
   it("logs unterminated MCP stderr progress before the stream ends", () => {
     vi.useFakeTimers();
-    const resolved = resolveMcpTransport("progress", {
-      command: process.execPath,
-    });
-    expect(resolved?.transportType).toBe("stdio");
-    if (!resolved) {
-      throw new Error("expected resolved stdio transport");
+    try {
+      const resolved = resolveMcpTransport("progress", {
+        command: process.execPath,
+      });
+      expect(resolved?.transportType).toBe("stdio");
+      if (!resolved) {
+        throw new Error("expected resolved stdio transport");
+      }
+
+      const stderr = (
+        resolved.transport as { stderr?: { write: (chunk: Buffer | string) => boolean } }
+      ).stderr;
+      expect(stderr).toBeDefined();
+      if (!stderr) {
+        throw new Error("expected stdio stderr stream");
+      }
+
+      stderr.write("loading 50%");
+
+      expect(logDebugMock).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(250);
+      expect(logDebugMock).toHaveBeenCalledWith("bundle-mcp:progress: loading 50%");
+      resolved.detachStderr?.();
+      expect(logDebugMock).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
     }
-
-    const stderr = (
-      resolved.transport as { stderr?: { write: (chunk: Buffer | string) => boolean } }
-    ).stderr;
-    expect(stderr).toBeDefined();
-    if (!stderr) {
-      throw new Error("expected stdio stderr stream");
-    }
-
-    stderr.write("loading 50%");
-
-    expect(logDebugMock).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(250);
-    expect(logDebugMock).toHaveBeenCalledWith("bundle-mcp:progress: loading 50%");
-    resolved.detachStderr?.();
-    expect(logDebugMock).toHaveBeenCalledTimes(1);
-    vi.useRealTimers();
   });
 
   it("flushes the final MCP stderr line when the stream ends", async () => {
