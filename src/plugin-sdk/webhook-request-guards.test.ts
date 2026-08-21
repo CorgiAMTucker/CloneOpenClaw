@@ -226,7 +226,14 @@ describe("readWebhookBodyOrReject over a real socket", () => {
     // delivered-and-released contract only shows up on the wire. Single-write uploads are
     // the case that regressed: tearing the request down races the response flush.
     const server = createServer((req, res) => {
-      void readWebhookBodyOrReject({ req, res, profile: "pre-auth" });
+      void readWebhookBodyOrReject({ req, res, profile: "pre-auth" }).then((body) => {
+        // The helper answers rejections itself; accepted reads still need a reply so the
+        // within-cap control observes a real status instead of a hung socket.
+        if (body.ok) {
+          res.statusCode = 200;
+          res.end("ok");
+        }
+      });
     });
     try {
       await new Promise<void>((resolve, reject) => {
@@ -250,16 +257,28 @@ describe("readWebhookBodyOrReject over a real socket", () => {
       expect(result.statusLine).toBe("HTTP/1.1 413 Payload Too Large");
       expect(result.closedByServer).toBe(true);
 
-      // Streamed past the cap while the upload is still running, so the rejection is
-      // decided from body bytes rather than the declared length.
+      // Chunked, so there is no declared length to reject on: the cap can only be hit by
+      // counting bytes as they arrive, mid-upload.
       const streamed = await postRawWebhook({
         url: `http://127.0.0.1:${address.port}/hook`,
         body: "y".repeat(70 * 1024),
         headers: { "content-type": "application/json" },
+        chunkedEncoding: true,
         chunk: { bytes: 8 * 1024, intervalMs: 5 },
       });
       expect(streamed.statusLine).toBe("HTTP/1.1 413 Payload Too Large");
       expect(streamed.closedByServer).toBe(true);
+
+      // Control: the same chunked shape under the cap is accepted, so the rejection above
+      // is attributable to the byte count and not merely to chunked framing.
+      const withinCap = await postRawWebhook({
+        url: `http://127.0.0.1:${address.port}/hook`,
+        body: "y".repeat(32 * 1024),
+        headers: { "content-type": "application/json" },
+        chunkedEncoding: true,
+        chunk: { bytes: 8 * 1024, intervalMs: 5 },
+      });
+      expect(withinCap.statusLine).toBe("HTTP/1.1 200 OK");
     } finally {
       if (server.listening) {
         await new Promise<void>((resolve, reject) => {

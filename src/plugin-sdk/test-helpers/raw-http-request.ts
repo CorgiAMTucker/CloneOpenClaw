@@ -50,6 +50,11 @@ export async function postRawWebhook(params: {
   chunk?: { bytes: number; intervalMs: number };
   /** Content-Length to declare; defaults to the body's real length. */
   contentLength?: number;
+  /**
+   * Send with chunked transfer encoding and no Content-Length, so a size limit can only be
+   * detected from the bytes that actually arrive rather than from a declared length.
+   */
+  chunkedEncoding?: boolean;
 }): Promise<RawHttpResult> {
   const target = new URL(params.url);
   const port = Number(target.port);
@@ -62,7 +67,9 @@ export async function postRawWebhook(params: {
     `POST ${target.pathname}${target.search} HTTP/1.1\r\n` +
     `Host: ${target.hostname}:${port}\r\n` +
     headerLines +
-    `Content-Length: ${params.contentLength ?? payload.length}\r\n\r\n`;
+    (params.chunkedEncoding
+      ? `Transfer-Encoding: chunked\r\n\r\n`
+      : `Content-Length: ${params.contentLength ?? payload.length}\r\n\r\n`);
 
   return await new Promise<RawHttpResult>((resolve) => {
     const socket = net.connect(port, target.hostname);
@@ -92,16 +99,31 @@ export async function postRawWebhook(params: {
     socket.on("connect", () => {
       socket.write(head);
       if (!params.chunk) {
-        socket.write(payload);
+        socket.write(
+          params.chunkedEncoding
+            ? `${payload.length.toString(16)}\r\n${payload.toString("latin1")}\r\n0\r\n\r\n`
+            : payload,
+        );
       } else {
         const { bytes, intervalMs } = params.chunk;
         let offset = 0;
         const pump = () => {
-          if (settled || socket.destroyed || offset >= payload.length) {
+          if (settled || socket.destroyed) {
+            return;
+          }
+          if (offset >= payload.length) {
+            if (params.chunkedEncoding) {
+              socket.write(`0\r\n\r\n`);
+            }
             return;
           }
           const end = Math.min(offset + bytes, payload.length);
-          socket.write(payload.subarray(offset, end));
+          const slice = payload.subarray(offset, end);
+          socket.write(
+            params.chunkedEncoding
+              ? `${slice.length.toString(16)}\r\n${slice.toString("latin1")}\r\n`
+              : slice,
+          );
           offset = end;
           setTimeout(pump, intervalMs).unref?.();
         };
