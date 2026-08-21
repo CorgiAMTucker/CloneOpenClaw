@@ -12,10 +12,12 @@ export function isResetAuthorizedForContext(params: {
   const auth = resolveCommandAuthorization(params);
   // A plugin that doesn't opt into owner-only commands still allows channel-authorized
   // senders to rotate their own session, matching pre-#118580 behavior; only a plugin
-  // that sets enforceOwnerForCommands (e.g. WhatsApp) requires the stricter owner check.
-  const resetAuthorized = auth.enforceOwnerForCommands
-    ? auth.isAuthorizedSender
-    : params.commandAuthorized || auth.isAuthorizedSender;
+  // that sets enforceOwnerForCommands (e.g. WhatsApp), or a deployment with an explicit
+  // commands.allowFrom policy, requires the canonical isAuthorizedSender decision.
+  const resetAuthorized =
+    auth.enforceOwnerForCommands || auth.commandsAllowFromEnforced
+      ? auth.isAuthorizedSender
+      : params.commandAuthorized || auth.isAuthorizedSender;
   if (!resetAuthorized) {
     return false;
   }

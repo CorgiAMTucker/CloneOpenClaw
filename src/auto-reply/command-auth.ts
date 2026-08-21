@@ -29,6 +29,7 @@ export type CommandAuthorization = {
   senderIsOwner: boolean;
   isAuthorizedSender: boolean;
   enforceOwnerForCommands?: boolean;
+  commandsAllowFromEnforced?: boolean;
   from?: string;
   to?: string;
 };
@@ -535,6 +536,11 @@ export function resolveCommandAuthorization(params: {
       : senderIsOwnerByScope || Boolean(matchedCommandOwner);
   const nativeCommandAuthorized =
     commandAuthorized && isNativeCommandTurn(resolveCommandTurnContext(ctx)) && !requireOwner;
+  // Whether isAuthorizedSender was decided from the canonical commands.allowFrom policy rather
+  // than raw channel ingress/native admission; that decision must stay authoritative for callers
+  // that would otherwise fall back to raw admission (e.g. reset-authorization.ts).
+  const commandsAllowFromEnforced =
+    commandsAllowFromList !== null || (providerResolutionError && commandsAllowFromConfigured);
   const isAuthorizedSender = resolveCommandSenderAuthorization({
     commandAuthorized,
     enforceOwnerForCommands: enforceOwner,
@@ -553,6 +559,7 @@ export function resolveCommandAuthorization(params: {
     senderIsOwner,
     isAuthorizedSender,
     enforceOwnerForCommands: enforceOwner,
+    commandsAllowFromEnforced,
     from: from || undefined,
     to: to || undefined,
   };

@@ -42,6 +42,34 @@ describe("isResetAuthorizedForContext", () => {
     expect(authorized).toBe(true);
   });
 
+  it("denies a channel-admitted sender excluded by a configured commands.allowFrom", () => {
+    setActivePluginRegistry(
+      createTestRegistry([
+        {
+          pluginId: "feishu",
+          source: "test",
+          plugin: createChannelTestPluginBase({ id: "feishu", label: "Feishu" }),
+        },
+      ]),
+    );
+
+    const cfg = {
+      channels: { feishu: { allowFrom: ["*"] } },
+      commands: { allowFrom: { feishu: ["operator"] } },
+    } as OpenClawConfig;
+    const ctx = {
+      Provider: "feishu",
+      Surface: "feishu",
+      ChatType: "direct",
+      From: "feishu:non-owner",
+      SenderId: "non-owner",
+    } as MsgContext;
+
+    const authorized = isResetAuthorizedForContext({ ctx, cfg, commandAuthorized: true });
+
+    expect(authorized).toBe(false);
+  });
+
   it("still requires owner status on a channel that sets enforceOwnerForCommands", () => {
     setActivePluginRegistry(
       createTestRegistry([
