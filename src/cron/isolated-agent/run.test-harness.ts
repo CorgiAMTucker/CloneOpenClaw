@@ -76,7 +76,7 @@ export const resolveContextTokensForModelMock = createMock();
 export const getCliSessionBindingMock = createMock();
 const getCliSessionIdMock = createMock();
 export const clearCliSessionMock = createMock();
-export const setCliSessionIdMock = createMock();
+const setCliSessionIdMock = createMock();
 export const setCliSessionBindingMock = createMock();
 export const loadSessionEntryMock = createMock();
 const replaceSessionEntryMock = createMock();
@@ -355,7 +355,6 @@ vi.mock("../../agents/cli-runner.runtime.js", () => ({
   cliSessionClearAuthFromRun: (
     identity: { authProfileId?: string; authEpoch?: string; authEpochVersion?: number } | undefined,
   ) => (identity ? { kind: "current", identity } : { kind: "unknown" }),
-  CLI_SESSION_CLEAR_AUTH_UNKNOWN: { kind: "unknown" },
   setCliSessionBinding: setCliSessionBindingMock,
   setCliSessionId: setCliSessionIdMock,
 }));

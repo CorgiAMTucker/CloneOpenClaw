@@ -5,12 +5,13 @@
  * prompt rendering; both readers feed the same downstream projection.
  */
 import {
-  loadTranscriptTailEventsSync,
+  loadTranscriptTailWindowSync,
   transcriptTailOmitsBranchControlSync,
 } from "../../config/sessions/session-accessor.js";
 import { selectSessionTranscriptLeafControlledPath } from "../../config/sessions/transcript-tree.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { MAX_CLI_SESSION_HISTORY_BYTES } from "../../shared/session-transcript-limits.js";
 import { migrateSessionEntries, type FileEntry } from "../sessions/session-manager.js";
 import { cliBackendLog } from "./log.js";
 
@@ -38,29 +39,53 @@ export async function loadCliSessionEntriesFromStore(
 ): Promise<unknown[]> {
   try {
     // A SQLite session store keeps the whole conversation, so this reads the
-    // newest tail only: the file loader is byte-bounded the same way, and every
-    // consumer below caps at MAX_CLI_SESSION_HISTORY_MESSAGES anyway. An
-    // unbounded read would load a long-lived session's full history into memory
-    // and into the reseed prompt.
-    const events = loadTranscriptTailEventsSync(toReadScope(params), maxEntries);
-    if (events.length === 0) {
+    // newest tail only: an unbounded read would load a long-lived session's
+    // full history into memory and into the reseed prompt. The row cap is not
+    // a memory bound on its own — one persisted event carries arbitrary bytes
+    // — so this read carries the same 5 MiB ceiling the file loader applies to
+    // its window, enforced in SQL before any payload is decoded.
+    const window = loadTranscriptTailWindowSync(toReadScope(params), {
+      maxBytes: MAX_CLI_SESSION_HISTORY_BYTES,
+      maxEvents: maxEntries,
+    });
+    if (window.truncatedByBytes) {
+      cliBackendLog.warn(
+        `cli session history transcript-store tail truncated to last ${MAX_CLI_SESSION_HISTORY_BYTES} bytes: ${params.sessionId}`,
+      );
+    }
+    if (window.oversizedSeqs.length > 0) {
+      // A partial JSON value cannot be decoded the way a partial file window
+      // can, so an event that alone exceeds the budget is skipped unparsed.
+      cliBackendLog.warn(
+        `cli session history transcript-store skipped ${window.oversizedSeqs.length} transcript event(s) larger than ${MAX_CLI_SESSION_HISTORY_BYTES} bytes: ${params.sessionId}`,
+      );
+    }
+    if (window.events.length === 0 || window.startSeq === undefined) {
       return [];
     }
     // SAFETY: SQLite transcript store persists JSON-serialized FileEntry objects; spread creates a mutable copy for in-place migration.
-    const entries = [...events] as FileEntry[];
+    const entries = [...window.events] as FileEntry[];
     migrateSessionEntries(entries);
     const sessionEntries = entries.filter((entry) => entry.type !== "session");
     if (sessionEntries.length === 0) {
       return [];
     }
     const leafControlled = selectSessionTranscriptLeafControlledPath(sessionEntries);
-    if (!leafControlled && transcriptTailOmitsBranchControlSync(toReadScope(params), maxEntries)) {
+    if (
+      !leafControlled &&
+      transcriptTailOmitsBranchControlSync(toReadScope(params), {
+        omittedSeqs: window.oversizedSeqs,
+        startSeq: window.startSeq,
+      })
+    ) {
       // A transcript with no branch controls anywhere is an ordinary linear
       // conversation and projects flat safely. This reader returns a bounded
       // TAIL, though, so the controls may instead sit above the cut — and a flat
       // projection of that would feed abandoned branches into the reseed prompt.
       // The probe distinguishes the two; refuse only the severed case. Mirrors
-      // the file loader's oversized-tail guard.
+      // the file loader's oversized-tail guard. The probe is given the window
+      // the byte budget actually retained, so a byte-trimmed cut cannot project
+      // a severed branch flat.
       cliBackendLog.warn(
         "cli session history transcript-store tail omits its branch controls; refusing to reseed from it",
       );

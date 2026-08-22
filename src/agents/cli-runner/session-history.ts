@@ -20,6 +20,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { readFileWindowFully } from "../../infra/file-read.js";
 import { isPathInside } from "../../infra/path-guards.js";
+import { MAX_CLI_SESSION_HISTORY_BYTES } from "../../shared/session-transcript-limits.js";
 import { resolveSessionAgentIds } from "../agent-scope.js";
 import {
   limitAgentHookHistoryMessages,
@@ -30,8 +31,6 @@ import { migrateSessionEntries, parseSessionEntries } from "../sessions/session-
 import { cliBackendLog } from "./log.js";
 import { loadCliSessionEntriesFromStore } from "./session-history.store-read.js";
 
-/** Maximum transcript size read for CLI session history. */
-const MAX_CLI_SESSION_HISTORY_FILE_BYTES = 5 * 1024 * 1024;
 /** Maximum transcript messages exposed to CLI hook history. */
 const MAX_CLI_SESSION_HISTORY_MESSAGES = MAX_AGENT_HOOK_HISTORY_MESSAGES;
 /** Maximum transcript rows read back from the session store, newest first. */
@@ -368,7 +367,7 @@ async function readBoundedCliSessionTranscript(
     // the new tail after EOF so a stale offset cannot discard valid history.
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const currentSize = (await handle.stat()).size;
-      const readLength = Math.min(currentSize, MAX_CLI_SESSION_HISTORY_FILE_BYTES);
+      const readLength = Math.min(currentSize, MAX_CLI_SESSION_HISTORY_BYTES);
       position = Math.max(0, currentSize - readLength);
       buffer = Buffer.alloc(readLength);
       bytesRead = await readFileWindowFully(handle, buffer, position);
@@ -382,7 +381,7 @@ async function readBoundedCliSessionTranscript(
     }
 
     cliBackendLog.warn(
-      `cli session history truncated to last ${MAX_CLI_SESSION_HISTORY_FILE_BYTES} bytes: ${filePath}`,
+      `cli session history truncated to last ${MAX_CLI_SESSION_HISTORY_BYTES} bytes: ${filePath}`,
     );
     const firstLineEnd = tail.indexOf("\n");
     const completeTail = firstLineEnd >= 0 ? tail.slice(firstLineEnd + 1) : "";

@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { replaceTranscriptEvents } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { MAX_CLI_SESSION_HISTORY_BYTES } from "../../shared/session-transcript-limits.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { MAX_AGENT_HOOK_HISTORY_MESSAGES } from "../harness/hook-history.js";
 import { cliBackendLog } from "./log.js";
@@ -20,7 +21,6 @@ import {
   loadCliSessionReseedMessages,
 } from "./session-history.js";
 
-const MAX_CLI_SESSION_HISTORY_FILE_BYTES = 5 * 1024 * 1024;
 const MAX_CLI_SESSION_HISTORY_MESSAGES = MAX_AGENT_HOOK_HISTORY_MESSAGES;
 const RESEED_CURRENCY_GUIDANCE =
   "[Recovered history may be stale; verify current and time-sensitive facts before acting.]";
@@ -80,7 +80,7 @@ function createOversizedSessionTranscript(rootDir: string, sessionId: string): s
   return createSessionTranscript({
     rootDir,
     sessionId,
-    messages: ["x".repeat(MAX_CLI_SESSION_HISTORY_FILE_BYTES), "tail history"],
+    messages: ["x".repeat(MAX_CLI_SESSION_HISTORY_BYTES), "tail history"],
   });
 }
 
@@ -471,7 +471,7 @@ describe("loadCliSessionHistoryMessages", () => {
         return new Proxy(stats, {
           get: (obj, prop, receiver) =>
             prop === "size"
-              ? obj.size + MAX_CLI_SESSION_HISTORY_FILE_BYTES + 4096
+              ? obj.size + MAX_CLI_SESSION_HISTORY_BYTES + 4096
               : Reflect.get(obj, prop, receiver),
         });
       }
@@ -540,7 +540,7 @@ describe("loadCliSessionHistoryMessages", () => {
           timestamp: new Date(3).toISOString(),
           message: {
             role: "assistant",
-            content: "x".repeat(MAX_CLI_SESSION_HISTORY_FILE_BYTES),
+            content: "x".repeat(MAX_CLI_SESSION_HISTORY_BYTES),
             timestamp: 3,
           },
         }),
