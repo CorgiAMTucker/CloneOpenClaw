@@ -31,6 +31,21 @@ function toReadScope(params: StoreReadParams) {
   };
 }
 
+/**
+ * Narrows a persisted transcript event to a session entry.
+ *
+ * Transcript events are stored as opaque JSON, so the store reader has to
+ * establish the discriminant every `FileEntry` carries before the migration and
+ * the `type` filter below may touch it. A row that is not a discriminated
+ * object cannot be either, and dropping it here is what keeps a malformed row
+ * from reaching `migrateSessionEntries` as a bare `null`.
+ */
+function isPersistedFileEntry(event: unknown): event is FileEntry {
+  return (
+    typeof event === "object" && event !== null && "type" in event && typeof event.type === "string"
+  );
+}
+
 /** Reads session entries from the transcript store when no legacy file is present. */
 export async function loadCliSessionEntriesFromStore(
   params: StoreReadParams,
@@ -63,8 +78,8 @@ export async function loadCliSessionEntriesFromStore(
     if (window.events.length === 0 || window.startSeq === undefined) {
       return [];
     }
-    // SAFETY: SQLite transcript store persists JSON-serialized FileEntry objects; spread creates a mutable copy for in-place migration.
-    const entries = [...window.events] as FileEntry[];
+    // filter() also yields the fresh array `migrateSessionEntries` mutates in place.
+    const entries = window.events.filter(isPersistedFileEntry);
     migrateSessionEntries(entries);
     const sessionEntries = entries.filter((entry) => entry.type !== "session");
     if (sessionEntries.length === 0) {

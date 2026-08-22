@@ -114,23 +114,34 @@ export function setCliSessionBinding(
 /**
  * Reduces a cleared binding to the auth identity its transcript was written under.
  *
- * Returns undefined when the binding carried no auth identity, which means the
- * clear can erase the record outright.
+ * A finite `authEpochVersion` counts as auth identity on its own. An install
+ * with neither an auth profile nor a resolvable credential epoch has an empty
+ * identity, and a versioned record of that emptiness is still a tombstone: it
+ * is what lets the next turn tell "the identity is still empty" from "an
+ * identity appeared". This mirrors the reader in `cli-session-binding.ts`, which
+ * accepts a version-only record, and the sibling `toCurrentCliSessionAuthBoundary`,
+ * which writes one — the shape this PR itself persists on a `current`-provenance
+ * clear.
+ *
+ * Returns undefined only when the binding carried no profile, no epoch, and no
+ * finite version, which means the clear can erase the record outright.
  */
 function toClearedCliSessionAuthBoundary(
   binding: CliSessionBinding | undefined,
 ): CliSessionBinding | undefined {
   const authProfileId = normalizeOptionalString(binding?.authProfileId);
   const authEpoch = normalizeOptionalString(binding?.authEpoch);
-  if (!authProfileId && !authEpoch) {
+  const authEpochVersion =
+    typeof binding?.authEpochVersion === "number" && Number.isFinite(binding.authEpochVersion)
+      ? binding.authEpochVersion
+      : undefined;
+  if (!authProfileId && !authEpoch && authEpochVersion === undefined) {
     return undefined;
   }
   return {
     ...(authProfileId ? { authProfileId } : {}),
     ...(authEpoch ? { authEpoch } : {}),
-    ...(typeof binding?.authEpochVersion === "number" && Number.isFinite(binding.authEpochVersion)
-      ? { authEpochVersion: binding.authEpochVersion }
-      : {}),
+    ...(authEpochVersion !== undefined ? { authEpochVersion } : {}),
   };
 }
 
