@@ -3443,7 +3443,7 @@ describe("Codex agent workspace instruction binding", () => {
           kind: "patch",
           threadId,
           patch: {
-            agentWorkspaceDeveloperInstructionsCaptured: undefined,
+            agentWorkspaceDeveloperInstructions: undefined,
             ...(supervised
               ? {
                   connectionScope: "supervision",
@@ -3480,14 +3480,12 @@ describe("Codex agent workspace instruction binding", () => {
       expect(resumed).toMatchObject({
         threadId,
         ...supervisionBinding,
-        agentWorkspaceDeveloperInstructionsCaptured: true,
         agentWorkspaceDeveloperInstructions,
         lifecycle: { action: "resumed" },
       });
       await expect(testCodexAppServerBindingStore.read(identity)).resolves.toMatchObject({
         threadId,
         ...supervisionBinding,
-        agentWorkspaceDeveloperInstructionsCaptured: true,
         agentWorkspaceDeveloperInstructions,
       });
     },
@@ -3522,10 +3520,10 @@ describe("Codex agent workspace instruction binding", () => {
       agentId: params.agentId,
       config: params.config,
     });
-    expect(lightweight).not.toHaveProperty("agentWorkspaceDeveloperInstructionsCaptured");
+    expect(lightweight).not.toHaveProperty("agentWorkspaceDeveloperInstructions");
     const lightweightBinding = await testCodexAppServerBindingStore.read(identity);
     expect(lightweightBinding).toMatchObject({ threadId });
-    expect(lightweightBinding).not.toHaveProperty("agentWorkspaceDeveloperInstructionsCaptured");
+    expect(lightweightBinding).not.toHaveProperty("agentWorkspaceDeveloperInstructions");
 
     delete params.bootstrapContextMode;
     delete params.bootstrapContextRunKind;
@@ -3541,13 +3539,11 @@ describe("Codex agent workspace instruction binding", () => {
     expect(request.mock.calls[0]?.[1]).toMatchObject({ developerInstructions: instructions });
     expect(resumed).toMatchObject({
       threadId,
-      agentWorkspaceDeveloperInstructionsCaptured: true,
       agentWorkspaceDeveloperInstructions: instructions,
       lifecycle: { action: "resumed" },
     });
     await expect(testCodexAppServerBindingStore.read(identity)).resolves.toMatchObject({
       threadId,
-      agentWorkspaceDeveloperInstructionsCaptured: true,
       agentWorkspaceDeveloperInstructions: instructions,
     });
   });
@@ -3718,7 +3714,6 @@ describe("Codex app-server supervised branch lifecycle", () => {
       model: "native-effective",
       modelProvider: "native-provider",
       preserveNativeModel: true,
-      agentWorkspaceDeveloperInstructionsCaptured: true,
       agentWorkspaceDeveloperInstructions,
       conversationSourceTransferComplete: true,
       lifecycle: { action: "forked" },
@@ -3730,7 +3725,6 @@ describe("Codex app-server supervised branch lifecycle", () => {
       model: "native-effective",
       modelProvider: "native-provider",
       preserveNativeModel: true,
-      agentWorkspaceDeveloperInstructionsCaptured: true,
       agentWorkspaceDeveloperInstructions,
       conversationSourceTransferComplete: true,
       appServerRuntimeFingerprint: buildCodexAppServerConnectionFingerprint(commonParams.appServer),
@@ -3752,7 +3746,6 @@ describe("Codex app-server supervised branch lifecycle", () => {
     expect(resumed).toMatchObject({
       threadId: finalThreadId,
       preserveNativeModel: true,
-      agentWorkspaceDeveloperInstructionsCaptured: true,
       conversationSourceTransferComplete: true,
       lifecycle: { action: "resumed" },
     });
