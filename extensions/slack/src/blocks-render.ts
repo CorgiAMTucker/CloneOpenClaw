@@ -260,14 +260,12 @@ export function buildSlackInteractiveBlocks(
       if (!trimmed) {
         return state;
       }
-      // Split pre-rendered legacy mrkdwn at its producer so the downstream
-      // 50-block segmenter can deliver every chunk instead of losing overflow.
-      state.blocks.push(
-        ...chunkSlackMrkdwnText(trimmed, SLACK_SECTION_TEXT_MAX).map((text) => ({
-          type: "section" as const,
-          text: { type: "mrkdwn" as const, text },
-        })),
-      );
+      for (const text of chunkSlackMrkdwnText(trimmed, SLACK_SECTION_TEXT_MAX)) {
+        state.blocks.push({
+          type: "section",
+          text: { type: "mrkdwn", text },
+        });
+      }
       return state;
     }
     if (block.type === "buttons") {
