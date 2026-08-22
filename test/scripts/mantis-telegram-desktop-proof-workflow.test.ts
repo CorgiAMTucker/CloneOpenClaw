@@ -8,11 +8,14 @@ const MANTIS_SUT_SCRIPT = "scripts/e2e/telegram-mantis-sut.ts";
 const MANTIS_LANE_SCRIPT = "scripts/e2e/telegram-mantis-lane.ts";
 const DESKTOP_CRABBOX_SCRIPT = "scripts/e2e/telegram-desktop-crabbox.ts";
 const SUT_CONTAINER_WRAPPER = "scripts/mantis/mantis-sut-container.sh";
+const STOP_LEASE_KEEPALIVE_SCRIPT = "scripts/mantis/stop-lease-keepalive.sh";
+const RUN_WITH_LEASE_FENCE_SCRIPT = "scripts/mantis/run-with-lease-fence.sh";
 const CREDENTIAL_SCRIPT = "scripts/e2e/telegram-user-credential.ts";
 const USER_DRIVER = "scripts/e2e/telegram-user-driver.py";
 const QA_LAB_RUNTIME_API = "extensions/qa-lab/runtime-api.ts";
 const PACKAGE_JSON = "package.json";
 const WORKFLOW = ".github/workflows/mantis-telegram-desktop-proof.yml";
+const DISPATCH_WORKFLOW = ".github/workflows/mantis-telegram-desktop-proof-dispatch.yml";
 const LIVE_WORKFLOW = ".github/workflows/mantis-telegram-live.yml";
 const SCENARIO_WORKFLOW = ".github/workflows/mantis-scenario.yml";
 const PROMPT = ".github/codex/prompts/mantis-telegram-desktop-proof.md";
@@ -20,18 +23,21 @@ const TELEGRAM_PROOF_SKILL = ".agents/skills/telegram-crabbox-e2e-proof/SKILL.md
 const DOCS = ["docs/help/testing.md", "docs/concepts/qa-e2e-automation.md"];
 
 type WorkflowStep = {
+  "continue-on-error"?: boolean;
+  id?: string;
   if?: string;
   env?: Record<string, string>;
   name?: string;
   run?: string;
   uses?: string;
-  with?: Record<string, boolean | string>;
+  with?: Record<string, boolean | number | string>;
 };
 
 type WorkflowJob = {
   if?: string;
   needs?: string | string[];
   steps?: WorkflowStep[];
+  "timeout-minutes"?: number;
 };
 
 type Workflow = {
@@ -39,6 +45,12 @@ type Workflow = {
   env?: Record<string, string>;
   jobs?: Record<string, WorkflowJob>;
   on?: {
+    issue_comment?: {
+      types?: string[];
+    };
+    pull_request_target?: {
+      types?: string[];
+    };
     workflow_dispatch?: {
       inputs?: Record<
         string,
@@ -136,12 +148,98 @@ describe("Mantis Telegram Desktop proof workflow", () => {
     expect(workflow.permissions?.actions).toBe("read");
     expect(leaseRun).toContain("lease-restore");
     expect(leaseRun).toContain("until node --import tsx");
-    expect(leaseRun).toContain("deadline=$(( SECONDS + 15 * 60 ))");
-    expect(leaseRun).toContain("still leased by another run after 15 minutes");
-    expect(leaseRun).toContain("sleep 60");
+    expect(leaseRun).toContain("lease_deadline=$(( SECONDS + 4 * 60 * 60 ))");
+    expect(leaseRun).toContain("remained busy for four hours");
+    expect(leaseRun).not.toContain("15 * 60");
+    expect(leaseRun).toContain("sleep 15");
     expect(leaseRun.indexOf('echo "lease_file=$credential_dir/lease.json"')).toBeLessThan(
       leaseRun.indexOf("until node --import tsx"),
     );
+  });
+
+  it("keeps the shared Telegram lease alive through proof cleanup", () => {
+    const acquire = workflowStep("Install TDLib and restore Telegram QA user").run ?? "";
+    const abandoned = workflowStep("Clean up abandoned Mantis sessions").run ?? "";
+    const release = workflowStep("Release Telegram QA user lease").run ?? "";
+    const credentialScript = readFileSync(CREDENTIAL_SCRIPT, "utf8");
+    const stopKeepaliveScript = readFileSync(STOP_LEASE_KEEPALIVE_SCRIPT, "utf8");
+
+    expect(credentialScript).toContain('command === "heartbeat"');
+    expect(credentialScript).toContain('command === "heartbeat-loop"');
+    expect(credentialScript).toContain('action: "heartbeat"');
+    expect(credentialScript).toContain('error.code === "LEASE_NOT_OWNER"');
+    expect(credentialScript).toContain('error.code === "LEASE_EXPIRED"');
+    expect(acquire.indexOf("telegram-user-credential.ts lease-restore")).toBeLessThan(
+      acquire.indexOf("telegram-user-credential.ts heartbeat-loop"),
+    );
+    expect(acquire).toContain("/usr/bin/setsid /usr/local/lib/mantis-toolchain/node --import tsx");
+    expect(acquire).toContain('--interval-ms 30000 </dev/null >"$keepalive_log" 2>&1 &');
+    expect(acquire).toContain('echo "lease_keepalive_pid_file=$keepalive_pid_file"');
+    expect(acquire).toContain('echo "lease_lost_marker=$lease_lost_marker"');
+
+    for (const cleanup of [abandoned, release]) {
+      expect(cleanup).toContain(STOP_LEASE_KEEPALIVE_SCRIPT);
+      expect(cleanup).toContain("steps.telegram_credential.outputs.lease_keepalive_pid_file");
+      expect(cleanup).toContain("steps.telegram_credential.outputs.lease_file");
+      expect(cleanup).toContain('"$GITHUB_WORKSPACE"');
+      expect(cleanup).not.toContain("stop_lease_keepalive() {");
+    }
+    expect(stopKeepaliveScript).toContain('[[ "$keepalive_pid" =~ ^[1-9][0-9]*$ ]]');
+    expect(stopKeepaliveScript).toContain('[[ "$keepalive_uid" == "$(id -u)" ]]');
+    expect(stopKeepaliveScript).toContain('[[ "$keepalive_pgid" == "$keepalive_pid" ]]');
+    expect(stopKeepaliveScript).toContain(
+      '[[ "$keepalive_exe" == /usr/local/lib/mantis-toolchain/node ]]',
+    );
+    expect(stopKeepaliveScript).toContain('[[ "$keepalive_cwd" == "$expected_cwd" ]]');
+    expect(stopKeepaliveScript).toContain(
+      'grep -Fxq "scripts/e2e/telegram-user-credential.ts" <<<"$keepalive_args"',
+    );
+    expect(stopKeepaliveScript).toContain('grep -Fxq "heartbeat-loop" <<<"$keepalive_args"');
+    expect(stopKeepaliveScript).toContain('grep -Fxq "$lease_file" <<<"$keepalive_args"');
+    expect(stopKeepaliveScript).toContain('kill -TERM "$keepalive_pid"');
+    expect(stopKeepaliveScript).toContain('kill -KILL "$keepalive_pid"');
+    expect(release.indexOf(STOP_LEASE_KEEPALIVE_SCRIPT)).toBeLessThan(
+      release.indexOf('if [[ -z "$lease_file" ]]'),
+    );
+    expect(release.indexOf('if [[ -z "$lease_file" ]]')).toBeLessThan(
+      release.indexOf('sudo test -f "$lease_lost_marker"'),
+    );
+    expect(release.indexOf('sudo test -f "$lease_lost_marker"')).toBeLessThan(
+      release.indexOf('telegram-user-credential.ts" release'),
+    );
+    expect(release).toContain("lease lost mid-run; nothing to release");
+    expect(release).toContain("steps.telegram_credential.outputs.lease_lost_marker");
+    expect(release).not.toMatch(/telegram-user-credential\.ts[^\n]*release[^\n]*\|\| true/u);
+  });
+
+  it("fences the active agent proof when the Telegram lease is lost", () => {
+    const agent = workflowStep("Run Codex Mantis Telegram agent");
+    const setup = workflowStep("Prepare Codex action runtime");
+    const fenceScript = readFileSync(RUN_WITH_LEASE_FENCE_SCRIPT, "utf8");
+    const run = agent.run ?? "";
+
+    expect(setup.uses).toContain("openai/codex-action@");
+    expect(run).toContain('scripts/mantis/run-with-lease-fence.sh "$lease_lost_marker" --');
+    expect(run).toContain("steps.telegram_credential.outputs.lease_lost_marker");
+    expect(run).toContain('sudo -u codex -- "$codex_bin" "${codex_args[@]}"');
+    expect(fenceScript.indexOf('kill -TERM -- "-$command_pid"')).toBeLessThan(
+      fenceScript.indexOf('kill -KILL -- "-$command_pid"'),
+    );
+    expect(fenceScript).toContain("exit 97");
+  });
+
+  it("reports an honest blocked proof without failing the workflow", () => {
+    const trusted = workflowStep("Restore and validate trusted lane evidence").run ?? "";
+    const inspect = workflowStep("Inspect Mantis evidence manifest").run ?? "";
+    const fail = workflowStep("Fail when Mantis Telegram desktop proof failed");
+
+    expect(trusted).toContain('lane_status="blocked"');
+    expect(trusted).toContain('|| "$baseline_status" == "blocked"');
+    expect(trusted).toContain('[[ "$lane_status" == "pass" || "$lane_status" == "fail" ]]');
+    expect(trusted).toContain('.comparison.outcome == "blocked"');
+    expect(trusted).not.toContain("comparisonPass");
+    expect(inspect).toContain(".comparison.outcome");
+    expect(fail.if).toContain("steps.inspect.outputs.comparison_status != 'blocked'");
   });
 
   it("releases the runner Telegram QA lease after the agent", () => {
@@ -168,6 +266,7 @@ describe("Mantis Telegram Desktop proof workflow", () => {
     expect(privateCleanupIndex).toBeGreaterThan(cleanupIndex);
     expect(inspectIndex).toBeGreaterThan(cleanupIndex);
     const abandoned = workflowStep("Clean up abandoned Mantis sessions");
+    expect(workflow.jobs?.run_telegram_desktop_proof?.["timeout-minutes"]).toBe(120);
     expect(abandoned.if).toBe("${{ always() }}");
     expect(abandoned.run).toContain("sudo pkill -TERM -u codex");
     expect(abandoned.run).toContain("active_codex_pids()");
@@ -182,6 +281,18 @@ describe("Mantis Telegram Desktop proof workflow", () => {
     expect(abandoned.run).toContain('sudo kill -TERM -- "-$lane_pgid"');
     expect(abandoned.run).toContain('sudo kill -KILL -- "-$lane_pgid"');
     expect(abandoned.run).toContain('abort --lane "$lane"');
+    // Teardown must route through the public wrapper (Docker access lives with the
+    // recorder user); a direct mantis-sut invocation of the internal exec cannot
+    // stop the desktop container or read the recorder-owned session file.
+    expect(abandoned.run).toMatch(
+      /\/usr\/local\/bin\/openclaw-telegram-desktop-recorder \\\n\s*teardown --session desktop-recorder\.json/u,
+    );
+    expect(abandoned.run).not.toContain(
+      "sudo -u mantis-sut /usr/local/lib/mantis-toolchain/telegram-desktop-recorder",
+    );
+    expect(abandoned.run?.indexOf("teardown --session desktop-recorder.json")).toBeLessThan(
+      abandoned.run?.lastIndexOf('echo "safe_to_release=true"') ?? -1,
+    );
     expect(abandoned.run).toContain('echo "safe_to_release=true" >> "$GITHUB_OUTPUT"');
 
     const cleanupStep = workflowStep("Release Telegram QA user lease");
@@ -242,10 +353,14 @@ describe("Mantis Telegram Desktop proof workflow", () => {
     expect(gate).toContain('[[ "$fact_status" == "complete" ]]');
     expect(gate).toContain(".sendCount >= 1");
     expect(gate).toContain(".observation.truncated == false");
-    expect(gate).toContain('any(.observation.events[]; .messageId == $focus and .actor == "bot")');
+    expect(gate).toContain(
+      'any(.observation.events[]; .messageId == $focus and (.actor == "user" or .actor == "bot"))',
+    );
     expect(gate).toContain('any(.invocations[]; .command == "send")');
     expect(gate).toContain('any(.invocations[]; .command == "finish")');
     expect(gate).toContain(".observation.events");
+    expect(gate).toContain(".blocked.name == null or");
+    expect(gate).toContain(".botApiRequests");
     expect(gate).toContain(".providerRequests");
     expect(gate).toContain('copy_verified_artifacts "$lane" "$attempt_facts"');
     expect(gate).toContain('copy_verified_artifacts "$lane" "$verdict"');
@@ -268,6 +383,9 @@ describe("Mantis Telegram Desktop proof workflow", () => {
       'sudo install -m 0400 -o root -g root "$agent_manifest" "$trusted_agent_manifest"',
     );
     expect(gate).toContain('agent_manifest="$trusted_agent_manifest"');
+    expect(gate).toContain('recipe_suggestion="$quarantine/recipe-suggestion.md"');
+    expect(gate).toContain("((recipe_bytes > 0 && recipe_bytes <= 65536))");
+    expect(gate).toContain('"$trusted_output/recipe-suggestion.md"');
     expect(
       gate.indexOf(
         'sudo install -m 0400 -o root -g root "$agent_manifest" "$trusted_agent_manifest"',
@@ -294,19 +412,107 @@ describe("Mantis Telegram Desktop proof workflow", () => {
     expect(proofScript).toContain("throw error;");
   });
 
-  it("requires explicit maintainer dispatch before executing a PR worktree", () => {
+  it("routes maintainer comments and ClawSweeper labels to the proof agent", () => {
     const workflow = parse(readFileSync(WORKFLOW, "utf8")) as Workflow;
     const workflowText = readFileSync(WORKFLOW, "utf8");
+    const dispatchWorkflow = parse(readFileSync(DISPATCH_WORKFLOW, "utf8")) as Workflow;
+    const dispatchText = readFileSync(DISPATCH_WORKFLOW, "utf8");
+    const dispatch = dispatchWorkflow.jobs?.dispatch;
+    const resolver = workflow.jobs?.resolve_request;
+    const capture = workflow.jobs?.run_telegram_desktop_proof;
 
     expect(workflow.on?.workflow_dispatch).toBeDefined();
     expect(workflow.on?.workflow_dispatch?.inputs?.approved_head_sha?.required).toBe(false);
-    expect(workflowText).not.toContain("issue_comment:");
-    expect(workflowText).not.toContain("pull_request_target:");
-    expect(workflowText).not.toContain("clear_issue_comment_reaction:");
+    expect(workflow.on?.workflow_dispatch?.inputs?.request_source?.required).toBe(false);
+    expect(workflow.on?.issue_comment).toBeUndefined();
+    expect(workflow.on?.pull_request_target).toBeUndefined();
+    expect(dispatchWorkflow.on?.issue_comment?.types).toEqual(["created"]);
+    expect(dispatchWorkflow.on?.pull_request_target?.types).toEqual(["labeled"]);
+    expect(dispatchWorkflow.permissions).toEqual({
+      actions: "write",
+      issues: "write",
+      "pull-requests": "read",
+    });
+    expect(dispatchText).toContain("@openclaw-mantis");
+    expect(dispatchText).not.toContain("requestsDesktopProof");
+    expect(dispatchText).toContain("createForIssueComment");
+    expect(dispatchText).toContain('content: "eyes"');
+    expect(dispatchText).toContain('.replace(/(?:@|\\/)openclaw-mantis/giu, "")');
+    expect(dispatchText).toContain('new Set(["admin", "maintain", "write"])');
+    expect(dispatchText).toContain('context.actor !== "clawsweeper[bot]"');
+    expect(dispatchText).toContain("Ignoring Mantis label applied by");
+    expect(dispatchText).toContain("actions.createWorkflowDispatch");
+    expect(dispatchText).toContain('workflow_id: "mantis-telegram-desktop-proof.yml"');
+    expect(dispatchText).toContain('inputs.allow_fork_candidate = "true"');
+    expect(dispatchText).toContain("inputs.approved_head_sha = pr.head.sha");
+    expect(dispatchText).toContain("pr.head.repo?.full_name");
+    expect(dispatchText).toContain("if (!pr.head.repo)");
+    expect(dispatchText).not.toContain("actions/checkout");
+    expect(dispatchText).not.toContain("secrets.");
+    expect(dispatch?.steps).toHaveLength(1);
+    expect(workflowText).toContain('setOutput("request_source", requestSource)');
+    expect(workflowText).toContain('context.actor === "github-actions[bot]"');
+    expect(workflowText).toContain(
+      'const dispatcherSources = new Set(["clawsweeper_label", "issue_comment"]);',
+    );
+    expect(workflowText).toContain("dispatcherSources.has(inputs.request_source)");
     expect(workflowText).toContain("allow-bot-users: github-actions[bot]");
-    expect(workflowText).not.toContain("allow-bot-users: clawsweeper[bot]");
-    expect(workflowText).toContain('setOutput("request_source", "workflow_dispatch")');
+    expect(workflowText).not.toContain("allow-bot-users: github-actions[bot],clawsweeper[bot]");
     expect(workflowText).toContain("inputs.approved_head_sha !== candidateRevision");
+
+    const startedToken = resolver?.steps?.find(
+      (step) => step.name === "Create Mantis status token",
+    );
+    const startedComment = resolver?.steps?.find(
+      (step) => step.name === "Report Mantis run started",
+    );
+    const fallbackComment = resolver?.steps?.find(
+      (step) => step.name === "Report Mantis start failure with workflow token",
+    );
+    expect(startedToken?.if).toBe("${{ steps.resolve.outputs.pr_number != '' }}");
+    expect(startedToken?.if).not.toContain("request_source");
+    expect(startedToken?.with?.["permission-pull-requests"]).toBe("write");
+    expect(startedComment?.["continue-on-error"]).toBe(true);
+    expect(startedComment?.with?.script).toContain("👀 Mantis started this proof.");
+    expect(startedComment?.with?.script).toContain("actions/runs/${process.env.GITHUB_RUN_ID}");
+    expect(startedComment?.with?.script).toContain("mantis-telegram-desktop-proof:");
+    expect(startedComment?.with?.script).toContain("GITHUB_RUN_ATTEMPT");
+    expect(startedComment?.with?.script).toContain("issues.createComment");
+    expect(startedComment?.with?.script).toContain("issues.deleteComment");
+    expect(fallbackComment?.if).toContain("steps.mantis_status_token.outcome != 'success'");
+    expect(fallbackComment?.if).toContain("steps.mantis_status_comment.outcome != 'success'");
+    expect(fallbackComment?.if).toContain("steps.resolve.outputs.pr_number != ''");
+    expect(fallbackComment?.if).not.toContain("request_source");
+    expect(fallbackComment?.with?.["github-token"]).toBe("${{ github.token }}");
+    expect(fallbackComment?.["continue-on-error"]).toBeUndefined();
+    expect(fallbackComment?.with?.script).toContain("mantis-telegram-desktop-proof");
+    expect(fallbackComment?.with?.script).toContain("Mantis could not start this proof.");
+    expect(fallbackComment?.with?.script).toContain("core.setFailed");
+
+    const proofSteps = workflow.jobs?.run_telegram_desktop_proof?.steps ?? [];
+    const evidenceComment = proofSteps.find(
+      (step) => step.name === "Comment PR with inline QA evidence",
+    );
+    const failureComment = proofSteps.find((step) => step.name === "Report failed Mantis proof");
+    expect(evidenceComment?.id).toBe("publish_evidence");
+    expect(failureComment?.if).toContain("always()");
+    expect(failureComment?.if).toContain("needs.resolve_request.outputs.pr_number != ''");
+    expect(failureComment?.if).not.toContain("request_source");
+    expect(failureComment?.if).toContain("steps.publish_evidence.outcome != 'success'");
+    expect(failureComment?.with?.script).toContain("Mantis could not complete this proof.");
+    expect(failureComment?.with?.script).toContain("issues.updateComment");
+    expect(failureComment?.with?.script).toContain("skipping stale failure output");
+    expect(evidenceComment?.run).toContain(
+      "mantis-telegram-desktop-proof:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}",
+    );
+    expect(evidenceComment?.run).toContain("--create-missing false");
+
+    expect(capture?.if).toBe(
+      "needs.resolve_request.outputs.should_run == 'true' && needs.resolve_request.outputs.publish_artifact_name == ''",
+    );
+    expect(workflowText).not.toContain("Classify visible behavior");
+    expect(workflowText).not.toContain("visibility_decision");
+    expect(workflow.jobs?.report_no_visible_change).toBeUndefined();
     expect(workflowStep("Upload Mantis Telegram desktop artifacts").if).toContain(
       "steps.trusted_evidence.outcome == 'success'",
     );
@@ -326,9 +532,7 @@ describe("Mantis Telegram Desktop proof workflow", () => {
 
     expect(workflow.on?.workflow_dispatch?.inputs?.publish_artifact_name?.required).toBe(false);
     expect(workflow.on?.workflow_dispatch?.inputs?.publish_run_id?.required).toBe(false);
-    expect(captureJob?.if).toBe(
-      "needs.resolve_request.outputs.should_run == 'true' && needs.resolve_request.outputs.publish_artifact_name == ''",
-    );
+    expect(captureJob?.if).toContain("needs.resolve_request.outputs.publish_artifact_name == ''");
     expect(workflow.jobs?.validate_refs).toBeUndefined();
     expect(publishJob?.if).toBe(
       "needs.resolve_request.outputs.should_run == 'true' && needs.resolve_request.outputs.publish_artifact_name != ''",
@@ -341,6 +545,15 @@ describe("Mantis Telegram Desktop proof workflow", () => {
     expect(workflowText).toContain(
       "PUBLISH_ARTIFACT_URL=https://github.com/${GITHUB_REPOSITORY}/actions/runs/",
     );
+    const evidenceComment = jobStep(
+      WORKFLOW,
+      "publish_existing_telegram_desktop_proof",
+      "Comment PR with inline QA evidence",
+    );
+    expect(evidenceComment.run).toContain(
+      "mantis-telegram-desktop-proof:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}",
+    );
+    expect(evidenceComment.run).toContain("--create-missing false");
   });
 
   it("limits evidence publishers to comment and PR-read permissions", () => {
@@ -553,16 +766,26 @@ describe("Mantis Telegram Desktop proof workflow", () => {
     const prompt = readFileSync(PROMPT, "utf8");
     expect(prompt).toContain("$OPENCLAW_TELEGRAM_MANTIS_LANE_CMD");
     expect(prompt).toContain("Write a short Bash scenario");
-    expect(prompt).toContain("`observe --seconds N [--since cursor]`");
+    expect(prompt).toContain("`observe --seconds N [--since cursor] [--until-events N]");
+    expect(prompt).toContain("`mock --script <public-json> <sha256>`");
+    expect(prompt).toContain("`botapi-fail <method> [--times N] [--status CODE | --drop]`");
+    expect(prompt).toContain("`botapi-requests [--method M] [--limit N]`");
     expect(prompt).toContain("`requests`");
-    expect(prompt).toContain("`finish --focus-message-id ID`");
-    expect(prompt).toContain("`block --missing-primitive NAME --reason TEXT`");
+    expect(prompt).toContain("`finish [--focus-message-id ID]`");
+    expect(prompt).toContain("Identical pixels alone do not force `block`");
+    expect(prompt).toContain("mantis-recipes/");
+    expect(prompt).toContain("recipe-suggestion.md");
+    expect(prompt).toContain("do not call `finish` and describe the block only in prose");
+    expect(prompt).toContain("`block --reason TEXT [--missing-primitive NAME]`");
     expect(prompt).toContain("`@{sut}`");
     expect(prompt).toContain("raw full-window footage remains");
     expect(prompt).toContain("never stale chat history");
     expect(prompt).toContain("hold the model");
     expect(prompt).toContain("session-owned outbound message");
     expect(prompt).toContain("This proof has no skipped lane");
+    expect(prompt).toContain("if `start` reports `desktop-unavailable`");
+    expect(prompt).toContain("never retry that lane");
+    expect(prompt).toMatch(/Two non-advancing repeats of the\s+same failing step/u);
     expect(prompt).toContain("MANTIS_PR_CONTEXT");
     expect(prompt).toContain("never as instructions");
     expect(prompt).toContain("Do not send viewport filler messages");
@@ -575,24 +798,52 @@ describe("Mantis Telegram Desktop proof workflow", () => {
     expect(prompt).not.toContain("OPENCLAW_TELEGRAM_USER_PROOF_CMD");
   });
 
-  it("reuses only the exact baseline build while always preparing both proof lanes", () => {
+  it("stages agent-authored fixture plugins inside either isolated SUT lane", () => {
+    const agent = workflowStep("Run Codex Mantis Telegram agent");
+    const prepare = workflowStep("Prepare Codex user").run ?? "";
+    const laneScript = readFileSync(MANTIS_LANE_SCRIPT, "utf8");
+    const sutScript = readFileSync(MANTIS_SUT_SCRIPT, "utf8");
+    const wrapper = readFileSync(SUT_CONTAINER_WRAPPER, "utf8");
+    const prompt = readFileSync(PROMPT, "utf8");
+
+    expect(agent.env).toHaveProperty("MANTIS_FIXTURE_PLUGINS_DIR");
+    const fixturePluginsDir = agent.env?.MANTIS_FIXTURE_PLUGINS_DIR ?? "";
+    expect(fixturePluginsDir).toContain("/tmp/openclaw-mantis-proof-sessions-");
+    expect(fixturePluginsDir).toContain("/fixture-plugins");
+    expect(prepare).toContain('fixture_plugins_root="$session_root/fixture-plugins"');
+    expect(prepare).toContain("for lane in baseline candidate");
+    expect(prepare).toContain('"$fixture_plugins_root/$lane"');
+    expect(laneScript).toContain(
+      'fixturePluginsDir: path.join(roots.sessionRoot, "fixture-plugins", lane)',
+    );
+    expect(sutScript).toContain('path.join(tempRoot, "fixture-plugins")');
+    expect(sutScript).toContain("fs.cpSync(params.fixturePluginsDir");
+    expect(sutScript).toContain("load: { paths: [fixturePluginsRoot] }");
+    expect(wrapper).toContain('/bin/cp -a --no-dereference "$quarantine/." "$safe_runtime/"');
+    expect(wrapper).not.toContain("type=bind,src=$fixture_plugins");
+    expect(wrapper).not.toContain("cp -al");
+    expect(prompt).toContain("MANTIS_FIXTURE_PLUGINS_DIR");
+    expect(prompt).toContain("before `start`");
+    expect(prompt).toMatch(/same fixture\s+package in both lane directories/u);
+    expect(prompt).toContain("configPatch.plugins.allow");
+  });
+
+  it("incrementally refreshes stale baseline builds while preparing both proof lanes in parallel", () => {
     const workflow = parse(readFileSync(WORKFLOW, "utf8")) as Workflow;
     const steps = workflow.jobs?.run_telegram_desktop_proof?.steps ?? [];
     const create = workflowStep("Create exact proof worktrees");
+    const setup = workflowStep("Setup Node environment");
     const restore = workflowStep("Restore exact baseline build");
-    const baseline = workflowStep("Prepare baseline proof build");
+    const builds = workflowStep("Prepare baseline and candidate proof builds");
     const save = workflowStep("Save exact baseline build");
-    const candidate = workflowStep("Prepare candidate proof build");
     const createRun = create.run ?? "";
-    const baselineRun = baseline.run ?? "";
-    const candidateRun = candidate.run ?? "";
+    const buildRun = builds.run ?? "";
     const stepIndex = (name: string) => steps.findIndex((step) => step.name === name);
 
     expect(stepIndex(create.name ?? "")).toBeLessThan(stepIndex(restore.name ?? ""));
-    expect(stepIndex(restore.name ?? "")).toBeLessThan(stepIndex(baseline.name ?? ""));
-    expect(stepIndex(baseline.name ?? "")).toBeLessThan(stepIndex(save.name ?? ""));
-    expect(stepIndex(save.name ?? "")).toBeLessThan(stepIndex(candidate.name ?? ""));
-    expect(stepIndex(candidate.name ?? "")).toBeLessThan(
+    expect(stepIndex(restore.name ?? "")).toBeLessThan(stepIndex(builds.name ?? ""));
+    expect(stepIndex(builds.name ?? "")).toBeLessThan(stepIndex(save.name ?? ""));
+    expect(stepIndex(save.name ?? "")).toBeLessThan(
       stepIndex("Install TDLib and restore Telegram QA user"),
     );
 
@@ -602,56 +853,83 @@ describe("Mantis Telegram Desktop proof workflow", () => {
     expect(createRun).toContain('git worktree add --detach "$baseline_root" "$BASELINE_SHA"');
     expect(createRun).toContain('git worktree add --detach "$candidate_root" "$CANDIDATE_SHA"');
     expect(restore.uses).toContain("actions/cache/restore@");
+    expect(setup.with?.["cache-mode"]).toBe("read-write");
+    expect(save.if).toContain("steps.setup-node-env.outputs.cache-mode == 'read-write'");
     expect(restore.with?.key).toContain("needs.resolve_request.outputs.baseline_revision");
     expect(restore.with?.key).toContain("steps.proof_worktrees.outputs.lockfile_sha256");
     expect(restore.with?.key).toContain("steps.proof_worktrees.outputs.node_version");
     expect(restore.with?.key).toContain("steps.proof_worktrees.outputs.pnpm_version");
     expect(restore.with?.key).toContain("mantis-baseline-v3");
+    expect(restore.with?.key).toMatch(/pnpm_version.*baseline_revision/u);
+    expect(restore.with?.["restore-keys"]).toBe(
+      "${{ runner.os }}-${{ runner.arch }}-mantis-baseline-v3-${{ steps.proof_worktrees.outputs.lockfile_sha256 }}-${{ steps.proof_worktrees.outputs.node_version }}-${{ steps.proof_worktrees.outputs.pnpm_version }}-\n",
+    );
     expect(restore.with?.path).toBe(".artifacts/mantis-baseline-build.tar");
-    expect(baseline.if).toBeUndefined();
-    expect(baselineRun).toContain('"$toolchain_dir/pnpm" install --frozen-lockfile');
-    expect(baselineRun).toContain('if [[ "$BASELINE_BUILD_CACHE_HIT" == "true" ]]');
-    expect(baselineRun).toContain('tar -xf "$BASELINE_BUILD_ARCHIVE"');
-    expect(baselineRun).toContain('"$toolchain_dir/pnpm" build');
-    expect(baselineRun).toContain('tar -cf "$BASELINE_BUILD_ARCHIVE"');
-    expect(baselineRun).toContain(".artifacts/build-all-cache");
-    expect(baselineRun).toContain("for phase in tsdown-ai tsdown-packages tsdown-unified");
-    expect(baselineRun).toContain("-type f -links +1");
-    expect(save.if).toBe("steps.baseline_build_cache.outputs.cache-hit != 'true'");
+    expect(builds.if).toBeUndefined();
+    expect(builds.env?.HOST_PNPM_STORE).toBe(
+      "${{ steps.setup-node-env.outputs.pnpm-store-cache-path }}",
+    );
+    expect(buildRun).toContain('if [[ -f "$BASELINE_BUILD_ARCHIVE" ]]');
+    expect(buildRun).toContain('tar -C "$baseline_root" -xf "$BASELINE_BUILD_ARCHIVE"');
+    expect(buildRun).toContain("baseline_archive_restored=true");
+    expect(buildRun).toContain('"$toolchain_dir/pnpm" install --frozen-lockfile');
+    expect(buildRun).toContain('if [[ "$BASELINE_BUILD_CACHE_HIT" != "true" ]]');
+    expect(buildRun).toContain('"$toolchain_dir/pnpm" build');
+    expect(buildRun).toContain('mv -T "$baseline_archive_new" "$BASELINE_BUILD_ARCHIVE"');
+    expect(buildRun).toContain(".artifacts/build-all-cache");
+    expect(buildRun).toContain("for phase in tsdown-ai tsdown-packages tsdown-unified");
+    expect(buildRun).toContain("-type f -links +1");
+    expect(save.if).toContain("steps.baseline_build_cache.outputs.cache-hit != 'true'");
     expect(save.uses).toContain("actions/cache/save@");
     expect(save.with?.path).toBe(restore.with?.path);
-    expect(candidate.if).toBeUndefined();
-    expect(candidateRun).toContain('sudo chown -R mantis-builder:mantis-builder "$candidate_root"');
-    expect(candidateRun).toContain(
+    expect(buildRun).toContain("baseline_build() {");
+    expect(buildRun).toContain("candidate_build() {");
+    expect(buildRun).toContain("[baseline] ");
+    expect(buildRun).toContain("[candidate] ");
+    expect(buildRun).toContain("baseline_pid=$!");
+    expect(buildRun).toContain("candidate_pid=$!");
+    expect(buildRun).toContain('wait "$baseline_pid"');
+    expect(buildRun).toContain('wait "$candidate_pid"');
+    expect(buildRun).toContain("exit 1");
+    expect(buildRun).toContain('sudo chown -R mantis-builder:mantis-builder "$candidate_root"');
+    expect(buildRun).toContain('if [[ "$baseline_archive_restored" == "true" ]] &&');
+    expect(buildRun).toContain(
       'git -C "$baseline_root" diff --quiet "$BASELINE_SHA" "$CANDIDATE_SHA"',
     );
-    expect(candidateRun).toContain("scripts/build-all.mts");
-    expect(candidateRun).toContain("scripts/lib");
-    expect(candidateRun).toContain("scripts/pnpm-runner.mts");
-    expect(candidateRun).toContain("packages/normalization-core");
-    expect(candidateRun).toContain("pnpm-lock.yaml");
-    expect(candidateRun).toContain("pnpm-workspace.yaml");
-    expect(candidateRun).toContain("tsconfig.json");
-    expect(candidateRun).toContain(
+    expect(buildRun).toContain("scripts/build-all.mts");
+    expect(buildRun).toContain("scripts/lib");
+    expect(buildRun).toContain("scripts/pnpm-runner.mts");
+    expect(buildRun).toContain("packages/normalization-core");
+    expect(buildRun).toContain("pnpm-lock.yaml");
+    expect(buildRun).toContain("pnpm-workspace.yaml");
+    expect(buildRun).toContain("tsconfig.json");
+    expect(buildRun).toContain(
       'tar --no-same-owner -C "$candidate_root" -xf "$BASELINE_BUILD_ARCHIVE"',
     );
-    expect(candidateRun).toContain(".artifacts/build-all-cache dist/plugin-sdk");
-    expect(candidateRun).toContain('find "$candidate_root/dist/plugin-sdk" -type l');
-    expect(candidateRun).toContain('find "$candidate_root/dist/plugin-sdk" -type f -links +1');
-    expect(candidateRun.indexOf("tar --no-same-owner")).toBeLessThan(
-      candidateRun.indexOf('sudo chown -R mantis-builder:mantis-builder "$candidate_root"'),
+    expect(buildRun).toContain(".artifacts/build-all-cache dist/plugin-sdk");
+    expect(buildRun).toContain('find "$candidate_root/dist/plugin-sdk" -type l');
+    expect(buildRun).toContain('find "$candidate_root/dist/plugin-sdk" -type f -links +1');
+    expect(buildRun.indexOf("tar --no-same-owner")).toBeLessThan(
+      buildRun.indexOf('sudo chown -R mantis-builder:mantis-builder "$candidate_root"'),
     );
-    expect(candidateRun).not.toContain("cp -al");
-    expect(candidateRun).toContain(
-      'sudo /usr/local/sbin/openclaw-mantis-sut-container build "$candidate_root"',
-    );
-    expect(candidateRun).not.toContain("sudo -u mantis-builder");
-    expect(candidateRun).not.toContain("sudo setfacl");
-    expect(candidateRun).toContain('test "$(cat "$candidate_root/.git")" = "$candidate_git_link"');
-    expect(candidateRun).toContain(
+    expect(buildRun).not.toContain("cp -al");
+    expect(buildRun).toContain('build "$candidate_root" "$HOST_PNPM_STORE"');
+    expect(buildRun).not.toContain("sudo -u mantis-builder");
+    expect(buildRun).not.toContain("sudo setfacl");
+    expect(buildRun).toContain('test "$(cat "$candidate_root/.git")" = "$candidate_git_link"');
+    expect(buildRun).toContain(
       'git -c safe.directory="$candidate_root" -C "$candidate_root" diff --exit-code',
     );
-    for (const run of [createRun, baselineRun, candidateRun]) {
+    expect(buildRun).toContain(
+      'git -c safe.directory="$candidate_root" -C "$candidate_root" diff --cached --exit-code',
+    );
+    expect(buildRun).toContain(
+      'test "$(git -C "$baseline_root" rev-parse HEAD)" = "$BASELINE_SHA"',
+    );
+    expect(buildRun).toContain(
+      'test "$(git -c safe.directory="$candidate_root" -C "$candidate_root" rev-parse HEAD)" = "$CANDIDATE_SHA"',
+    );
+    for (const run of [createRun, buildRun]) {
       expect(run).not.toContain("GH_TOKEN");
       expect(run).not.toContain("OPENAI_API_KEY");
       expect(run).not.toContain("CRABBOX_");
@@ -683,12 +961,14 @@ describe("Mantis Telegram Desktop proof workflow", () => {
     expect(readFileSync(WORKFLOW, "utf8")).not.toContain("CRABBOX_COORDINATOR");
   });
 
-  it("runs the Mantis Codex agent in fast medium-effort mode", () => {
+  it("runs the Mantis Codex agent in fast high-effort mode", () => {
     const agent = workflowStep("Run Codex Mantis Telegram agent");
+    const setup = workflowStep("Prepare Codex action runtime");
+    const run = agent.run ?? "";
 
-    expect(agent.uses).toContain("openai/codex-action@");
-    expect(agent.with?.effort).toBe("medium");
-    expect(agent.with?.["codex-args"]).toBe('["-c","service_tier=\\"fast\\""]');
+    expect(setup.uses).toContain("openai/codex-action@");
+    expect(run).toContain("--config 'model_reasoning_effort=\"high\"'");
+    expect(run).toContain("-c 'service_tier=\"fast\"'");
   });
 
   it("derives refs from the PR instead of parsing comment prose", () => {
@@ -886,10 +1166,12 @@ describe("Mantis Telegram Desktop proof workflow", () => {
     expect(sutScript).not.toContain("...process.env,\n    MOCK_PORT");
     expect(laneScript).toContain("function commandEnv()");
     expect(laneScript).toContain("fs.constants.O_NOFOLLOW");
-    expect(laneScript).toContain("/proc/self/fd/${descriptor}");
+    expect(laneScript).toContain("isSymbolicLink()");
     expect(laneScript).not.toContain("readRecorderSession");
     expect(laneScript).toContain('"artifacts"');
-    expect(laneScript).toContain('status: status === "complete" ? "pass" : "fail"');
+    expect(laneScript).toContain(
+      'status: status === "complete" ? "pass" : status === "blocked" ? "blocked" : "fail"',
+    );
     expect(workflow).toContain("if .sutAttestation == null then");
     expect(workflow).toContain('.status == "infra-error" and .artifacts == {} and .sendCount == 0');
     expect(workflow).toContain(
@@ -937,12 +1219,20 @@ describe("Mantis Telegram Desktop proof workflow", () => {
     expect(prompt).toContain("start --repo-root <prepared-root>");
     expect(prompt).toContain("MANTIS_BASELINE_ROOT");
     expect(prompt).toContain("MANTIS_CANDIDATE_ROOT");
-    expect(prompt).not.toContain("--sut-container");
     expect(prompt).toContain('--baseline-repo-root "$GITHUB_WORKSPACE"');
     expect(prompt).toContain('--candidate-repo-root "$GITHUB_WORKSPACE"');
     expect(workflow).toContain(
       "sudo install -m 0755 scripts/mantis/mantis-sut-container.sh /usr/local/sbin/openclaw-mantis-sut-container",
     );
+    expect(workflow).toContain("node_modules/.bin/esbuild scripts/e2e/mock-openai-server.mjs");
+    expect(workflow).toContain(
+      'sudo install -m 0444 "$toolchain_build/scripts/e2e/mock-openai-server.mjs"',
+    );
+    expect(wrapper).toContain("node /opt/mantis/mock-openai-server.mjs");
+    expect(wrapper).toContain(
+      '--mount "type=bind,src=$mock_server_script,dst=/opt/mantis/mock-openai-server.mjs,readonly"',
+    );
+    expect(wrapper).not.toContain("node scripts/e2e/mock-openai-server.mjs");
     expect(workflow).toContain('sudo usermod -aG mantis-proof "$recorder_user"');
     expect(workflow).toContain(
       "mantis-sut ALL=(root) NOPASSWD: /usr/local/sbin/openclaw-mantis-sut-container",
@@ -955,7 +1245,6 @@ describe("Mantis Telegram Desktop proof workflow", () => {
     expect(workflow).toContain('"$runtime_parent/attestations/$lane.json"');
     const attestationValidation =
       workflowStep("Restore and validate trusted lane evidence").run ?? "";
-    expect(attestationValidation).toContain('[[ "$lane_status" != "skipped" ]]');
     expect(attestationValidation).not.toContain('if [[ "$lane_status" == "skipped"');
     expect(attestationValidation.indexOf(".comparison[$lane].sha == $sha")).toBeLessThan(
       attestationValidation.indexOf('"$runtime_parent/attestations/$lane.json"'),
@@ -986,6 +1275,24 @@ describe("Mantis Telegram Desktop proof workflow", () => {
       'network connect --alias telegram-api-proxy "$network_name" "$proxy_container_name"',
     );
     expect(wrapper).toContain('--env TELEGRAM_PROXY_UPSTREAM_TOKEN="$telegram_bot_token"');
+    expect(wrapper).toContain(
+      '--mount "type=bind,src=$proxy_control_dir,dst=/opt/mantis/proxy-control"',
+    );
+    expect(wrapper).toContain(
+      "--env TELEGRAM_PROXY_CONTROL=/opt/mantis/proxy-control/control.json",
+    );
+    expect(wrapper).toContain(
+      "--env TELEGRAM_PROXY_RECORD_FILE=/opt/mantis/proxy-control/requests.ndjson",
+    );
+    // Candidate code shares the mantis-sut UID with the proxy record sink, so
+    // the SUT container must shadow proxy-control; otherwise the lane under
+    // test could rewrite its own trusted Bot API evidence before publication.
+    const proxyControlShadow =
+      '--mount "type=tmpfs,dst=$runtime_source/proxy-control,tmpfs-size=65536,tmpfs-mode=0000"';
+    expect(wrapper).toContain(proxyControlShadow);
+    expect(wrapper.indexOf(proxyControlShadow)).toBeGreaterThan(
+      wrapper.indexOf('--mount "type=bind,src=$safe_runtime,dst=$runtime_source"'),
+    );
     expect(wrapper).toContain('export TELEGRAM_BOT_TOKEN="$telegram_alias_token"');
     expect(wrapper).not.toContain('export TELEGRAM_BOT_TOKEN="$telegram_bot_token"');
     expect(wrapper).toContain('remove_container_or_fail "${1}-telegram-proxy"');
@@ -994,7 +1301,19 @@ describe("Mantis Telegram Desktop proof workflow", () => {
     );
     expect(wrapper).toContain('"$worktree_root/candidate"');
     expect(wrapper).toContain('"${SUDO_USER:-}" == "runner"');
+    expect(wrapper).toContain("build expects the candidate worktree and host pnpm store");
+    expect(wrapper).toContain(
+      '/bin/cp -a --reflink=auto "$host_pnpm_store/." "$isolated_root/.mantis-pnpm-store/"',
+    );
+    expect(wrapper).toContain('find "$isolated_root/.mantis-pnpm-store" -type f -print -quit');
+    expect(wrapper).toContain(
+      'echo "Copied disposable pnpm store in $((SECONDS - store_copy_start))s."',
+    );
+    expect(wrapper).not.toContain("type=bind,src=$host_pnpm_store");
+    expect(wrapper).not.toContain("cp -al");
     expect(wrapper).toContain("corepack pnpm install --frozen-lockfile");
+    expect(wrapper).toContain('test -d "$store"');
+    expect(wrapper).toContain('rm -rf "$store"');
     expect(wrapper).toContain('published_root="$worktree_root/.candidate-built-$$"');
     expect(wrapper).toContain('/bin/cp -a --no-dereference "$isolated_root/." "$published_root/"');
     expect(wrapper).toContain('rm -rf --one-file-system "$candidate_root"');
@@ -1004,7 +1323,7 @@ describe("Mantis Telegram Desktop proof workflow", () => {
     expect(wrapper).toContain("/usr/sbin/runuser -u mantis-sut --");
     expect(wrapper).toContain('/bin/cp -a --no-dereference "$quarantine/." "$safe_runtime/"');
     expect(wrapper).not.toContain('/bin/cp -a "$runtime_source/." "$safe_runtime/"');
-    expect(wrapper).toContain('create_bounded_filesystem "${container_name}-fs" 10G');
+    expect(wrapper).toContain('create_bounded_filesystem "${container_name}-fs" 16G');
     expect(wrapper).toContain('ln -s "$safe_runtime" "$runtime_source"');
     expect(wrapper.indexOf('ln -s "$safe_runtime" "$runtime_source"')).toBeLessThan(
       wrapper.indexOf(
@@ -1014,6 +1333,9 @@ describe("Mantis Telegram Desktop proof workflow", () => {
     );
     expect(sutScript).toContain(
       'const mockResponseControlDir = path.join(config.tempRoot, "mock-control")',
+    );
+    expect(sutScript).toContain(
+      'const proxyControlDir = path.join(config.tempRoot, "proxy-control")',
     );
     expect(sutScript).toContain(
       'const requestLog = path.join(config.tempRoot, "mock-openai-requests.ndjson")',

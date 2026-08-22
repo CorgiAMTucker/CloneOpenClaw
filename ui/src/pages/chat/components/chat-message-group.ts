@@ -50,7 +50,6 @@ import {
   resolveToolRowText,
   shouldToggleSelectableDisclosure,
   syncToolDisclosureOverflow,
-  toggleToolDisclosureKeepingScroll,
 } from "./chat-tool-cards.ts";
 import { renderTurnRecapRow } from "./chat-working-indicator.ts";
 
@@ -285,9 +284,7 @@ export function renderActivityGroup(
             @focus=${syncToolDisclosureOverflow}
             @click=${(event: MouseEvent) => {
               if (shouldToggleSelectableDisclosure(event)) {
-                toggleToolDisclosureKeepingScroll(event, () =>
-                  opts.onToggleToolMessageExpanded?.(activityDisclosureId, activityExpanded),
-                );
+                opts.onToggleToolMessageExpanded?.(activityDisclosureId, activityExpanded);
               }
             }}
           >
@@ -432,6 +429,21 @@ export function renderMessageGroup(group: MessageGroup, opts: RenderMessageGroup
   const hasUserFooterActions =
     normalizedRole === "user" &&
     Boolean((footerActionDetails?.replyTarget && opts.onReply) || opts.onRewind);
+  const userFooterActions = hasUserFooterActions
+    ? html`
+        <div
+          class="chat-group-footer-actions"
+          data-message-actions-for=${group.messages[lastMessageIndex]?.key ?? nothing}
+        >
+          ${footerActionDetails?.replyTarget && opts.onReply
+            ? renderReplyButton(footerActionDetails.replyTarget, opts.onReply)
+            : nothing}
+          ${opts.onRewind
+            ? renderRewindButton(opts.onRewind, Boolean(opts.rewindDisabled))
+            : nothing}
+        </div>
+      `
+    : nothing;
 
   // Attributed (logged-in) senders tint their bubbles with the same stable
   // identity hue as their avatar initials; CSS owns per-theme lightness so
@@ -516,37 +528,25 @@ export function renderMessageGroup(group: MessageGroup, opts: RenderMessageGroup
               : ""}"
           >
             <div class="chat-group-footer__meta">
-              ${hasUserFooterActions
-                ? html`
-                    <div
-                      class="chat-group-footer-actions"
-                      data-message-actions-for=${group.messages[lastMessageIndex]?.key ?? nothing}
-                    >
-                      ${footerActionDetails?.replyTarget && opts.onReply
-                        ? renderReplyButton(footerActionDetails.replyTarget, opts.onReply)
-                        : nothing}
-                      ${opts.onRewind
-                        ? renderRewindButton(opts.onRewind, Boolean(opts.rewindDisabled))
-                        : nothing}
-                    </div>
-                  `
-                : nothing}
+              ${isPeerGroup ? nothing : userFooterActions}
               ${normalizedRole === "user" && !showAvatarGutter
                 ? renderChatAuthorAvatar(group.sender)
                 : nothing}
               <span class="chat-sender-name">${who}</span>
               ${renderMessageMeta(group.timestamp, meta)}
             </div>
-            ${normalizedRole !== "user" && footerActionDetails
-              ? html`
-                  <div
-                    class="chat-group-footer-actions"
-                    data-message-actions-for=${group.messages[lastMessageIndex]?.key ?? nothing}
-                  >
-                    ${renderMessageActionButtons(footerActionDetails, opts)}
-                  </div>
-                `
-              : nothing}
+            ${isPeerGroup
+              ? userFooterActions
+              : normalizedRole !== "user" && footerActionDetails
+                ? html`
+                    <div
+                      class="chat-group-footer-actions"
+                      data-message-actions-for=${group.messages[lastMessageIndex]?.key ?? nothing}
+                    >
+                      ${renderMessageActionButtons(footerActionDetails, opts)}
+                    </div>
+                  `
+                : nothing}
           </div>`}
     </div>
   `;
