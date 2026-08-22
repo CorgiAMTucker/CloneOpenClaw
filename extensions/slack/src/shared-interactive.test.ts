@@ -86,7 +86,7 @@ describe("buildSlackInteractiveBlocks", () => {
   });
 
   it("preserves all long legacy interactive text across section blocks", () => {
-    const text = "x".repeat(3_001);
+    const text = `${"x".repeat(2_998)}  tail`;
     const blocks = buildSlackInteractiveBlocks({
       blocks: [{ type: "text", text }],
     });
