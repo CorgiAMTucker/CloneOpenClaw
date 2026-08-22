@@ -29,6 +29,7 @@ import {
   hasSlackDataVisualizationBlock,
   SLACK_DATA_VISUALIZATION_BLOCKS_MAX,
 } from "./data-visualization.js";
+import { chunkSlackMrkdwnText } from "./format.js";
 import { renderSlackMessagePresentationChartFallbackText } from "./presentation-fallback.js";
 import {
   SLACK_ACTION_BLOCK_ELEMENTS_MAX,
@@ -259,13 +260,14 @@ export function buildSlackInteractiveBlocks(
       if (!trimmed) {
         return state;
       }
-      state.blocks.push({
-        type: "section",
-        text: {
-          type: "mrkdwn",
-          text: truncateSlackText(trimmed, SLACK_SECTION_TEXT_MAX),
-        },
-      });
+      // Split pre-rendered legacy mrkdwn at its producer so the downstream
+      // 50-block segmenter can deliver every chunk instead of losing overflow.
+      state.blocks.push(
+        ...chunkSlackMrkdwnText(trimmed, SLACK_SECTION_TEXT_MAX).map((text) => ({
+          type: "section" as const,
+          text: { type: "mrkdwn" as const, text },
+        })),
+      );
       return state;
     }
     if (block.type === "buttons") {
