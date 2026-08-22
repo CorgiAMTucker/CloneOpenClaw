@@ -418,18 +418,22 @@ export function updateSubagentArchiveAtMs(entry: SubagentRunRecord, cfg?: OpenCl
  * registry/list consumers (`buildSubagentList` / `/subagents`) can still see
  * the finished child after the session is gone.
  */
-const SUBAGENT_COMPLETION_RECEIPT_MINUTES = 30;
+export const SUBAGENT_COMPLETION_RECEIPT_MINUTES = 30;
 
 /**
  * Keep a bounded registry receipt after delete-cleanup retires the child session.
  * The session is already gone; this row is list/status evidence only until archiveAtMs.
+ * Only call this after a confirmed successful delete (or identity-change).
  */
-function retainSubagentCompletionReceipt(entry: SubagentRunRecord, now: number = Date.now()): void {
+export function retainSubagentCompletionReceipt(
+  entry: SubagentRunRecord,
+  now: number = Date.now(),
+): void {
   entry.requesterSettleWake = undefined;
   entry.retireAfterRequesterTurn = undefined;
-  if (typeof entry.cleanupCompletedAt !== "number") {
-    entry.cleanupCompletedAt = now;
-  }
+  // Refresh the bookkeeping stamp so generic keep-mode TTL cleanup cannot drop
+  // a freshly armed receipt; the archiveAtMs window below owns retirement.
+  entry.cleanupCompletedAt = now;
   const endedAt =
     typeof entry.execution.endedAt === "number" && Number.isFinite(entry.execution.endedAt)
       ? entry.execution.endedAt
@@ -437,7 +441,12 @@ function retainSubagentCompletionReceipt(entry: SubagentRunRecord, now: number =
   entry.archiveAtMs = endedAt + SUBAGENT_COMPLETION_RECEIPT_MINUTES * 60_000;
 }
 
-/** Retire a keep-mode row, or convert delete-cleanup into a bounded completion receipt. */
+/**
+ * Retire a keep-mode row, or convert a confirmed delete-cleanup into a bounded
+ * completion receipt. A failed `sessions.delete` (no successful-delete fact)
+ * must stay retry-owning: no receipt deadline is armed, so the sweeper keeps
+ * retrying deletion instead of waiting out a 30-minute receipt.
+ */
 export function retireOrRetainSubagentRun(params: {
   runs: Map<string, SubagentRunRecord>;
   runId: string;
@@ -445,7 +454,15 @@ export function retireOrRetainSubagentRun(params: {
   now?: number;
 }): "retained" | "deleted" {
   if (params.entry.cleanup === "delete") {
-    retainSubagentCompletionReceipt(params.entry, params.now);
+    if (typeof params.entry.deleteCleanupCompletedAt === "number") {
+      // The child session is already gone; this row is list/status evidence only.
+      retainSubagentCompletionReceipt(params.entry, params.now);
+    } else {
+      // Delete not confirmed. Keep the row retry-owning: drop the settle-wake
+      // flags but leave archiveAtMs unset so the sweeper retries deletion.
+      params.entry.requesterSettleWake = undefined;
+      params.entry.retireAfterRequesterTurn = undefined;
+    }
     return "retained";
   }
   params.runs.delete(params.runId);

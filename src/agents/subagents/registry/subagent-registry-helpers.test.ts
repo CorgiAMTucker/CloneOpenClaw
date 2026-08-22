@@ -203,12 +203,13 @@ describe("updateSubagentArchiveAtMs", () => {
 });
 
 describe("retireOrRetainSubagentRun", () => {
-  it("keeps delete-cleanup rows as bounded receipts and drops keep-mode retirements", () => {
+  it("keeps confirmed delete-cleanup rows as bounded receipts and drops keep-mode retirements", () => {
     const deleteEntry = createRunEntry({
       cleanup: "delete",
       execution: { status: "terminal", startedAt: 1_000, endedAt: 4_000 },
       requesterSettleWake: { status: "pending", attemptCount: 0, retireAfterSettle: true },
       retireAfterRequesterTurn: true,
+      deleteCleanupCompletedAt: 4_500,
     });
     const runs = new Map([[deleteEntry.runId, deleteEntry]]);
 
@@ -242,6 +243,27 @@ describe("retireOrRetainSubagentRun", () => {
       retireOrRetainSubagentRun({ runs: keepRuns, runId: keepEntry.runId, entry: keepEntry }),
     ).toBe("deleted");
     expect(keepRuns.has(keepEntry.runId)).toBe(false);
+  });
+
+  it("keeps a delete-cleanup row retry-owning without arming a receipt when delete is unconfirmed", () => {
+    const deleteEntry = createRunEntry({
+      cleanup: "delete",
+      execution: { status: "terminal", startedAt: 1_000, endedAt: 4_000 },
+      requesterSettleWake: { status: "pending", attemptCount: 0, retireAfterSettle: true },
+      retireAfterRequesterTurn: true,
+    });
+    const runs = new Map([[deleteEntry.runId, deleteEntry]]);
+
+    expect(retireOrRetainSubagentRun({ runs, runId: deleteEntry.runId, entry: deleteEntry })).toBe(
+      "retained",
+    );
+    expect(runs.has(deleteEntry.runId)).toBe(true);
+    expect(deleteEntry.requesterSettleWake).toBeUndefined();
+    expect(deleteEntry.retireAfterRequesterTurn).toBeUndefined();
+    // No successful-delete fact: no 30-minute receipt deadline is armed, so the
+    // sweeper retries sessions.delete instead of waiting out a receipt.
+    expect(deleteEntry.archiveAtMs).toBeUndefined();
+    expect(deleteEntry.cleanupCompletedAt).toBeUndefined();
   });
 });
 

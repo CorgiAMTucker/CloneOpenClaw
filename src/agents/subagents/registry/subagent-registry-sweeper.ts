@@ -8,7 +8,11 @@ import { createLazyImportLoader } from "../../../shared/lazy-promise.js";
 import { SUBAGENT_ENDED_REASON_ERROR } from "./subagent-lifecycle-events.js";
 import { shouldSuppressSubagentRecoverySessionEffects } from "./subagent-recovery-state.js";
 import type { createSubagentRegistryCompletionRuntime } from "./subagent-registry-completion-runtime.js";
-import { reconcileOrphanedRun, safeRemoveAttachmentsDir } from "./subagent-registry-helpers.js";
+import {
+  reconcileOrphanedRun,
+  retainSubagentCompletionReceipt,
+  safeRemoveAttachmentsDir,
+} from "./subagent-registry-helpers.js";
 import type {
   SubagentLifecycleController,
   SubagentLifecycleOptions,
@@ -260,25 +264,32 @@ export function createSubagentRegistrySweeper(params: {
         if (isSuspendedPendingFinalDelivery(entry)) {
           const expired =
             now - (entry.delivery?.suspendedAt ?? now) >= resolveSuspendedDeliveryExpiryMs();
-          if (expired) {
-            await discardSuspendedPendingFinalDelivery({
-              runId,
-              entry,
-              now,
-              reason: "expired",
-              resumedRuns,
-              clearPendingLifecycleError: params.clearPendingLifecycleError,
-              clearPendingLifecycleTimeout: params.clearPendingLifecycleTimeout,
-              discardTerminalDelivery: params.discardTerminalDelivery,
-              completeCleanupBookkeeping: params.completeCleanupBookkeeping,
-              shouldEmitEndedHookForRun: params.shouldEmitEndedHookForRun,
-              emitSubagentEndedHookForRun: params.emitSubagentEndedHookForRun,
-              warn: params.warn,
-            });
-            mutated = true;
-            mutatedRunIds.add(runId);
+          if (!expired) {
+            continue;
           }
-          continue;
+          await discardSuspendedPendingFinalDelivery({
+            runId,
+            entry,
+            now,
+            reason: "expired",
+            resumedRuns,
+            clearPendingLifecycleError: params.clearPendingLifecycleError,
+            clearPendingLifecycleTimeout: params.clearPendingLifecycleTimeout,
+            discardTerminalDelivery: params.discardTerminalDelivery,
+            completeCleanupBookkeeping: params.completeCleanupBookkeeping,
+            shouldEmitEndedHookForRun: params.shouldEmitEndedHookForRun,
+            emitSubagentEndedHookForRun: params.emitSubagentEndedHookForRun,
+            warn: params.warn,
+          });
+          mutated = true;
+          mutatedRunIds.add(runId);
+          if (entry.cleanup === "delete" && typeof entry.archiveAtMs === "number") {
+            // Discard bookkeeping confirmed delete and armed the receipt;
+            // keep the row for the retained window.
+            continue;
+          }
+          // Delete not confirmed by discard: fall through so this pass retries
+          // sessions.delete and arms the receipt only after it succeeds.
         }
         if (entry.killIntent) {
           if (
@@ -467,6 +478,48 @@ export function createSubagentRegistrySweeper(params: {
           continue;
         }
         if (!entry.archiveAtMs) {
+          if (
+            entry.cleanup === "delete" &&
+            typeof entry.deleteCleanupCompletedAt !== "number" &&
+            !shouldSuppressSubagentRecoverySessionEffects(entry)
+          ) {
+            // Delete not confirmed: retry sessions.delete now instead of
+            // dropping the row, so a failed delete cannot become a silent
+            // 30-minute receipt with the child session still present.
+            try {
+              const deletion = await deleteOrMarkMissingSubagentSweepSession({
+                callGateway: params.callGateway,
+                childSessionKey: entry.childSessionKey,
+                storeCache,
+              });
+              if (runs.get(runId) !== entry) {
+                continue;
+              }
+              if (deletion === "deleted" || deletion === "missing") {
+                entry.deleteCleanupCompletedAt = Date.now();
+                // Retaining the receipt keeps the finished child visible for
+                // the bounded window, matching the confirmed-delete path. A
+                // missing session is already gone, so it also confirms cleanup.
+                // Refresh cleanupCompletedAt so the generic TTL drop below does
+                // not retire the freshly armed receipt in the same pass.
+                retainSubagentCompletionReceipt(entry, now);
+                mutated = true;
+                mutatedRunIds.add(runId);
+              } else if (deletion === "changed") {
+                entry.execution = {
+                  ...entry.execution,
+                  suppressSessionEffects: true,
+                };
+              }
+            } catch (error) {
+              params.warn("sessions.delete failed during subagent sweep; keeping run for retry", {
+                runId,
+                childSessionKey: entry.childSessionKey,
+                error,
+              });
+              continue;
+            }
+          }
           if (
             typeof entry.cleanupCompletedAt === "number" &&
             now - entry.cleanupCompletedAt > SESSION_RUN_TTL_MS
