@@ -17,13 +17,18 @@ import { readSessionMessagesAsync } from "../../gateway/session-transcript-reade
 import { resolveGatewaySessionStoreTarget } from "../../gateway/session-utils.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { findDeliveryIntentOwner } from "../../infra/outbound/delivery-queue-storage.js";
-import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
-import { resolveDefaultAgentId } from "../agent-scope-config.js";
+import {
+  LEGACY_IMPLICIT_AGENT_ID,
+  resolveAgentIdFromSessionKey,
+} from "../../routing/session-key.js";
 import {
   listActiveEmbeddedRunSessionIds,
   listActiveEmbeddedRunSessionKeys,
 } from "../embedded-agent-runner/run-state.js";
-import { isMainRestartRecoveryCandidate } from "./main-session-recovery-state.js";
+import {
+  isMainRestartRecoveryAggregateTerminalOnly,
+  isMainRestartRecoveryCandidate,
+} from "./main-session-recovery-state.js";
 import { commitMainSessionRecovery } from "./main-session-recovery-store.js";
 import {
   hasRestartRecoveryMessageActionAuthority,
@@ -181,13 +186,16 @@ export function loadExpectedRestartRecoveryTarget(params: {
     : undefined;
 }
 
-function resolveRecoveryDispatchSessionKey(params: {
+function resolveRestartRecoveryDispatchTarget(params: {
   cfg?: OpenClawConfig;
   sessionKey: string;
   storePath: string;
-}): string | undefined {
+}): { agentId: string; sessionKey: string } | undefined {
   if (!params.cfg) {
-    return params.sessionKey;
+    return {
+      agentId: resolveAgentIdFromSessionKey(params.sessionKey, LEGACY_IMPLICIT_AGENT_ID),
+      sessionKey: params.sessionKey,
+    };
   }
   try {
     const target = resolveGatewaySessionStoreTarget({
@@ -196,7 +204,7 @@ function resolveRecoveryDispatchSessionKey(params: {
     });
     return !params.cfg.session?.store ||
       path.resolve(target.storePath) === path.resolve(params.storePath)
-      ? target.canonicalKey
+      ? { agentId: target.agentId, sessionKey: target.canonicalKey }
       : undefined;
   } catch (err) {
     mainSessionRecoveryLog.warn(
@@ -281,11 +289,10 @@ export async function recoverStore(params: {
       return result;
     }
     let entry = loadedEntry;
-    const agentId = resolveAgentIdFromSessionKey(
-      sessionKey,
-      params.cfg ? resolveDefaultAgentId(params.cfg) : undefined,
-    );
-    if (!entry || entry.status !== "running" || entry.abortedLastRun !== true) {
+    const hasRecoveryStateToObserve =
+      entry?.abortedLastRun === true ||
+      (entry !== undefined && isMainRestartRecoveryAggregateTerminalOnly(entry));
+    if (!entry || entry.status !== "running" || !hasRecoveryStateToObserve) {
       continue;
     }
     if (!isMainRestartRecoveryCandidate(entry, sessionKey)) {
@@ -296,19 +303,20 @@ export async function recoverStore(params: {
       result.skipped++;
       continue;
     }
-    const resolvedDispatchSessionKey = resolveRecoveryDispatchSessionKey({
+    const dispatchTarget = resolveRestartRecoveryDispatchTarget({
       cfg: params.cfg,
       sessionKey,
       storePath: params.storePath,
     });
-    if (!resolvedDispatchSessionKey) {
+    if (!dispatchTarget) {
       result.skipped++;
       continue;
     }
+    const agentId = dispatchTarget.agentId;
     const dispatchSessionKey =
       params.expectedClaim?.canonicalSessionKey ??
       params.expectedTarget?.canonicalSessionKey ??
-      resolvedDispatchSessionKey;
+      dispatchTarget.sessionKey;
     if (
       hasCurrentProcessOwner({
         activeSessionIds: resolveActiveSessionIds(),
@@ -362,6 +370,7 @@ export async function recoverStore(params: {
         return result;
       }
       const tombstone = await tombstoneMainRestartRecoveryWithNotice({
+        agentId,
         cfg: params.cfg,
         entry,
         gatewayRuntime: params.gatewayRuntime,
@@ -414,6 +423,7 @@ export async function recoverStore(params: {
         return result;
       }
       const tombstone = await tombstoneMainRestartRecoveryWithNotice({
+        agentId,
         cfg: params.cfg,
         entry,
         gatewayRuntime: params.gatewayRuntime,
@@ -441,6 +451,7 @@ export async function recoverStore(params: {
     ) => {
       recordResumeResult(
         await resumeIfCurrent({
+          agentId,
           canonicalSessionKey: dispatchSessionKey,
           cfg: params.cfg,
           entry,

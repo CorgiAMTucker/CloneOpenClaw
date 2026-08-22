@@ -2,21 +2,40 @@ import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { expect, test } from "vitest";
+import { beforeEach, expect, test, vi } from "vitest";
 import { insertRegistryWorktree } from "../../agents/worktrees/registry.js";
-import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
-import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import {
+  replaceSessionEntrySync,
+  upsertSessionEntryCore,
+} from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { sha256HexPrefixCore } from "../../infra/crypto-digest.js";
 import {
   registerClonedProjectRegistry,
   registerProjectRegistry,
 } from "../../projects/project-registry.js";
+import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { ensureProfileForEmail, linkEmail } from "../../state/user-profiles.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { projectsHandlers } from "./projects.js";
+import { createProjectsHandlers } from "./projects.js";
 
 const execFileAsync = promisify(execFile);
+const listRegistryRecords = vi.fn(() => []);
+const resolveRepositoryIdentity = vi.fn(async (checkoutPath: string) => ({
+  checkoutRoot: checkoutPath,
+  repoRoot: checkoutPath,
+  originUrl: "",
+  fingerprint: checkoutPath,
+}));
+const projectsHandlers = createProjectsHandlers({
+  listRegistryRecords,
+  resolveRepositoryIdentity,
+} as never);
+
+beforeEach(() => {
+  listRegistryRecords.mockClear();
+  resolveRepositoryIdentity.mockClear();
+});
 
 async function initializeRepository(
   root: string,
@@ -117,8 +136,18 @@ test("projects.list exposes checkout details only at write scope", async () => {
       expect(project).not.toHaveProperty("repoRoot");
       expect(project).not.toHaveProperty("originUrl");
     }
+    expect(readResult.payload).not.toHaveProperty("observedProjects");
+    expect(listRegistryRecords).not.toHaveBeenCalled();
+    expect(resolveRepositoryIdentity).not.toHaveBeenCalled();
+
+    const readOptIn = await invokeProjectMethod("projects.list", { includeObserved: true }, cfg, [
+      "operator.read",
+    ]);
+    expect(readOptIn?.payload).not.toHaveProperty("observedProjects");
+    expect(listRegistryRecords).not.toHaveBeenCalled();
 
     for (const scope of ["operator.write", "operator.admin"]) {
+      const callsBeforeDefaultList = listRegistryRecords.mock.calls.length;
       const writeResult = await invokeProjectMethod("projects.list", {}, cfg, [scope]);
       expect(writeResult).toMatchObject({
         ok: true,
@@ -133,7 +162,60 @@ test("projects.list exposes checkout details only at write scope", async () => {
           ],
         },
       });
+      expect(writeResult?.payload).not.toHaveProperty("observedProjects");
+      expect(listRegistryRecords).toHaveBeenCalledTimes(callsBeforeDefaultList);
+
+      const observedResult = await invokeProjectMethod(
+        "projects.list",
+        { includeObserved: true },
+        cfg,
+        [scope],
+      );
+      expect(observedResult).toMatchObject({
+        ok: true,
+        payload: { observedProjects: [] },
+      });
     }
+    expect(listRegistryRecords).toHaveBeenCalledTimes(2);
+  } finally {
+    await state.cleanup();
+  }
+});
+
+test("project responses redact credentials and URL suffixes from registered origins", async () => {
+  const state = await createOpenClawTestState({ layout: "state-only", prefix: "projects-rpc-" });
+  try {
+    const repo = await initializeRepository(state.root);
+    await execFileAsync("git", [
+      "-C",
+      repo,
+      "remote",
+      "set-url",
+      "origin",
+      ["https://user", ":placeholder", "@host/private.git?visible=value#branch"].join(""),
+    ]);
+
+    const registered = await invokeProjectMethod(
+      "projects.register",
+      { path: repo, name: "Private" },
+      {},
+      ["operator.admin"],
+    );
+    expect(registered).toMatchObject({
+      ok: true,
+      payload: { originUrl: "https://host/private.git" },
+    });
+
+    const listed = await invokeProjectMethod("projects.list", {}, {}, ["operator.write"]);
+    expect(listed).toMatchObject({
+      ok: true,
+      payload: {
+        projects: expect.arrayContaining([
+          expect.objectContaining({ id: "workspace:main" }),
+          expect.objectContaining({ id: "private", originUrl: "https://host/private.git" }),
+        ]),
+      },
+    });
   } finally {
     await state.cleanup();
   }
@@ -335,6 +417,89 @@ test("projects.remove deletes an unreferenced Gateway-managed clone", async () =
       await invokeProjectMethod("projects.remove", { id: project.id, deleteCheckout: true }),
     ).toMatchObject({ ok: true, payload: { removed: true } });
     await expect(fs.stat(repo)).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    await state.cleanup();
+  }
+});
+
+test("projects.remove preserves a cloned checkout while a duplicate registry row remains", async () => {
+  const state = await createOpenClawTestState({ layout: "state-only", prefix: "projects-rpc-" });
+  try {
+    const originUrl = "https://github.com/acme/shared-managed.git";
+    const fingerprint = sha256HexPrefixCore(originUrl, 16);
+    const repo = await initializeRepository(
+      path.join(state.stateDir, "projects", fingerprint),
+      "shared-managed",
+      originUrl,
+    );
+    const project = await registerClonedProjectRegistry({
+      path: repo,
+      name: "Shared managed",
+      originUrl,
+    });
+    const now = Date.now();
+    openOpenClawStateDatabase()
+      .db.prepare(
+        `INSERT INTO projects
+          (id, display_name, repo_root, origin_url, source, created_at_ms, updated_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run("shared-managed-copy", "Shared managed copy", repo, null, "registered", now, now);
+
+    expect(
+      await invokeProjectMethod("projects.remove", { id: project.id, deleteCheckout: true }),
+    ).toMatchObject({ ok: true, payload: { removed: true } });
+    await expect(fs.stat(repo)).resolves.toBeDefined();
+
+    const listed = await invokeProjectMethod("projects.list", {}, {}, ["operator.write"]);
+    const survivor = (
+      listed?.payload as { projects?: Array<Record<string, unknown>> } | undefined
+    )?.projects?.find((candidate) => candidate.id === "shared-managed-copy");
+    expect(survivor).toMatchObject({
+      id: "shared-managed-copy",
+      repoRoot: repo,
+      originUrl,
+      source: "cloned",
+    });
+
+    expect(
+      await invokeProjectMethod("projects.remove", {
+        id: "shared-managed-copy",
+        deleteCheckout: true,
+      }),
+    ).toMatchObject({ ok: true, payload: { removed: true } });
+    await expect(fs.stat(repo)).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    await state.cleanup();
+  }
+});
+
+test("projects.remove refuses to delete a cloned checkout configured as an agent workspace", async () => {
+  const state = await createOpenClawTestState({ layout: "state-only", prefix: "projects-rpc-" });
+  try {
+    const originUrl = "https://github.com/acme/workspace-project.git";
+    const fingerprint = sha256HexPrefixCore(originUrl, 16);
+    const repo = await initializeRepository(
+      path.join(state.stateDir, "projects", fingerprint),
+      "workspace-project",
+      originUrl,
+    );
+    const project = await registerClonedProjectRegistry({
+      path: repo,
+      name: "Workspace project",
+      originUrl,
+    });
+    const cfg = {
+      agents: { list: [{ id: "main", default: true, workspace: repo }] },
+    } as OpenClawConfig;
+
+    expect(
+      await invokeProjectMethod("projects.remove", { id: project.id, deleteCheckout: true }, cfg),
+    ).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_REQUEST", message: expect.stringContaining("agent workspace") },
+    });
+    await expect(fs.stat(repo)).resolves.toBeDefined();
   } finally {
     await state.cleanup();
   }
