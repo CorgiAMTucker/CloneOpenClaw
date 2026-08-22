@@ -370,6 +370,12 @@ describe("buildActiveSubagentSystemPromptAddition", () => {
       startedAt: endedAt - 30_000,
       endedAt,
       outcome: { status: "ok" as const },
+      // Confirmed delete-cleanup: the receipt is retained for the bounded
+      // window (deleteCleanupCompletedAt + archiveAtMs), so the completed child
+      // is visible to later parent turns until the receipt expires.
+      deleteCleanupCompletedAt: endedAt + 1_000,
+      cleanupCompletedAt: endedAt + 1_000,
+      archiveAtMs: endedAt + 30 * 60_000,
     } satisfies SubagentRunRecordOverrides);
 
     const laterParentTurn = buildActiveSubagentSystemPromptAddition({
