@@ -8,6 +8,64 @@ import { createChatEvent, promptAgent } from "./translator.prompt-harness.test-s
 import { createAcpConnection, createAcpGateway } from "./translator.test-helpers.js";
 
 describe("acp translator disconnect reconciliation", () => {
+  it("recovers the terminal reply when the sticky timeout result carries reply evidence", async () => {
+    const sessionId = "session-1";
+    const sessionKey = "agent:main:main";
+    const sessionStore = createInMemorySessionStore();
+    sessionStore.createSession({ sessionId, sessionKey, cwd: "/tmp" });
+    const eventLedger = createInMemoryAcpEventLedger();
+    await eventLedger.startSession({ sessionId, sessionKey, cwd: "/tmp", complete: true });
+    const connection = createAcpConnection();
+    const sessionUpdate = connection["__sessionUpdateMock"];
+    let runId: string | undefined;
+    const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "chat.send") {
+        runId = params?.idempotencyKey as string | undefined;
+        return {};
+      }
+      if (method === "agent.wait") {
+        // Gateway sticky timeout keeps terminal reply evidence merged from the
+        // completed lifecycle (agent-wait-dedupe contract).
+        return {
+          status: "timeout",
+          timeoutPhase: "provider",
+          terminalReply: { disposition: "visible", text: "final answer" },
+        };
+      }
+      return {};
+    }) as GatewayClient["request"];
+    const agent = new AcpGatewayAgent(connection, createAcpGateway(request), {
+      eventLedger,
+      sessionStore,
+    });
+    const promptPromise = promptAgent(agent, sessionId);
+
+    await vi.waitFor(() => {
+      expect(runId).toBeTypeOf("string");
+    });
+
+    agent.handleGatewayDisconnect("1006: connection lost");
+    agent.handleGatewayReconnect();
+
+    await expect(promptPromise).resolves.toEqual({ stopReason: "end_turn" });
+    expect(sessionUpdate).toHaveBeenCalledWith({
+      sessionId,
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "final answer" },
+      },
+    });
+    const replay = await eventLedger.readReplay({ sessionId, sessionKey });
+    expect(
+      replay.events.some(
+        (event) =>
+          event.update.sessionUpdate === "agent_message_chunk" &&
+          event.update.content.type === "text" &&
+          event.update.content.text === "final answer",
+      ),
+    ).toBe(true);
+  });
+
   it("replays only the terminal suffix when a prefix already streamed before the disconnect", async () => {
     const sessionId = "session-1";
     const sessionKey = "agent:main:main";

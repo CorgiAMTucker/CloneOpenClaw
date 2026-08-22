@@ -194,7 +194,18 @@ export class AcpTranslatorDisconnects {
     if (!currentPending) {
       return false;
     }
-    if (result?.status === "ok" || result?.status === "error") {
+    // Gateway reply evidence merges independently of sticky timeout
+    // precedence: a timeout result can still carry the run's visible terminal
+    // reply, and dropping it here would leave the recovered reply invisible
+    // and the prompt unsettled.
+    const hasTerminalReplyEvidence = Boolean(
+      result?.terminalReply?.disposition === "visible" && result.terminalReply.text,
+    );
+    if (
+      result?.status === "ok" ||
+      result?.status === "error" ||
+      (result?.status === "timeout" && hasTerminalReplyEvidence)
+    ) {
       // The prompt owner claims the prompt before awaiting the recovered
       // delivery, so a late gateway chat event can no longer re-emit the
       // recovered text or settle the run ahead of this reconciliation.

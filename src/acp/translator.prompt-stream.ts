@@ -664,7 +664,12 @@ export class AcpTranslatorPromptStream {
     if (!this.claimPendingPrompt(pending)) {
       return;
     }
-    if (result.status === "ok") {
+    if (
+      result.status === "ok" ||
+      (result.status === "timeout" &&
+        result.terminalReply?.disposition === "visible" &&
+        result.terminalReply.text)
+    ) {
       const terminalReply = result.terminalReply;
       if (terminalReply?.disposition === "visible" && terminalReply.text) {
         // Chat events are fire-and-forget with no replay on reconnect, so the
