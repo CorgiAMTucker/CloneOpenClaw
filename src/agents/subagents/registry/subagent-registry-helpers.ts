@@ -418,7 +418,7 @@ export function updateSubagentArchiveAtMs(entry: SubagentRunRecord, cfg?: OpenCl
  * registry/list consumers (`buildSubagentList` / `/subagents`) can still see
  * the finished child after the session is gone.
  */
-export const SUBAGENT_COMPLETION_RECEIPT_MINUTES = 30;
+const SUBAGENT_COMPLETION_RECEIPT_MINUTES = 30;
 
 /**
  * Keep a bounded registry receipt after delete-cleanup retires the child session.
