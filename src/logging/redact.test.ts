@@ -1842,6 +1842,29 @@ describe("redactSensitiveText", () => {
   it("redacts standalone bearer tokens after the default prefilter", () => {
     expect(redactSensitiveText("Bearer abcdef1234567890ghij")).toBe("Bearer abcdef…ghij");
   });
+
+  it("masks short standalone bearer credentials at the forced tool payload boundary", () => {
+    // A provider-controlled reason phrase can reflect a short generic key such as
+    // `Bearer abc`; the default standalone pattern's 18-character floor only spares
+    // prose in general logs, not tool payloads.
+    expect(redactToolPayloadTextWithConfig("request failed: Bearer abc", {})).toBe(
+      "request failed: Bearer ***",
+    );
+    expect(
+      redactToolPayloadTextWithConfig("Bearer abc", withFullContextToolPayloadRedaction({})),
+    ).toBe("Bearer ***");
+  });
+
+  it("does not re-mask the partial hint of an already redacted long bearer token", () => {
+    expect(redactToolPayloadTextWithConfig("Bearer abcdef1234567890ghij", {})).toBe(
+      "Bearer abcdef…ghij",
+    );
+    expect(redactToolPayloadTextWithConfig("Bearer abcdef…ghij", {})).toBe("Bearer abcdef…ghij");
+  });
+
+  it("still spares short standalone bearer prose outside tool payloads", () => {
+    expect(redactSensitiveText("Bearer abc")).toBe("Bearer abc");
+  });
 });
 
 describe("redactSecrets", () => {

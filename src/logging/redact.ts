@@ -25,6 +25,7 @@ import {
   PAYMENT_CREDENTIAL_JSON_KEYS,
   PAYMENT_CREDENTIAL_QUERY_KEYS,
   SHELL_REFERENCE_PRESERVING_PATTERN_SOURCES,
+  STANDALONE_BEARER_SHORT_REDACT_PATTERN,
 } from "./redact-patterns.js";
 import { redactRegisteredSecretValues } from "./secret-redaction-registry.js";
 
@@ -910,6 +911,10 @@ export function redactToolPayloadText(text: string): string {
   return redactToolPayloadTextWithConfig(text, readLoggingConfig());
 }
 
+// Compiled once via the shared pattern table entry so the forced tools boundary also
+// masks short standalone Bearer credentials (see STANDALONE_BEARER_SHORT_REDACT_PATTERN).
+const toolPayloadShortBearerPattern = parsePattern(STANDALONE_BEARER_SHORT_REDACT_PATTERN);
+
 export function redactToolPayloadTextWithConfig(
   text: string,
   loggingConfig?: LoggingConfig,
@@ -917,7 +922,13 @@ export function redactToolPayloadTextWithConfig(
   if (!text) {
     return text;
   }
-  const exactRedacted = redactRegisteredSecretValues(text, maskToken);
+  // Mask short standalone Bearer credentials first: the default standalone pattern keeps an
+  // 18-character floor to spare prose in general logs, but a provider-controlled tool error
+  // surface (e.g. an empty-body reason phrase `Bearer abc`) can reflect a short generic key.
+  const shortBearerRedacted = toolPayloadShortBearerPattern
+    ? redactText(text, [toolPayloadShortBearerPattern], {})
+    : text;
+  const exactRedacted = redactRegisteredSecretValues(shortBearerRedacted, maskToken);
   if (isFullContextToolPayloadRedaction(loggingConfig)) {
     const resolved = resolveRedactOptions(resolveToolPayloadRedaction(loggingConfig));
     return redactText(exactRedacted, resolved.patterns, {
@@ -926,7 +937,7 @@ export function redactToolPayloadTextWithConfig(
       redactStructuredAuthHeaders: resolved.redactStructuredAuthHeaders,
     });
   }
-  return redactSensitiveText(text, resolveToolPayloadRedaction(loggingConfig));
+  return redactSensitiveText(shortBearerRedacted, resolveToolPayloadRedaction(loggingConfig));
 }
 
 export function isSensitiveFieldKey(key: string): boolean {
