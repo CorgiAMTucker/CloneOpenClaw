@@ -467,11 +467,10 @@ export function chunkSlackMrkdwnText(text: string, limit: number): string[] {
   const capacity = (marker: SlackCodeMarker | undefined) => limit - (wrapper(marker)?.length ?? 0);
   const flush = () => {
     const marker = wrapper(activeMarker);
-    if (!content || content === marker) {
-      return;
+    if (content && content !== marker) {
+      chunks.push(marker ? `${content}${marker}` : content);
     }
-    chunks.push(marker ? `${content}${marker}` : content);
-    content = marker ?? "";
+    content = "";
   };
 
   for (const token of tokenizeSlackMrkdwn(text)) {
@@ -481,6 +480,10 @@ export function chunkSlackMrkdwnText(text: string, limit: number): string[] {
       flush();
     }
     activeMarker = nextMarker;
+    if (!content && transition === undefined) {
+      continue;
+    }
+    content ||= transition === null ? (wrapper(activeMarker) ?? "") : "";
 
     const contentLimit = capacity(activeMarker) - (wrapper(activeMarker)?.length ?? 0);
     if (token.length > contentLimit) {

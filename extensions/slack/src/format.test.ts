@@ -41,6 +41,20 @@ describe("chunkSlackMrkdwnText", () => {
     );
     expect(chunks.every((chunk) => chunk.length <= 3_000)).toBe(true);
   });
+
+  it.each(["`", "```"])("does not emit a marker-only chunk after oversized %s code", (marker) => {
+    const limit = 16;
+    const content = "<https://example.com/very-long-path|label>";
+    const chunks = chunkSlackMrkdwnText(`${marker}${content}${marker}`, limit);
+    const contentCapacity = limit - marker.length * 2;
+
+    expect(chunks).toHaveLength(Math.ceil(content.length / contentCapacity));
+    expect(chunks.every((chunk) => chunk.length > marker.length * 2)).toBe(true);
+    expect(chunks.every((chunk) => chunk.startsWith(marker) && chunk.endsWith(marker))).toBe(true);
+    expect(chunks.map((chunk) => chunk.slice(marker.length, -marker.length)).join("")).toBe(
+      content,
+    );
+  });
 });
 
 describe("normalizeSlackOutboundText", () => {
