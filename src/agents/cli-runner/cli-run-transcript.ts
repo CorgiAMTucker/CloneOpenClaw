@@ -15,7 +15,7 @@ import {
 } from "../harness/agent-end-side-effects.js";
 import {
   finalizeHarnessContextEngineTurn,
-  runHarnessContextEngineMaintenance,
+  runHarnessContextEngineMaintenanceWithOutcome,
 } from "../harness/context-engine-lifecycle.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../harness/hook-helpers.js";
 import type { AgentMessage } from "../runtime/index.js";
@@ -24,6 +24,16 @@ import { buildAssistantMessage, buildUsageWithNoCost } from "../stream-message-s
 import type { PreparedCliRunContext, RunCliAgentParams } from "./types.js";
 
 const log = createSubsystemLogger("agents/cli-runner");
+
+type CliDeferredTurnMaintenanceOutcomePromise = Parameters<
+  NonNullable<
+    Parameters<typeof runHarnessContextEngineMaintenanceWithOutcome>[0]["onDeferredMaintenance"]
+  >
+>[1];
+
+type CliContextEngineTurnFinalization = {
+  maintenanceOutcome?: CliDeferredTurnMaintenanceOutcomePromise;
+};
 
 export function buildCliHookUserMessage(prompt: string): unknown {
   return {
@@ -146,6 +156,7 @@ export async function persistCliAssistantTranscript(params: {
   };
 }): Promise<{
   owned: boolean;
+  persisted: boolean;
   idempotencyKey?: string;
   terminalAnchor?: import("../../config/sessions/session-accessor.js").TranscriptEntryAnchor;
 }> {
@@ -154,6 +165,7 @@ export async function persistCliAssistantTranscript(params: {
     const admission = runParams.userTurnTranscriptRecorder?.getAdmissionReceipt();
     return {
       owned: true,
+      persisted: false,
       ...(admission ? { terminalAnchor: admission } : {}),
     };
   }
@@ -161,11 +173,12 @@ export async function persistCliAssistantTranscript(params: {
     const admission = runParams.userTurnTranscriptRecorder?.getAdmissionReceipt();
     return {
       owned: false,
+      persisted: false,
       ...(admission ? { terminalAnchor: admission } : {}),
     };
   }
   if (!runParams.persistAssistantTranscript || !runParams.sessionKey) {
-    return { owned: false };
+    return { owned: false, persisted: false };
   }
   try {
     const idempotencyKey = `cli-assistant:${runParams.runId}`;
@@ -202,16 +215,20 @@ export async function persistCliAssistantTranscript(params: {
     });
     if (!result.ok) {
       log.warn(`CLI assistant transcript persistence skipped: ${result.reason}`);
-      return { owned: result.code === "blocked" || result.code === "session-rebound" };
+      return {
+        owned: result.code === "blocked" || result.code === "session-rebound",
+        persisted: false,
+      };
     }
     return {
       owned: true,
+      persisted: true,
       idempotencyKey,
       ...(result.anchor ? { terminalAnchor: result.anchor } : {}),
     };
   } catch (error) {
     log.warn(`CLI assistant transcript persistence failed: ${formatErrorMessage(error)}`);
-    return { owned: false };
+    return { owned: false, persisted: false };
   }
 }
 
@@ -340,10 +357,10 @@ export async function finalizeCliContextEngineTurn(params: {
   assistantText: string;
   terminalAnchor?: import("../../config/sessions/session-accessor.js").TranscriptEntryAnchor;
   output: CliOutput;
-}): Promise<void> {
+}): Promise<CliContextEngineTurnFinalization> {
   const { context } = params;
   if (!context.contextEngine) {
-    return;
+    return {};
   }
 
   const { params: runParams } = context;
@@ -371,8 +388,9 @@ export async function finalizeCliContextEngineTurn(params: {
     prePromptMessageCount: number;
     sessionManager?: SessionManager;
     withSessionManagerRewriteLock: <T>(operation: () => Promise<T> | T) => Promise<T>;
-  }) => {
+  }): Promise<CliContextEngineTurnFinalization> => {
     let deferredTurnMaintenance: Promise<void> | undefined;
+    let deferredTurnMaintenanceOutcome: CliDeferredTurnMaintenanceOutcomePromise | undefined;
     const result = await finalizeHarnessContextEngineTurn({
       contextEngine: context.contextEngine,
       promptError: false,
@@ -390,11 +408,12 @@ export async function finalizeCliContextEngineTurn(params: {
       providerId: runParams.provider,
       modelId: context.modelId,
       runMaintenance: async (maintenanceParams) =>
-        await runHarnessContextEngineMaintenance({
+        await runHarnessContextEngineMaintenanceWithOutcome({
           ...maintenanceParams,
           withSessionManagerRewriteLock: transcript.withSessionManagerRewriteLock,
-          onDeferredMaintenance: (promise) => {
+          onDeferredMaintenance: (promise, outcome) => {
             deferredTurnMaintenance = promise;
+            deferredTurnMaintenanceOutcome = outcome;
           },
         }),
       warn: (message) => log.warn(message),
@@ -402,6 +421,9 @@ export async function finalizeCliContextEngineTurn(params: {
     if (result.postTurnFinalizationSucceeded && deferredTurnMaintenance) {
       context.contextEngineDeferredTurnMaintenance = deferredTurnMaintenance;
     }
+    return deferredTurnMaintenanceOutcome
+      ? { maintenanceOutcome: deferredTurnMaintenanceOutcome }
+      : {};
   };
   const admission = runParams.userTurnTranscriptRecorder?.getAdmissionReceipt();
   if (runParams.onContextEngineTurnCandidate) {
@@ -422,11 +444,11 @@ export async function finalizeCliContextEngineTurn(params: {
         isHeartbeat: isHeartbeatLifecycleRunKind(runParams.bootstrapContextRunKind),
       });
     }
-  } else {
-    await finalizeTurn({
-      messagesSnapshot: [...prePromptMessages, ...turnMessages],
-      prePromptMessageCount: prePromptMessages.length,
-      withSessionManagerRewriteLock: async (operation) => await operation(),
-    });
+    return {};
   }
+  return await finalizeTurn({
+    messagesSnapshot: [...prePromptMessages, ...turnMessages],
+    prePromptMessageCount: prePromptMessages.length,
+    withSessionManagerRewriteLock: async (operation) => await operation(),
+  });
 }

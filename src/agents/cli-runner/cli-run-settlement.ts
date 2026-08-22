@@ -13,6 +13,10 @@ import {
   resolveCliRuntimeArtifactFingerprint,
   resolveCliRuntimeOwnerFingerprint,
 } from "../cli-auth-epoch.js";
+import {
+  setPendingCliBootstrapCompletion,
+  type PendingCliBootstrapCompletion,
+} from "../cli-bootstrap-completion.js";
 import type { CliOutput } from "../cli-output-contracts.js";
 import { claudeCliSessionTranscriptHasContent as claudeCliSessionTranscriptHasContentImpl } from "../command/attempt-execution.helpers.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent-runner.js";
@@ -20,7 +24,7 @@ import { resolveExplicitFinalSourceReplyDeliveryEvidence } from "../embedded-age
 import { resolveAuthProfileFailureReason } from "../embedded-agent-runner/run/auth-profile-failure-policy.js";
 import { buildEmbeddedRunPayloads } from "../embedded-agent-runner/run/payloads.js";
 import { mergeAttemptToolMediaPayloads } from "../embedded-agent-runner/run/tool-media-payloads.js";
-import { coerceToFailoverError, isFailoverError } from "../failover-error.js";
+import { isFailoverError } from "../failover-error.js";
 import { CliAuthProfilePreparationError } from "./auth-profile-preparation-error.js";
 import { hashCliReseedPrompt } from "./reseed-envelope.js";
 import type { ClaudeCliRunDiagnosticLifecycle } from "./run-diagnostics.js";
@@ -427,6 +431,10 @@ export function buildCliRunResult(params: {
   bindingFlushOk?: boolean;
   assistantTranscriptOwned?: boolean;
   assistantTranscriptIdempotencyKey?: string;
+  bootstrapCompletion?: {
+    handled: boolean;
+    pending?: PendingCliBootstrapCompletion;
+  };
   usedHistoryPrompt: boolean;
   userTurnHandled: boolean;
   sessionBindingDisabled: boolean;
@@ -435,6 +443,7 @@ export function buildCliRunResult(params: {
   const {
     assistantTranscriptOwned,
     assistantTranscriptIdempotencyKey,
+    bootstrapCompletion,
     bindingFlushOk,
     context,
     effectiveCliSessionId,
@@ -541,7 +550,7 @@ export function buildCliRunResult(params: {
     ...(context.authBindingSkipsLocalCredential ? { skipLocalCredential: true } : {}),
   });
 
-  return {
+  const result: EmbeddedAgentRunResult = {
     payloads: payloadsWithToolMedia,
     meta: {
       durationMs: Date.now() - context.started,
@@ -634,43 +643,12 @@ export function buildCliRunResult(params: {
       ? { messagingToolSourceReplyPayloads: output.messagingToolSourceReplyPayloads }
       : {}),
   };
-}
-
-export function settleCliBackendOutcome(params: {
-  runResult: EmbeddedAgentRunResult | undefined;
-  runError: unknown;
-  runFailed: boolean;
-  cleanupError: Error | undefined;
-  deliveredMessagingSideEffect: boolean;
-  diagnosticLifecycle?: ClaudeCliRunDiagnosticLifecycle;
-  failoverContext: { provider: string; model: string; sessionId: string; lane?: string };
-}): EmbeddedAgentRunResult {
-  const {
-    cleanupError,
-    deliveredMessagingSideEffect,
-    diagnosticLifecycle,
-    failoverContext,
-    runError,
-    runFailed,
-    runResult,
-  } = params;
-  if (cleanupError) {
-    if (!deliveredMessagingSideEffect) {
-      if (runFailed) {
-        log.warn(`CLI run also failed before backend cleanup: ${formatErrorMessage(runError)}`);
-      }
-      diagnosticLifecycle?.setPhase("cleanup");
-      throw cleanupError;
-    }
-    log.warn(
-      `CLI backend cleanup failed after confirmed message delivery: ${formatErrorMessage(cleanupError)}`,
-    );
+  if (
+    bootstrapCompletion?.handled !== true &&
+    bootstrapCompletion?.pending !== undefined &&
+    runParams.abortSignal?.aborted !== true
+  ) {
+    setPendingCliBootstrapCompletion(result, bootstrapCompletion.pending);
   }
-  if (runFailed) {
-    throw coerceToFailoverError(runError, failoverContext) ?? runError;
-  }
-  if (!runResult) {
-    throw new Error("CLI run completed without a result");
-  }
-  return runResult;
+  return result;
 }

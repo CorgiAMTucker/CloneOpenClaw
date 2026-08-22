@@ -28,7 +28,10 @@ import {
   markAuthProfileSuccess,
 } from "./auth-profiles.js";
 import { resolveCliBackendConfig } from "./cli-backends.js";
+import { transferCliBootstrapCompletionCallerOwnership } from "./cli-bootstrap-completion-state.js";
+import { buildPendingCliBootstrapCompletion } from "./cli-bootstrap-completion.js";
 import { acceptsClaudeLive } from "./cli-runner/claude-live-session-policy.js";
+import { settleCliBackendExecution } from "./cli-runner/cli-backend-settlement.js";
 import {
   resolveCliSessionId,
   runCliRecovery,
@@ -42,7 +45,6 @@ import {
   cliRunSettlementDeps,
   isClaudeCliBackend,
   resolveCliSourceReplyMirror,
-  settleCliBackendOutcome,
   settleCliPreparationError,
   settlePreparedCliRun,
 } from "./cli-runner/cli-run-settlement.js";
@@ -139,6 +141,7 @@ export function runCliAgent(paramsInput: RunCliAgentParams): Promise<EmbeddedAge
     ...paramsInput,
     lifecycleGeneration,
   };
+  transferCliBootstrapCompletionCallerOwnership(paramsInput, params);
   // Observability services register before turns and keep subscriptions process-stable.
   // Snapshot listener presence here so disabled installs pay no synthetic trace cost.
   return withAgentRunLifecycleGeneration(lifecycleGeneration, () =>
@@ -223,6 +226,12 @@ async function runCliAgentInternal(
       },
     };
   }
+  // Preparation reads transcript/bootstrap state and must observe all rewrites
+  // from the preceding same-session turn.
+  if (!params.isolatedCompletion) {
+    await waitForDeferredTurnMaintenanceForSession(params.sessionKey ?? params.sessionId);
+    assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration!);
+  }
   const { prepareCliRunContext } = await import("./cli-runner/prepare.runtime.js");
   let context: PreparedCliRunContext;
   try {
@@ -270,9 +279,6 @@ export async function runPreparedCliAgent(
   const needsHookHistory = hasLlmInputHooks || hasAgentEndHooks || hasBeforeAgentRunHooks;
   // Prior turn maintenance can rewrite transcript entries after finalization.
   // Reads for the next same-session inference must observe that rewrite.
-  if (!turnSideEffectsDisabled) {
-    await waitForDeferredTurnMaintenanceForSession(params.sessionKey ?? params.sessionId);
-  }
   const historyMessages = needsHookHistory
     ? await loadCliSessionHistoryMessages({
         sessionId: params.sessionId,
@@ -538,7 +544,7 @@ export async function runPreparedCliAgent(
       try {
         await assertCliRuntimeBinding(context);
         const effectiveCliSessionId = output.sessionId ?? fallbackCliSessionId;
-        const assistantTranscript = await persistCliAssistantTranscript({
+        const assistantTranscriptPersistence = await persistCliAssistantTranscript({
           runParams: params,
           // Dispatch owns source-reply transcript mirrors and their idempotency keys.
           // Persisting them here would duplicate the same visible assistant reply.
@@ -546,11 +552,11 @@ export async function runPreparedCliAgent(
           modelId: context.modelId,
           usage: output.usage,
         });
-        await finalizeCliContextEngineTurn({
+        const { maintenanceOutcome } = await finalizeCliContextEngineTurn({
           context,
           historyMessages: context.contextEngine ? contextEngineHistoryMessages : historyMessages,
           assistantText,
-          terminalAnchor: assistantTranscript.terminalAnchor,
+          terminalAnchor: assistantTranscriptPersistence.terminalAnchor,
           output,
         });
         // A stateless backend may emit an id, but it never becomes continuity.
@@ -572,13 +578,23 @@ export async function runPreparedCliAgent(
           ctx: hookContext,
           hookRunner,
         });
+        const pendingBootstrapCompletion = buildPendingCliBootstrapCompletion({
+          context,
+          maintenanceOutcome,
+          runnerTranscriptPersisted: assistantTranscriptPersistence.persisted,
+        });
+        const bootstrapCompletion = {
+          handled: false,
+          ...(pendingBootstrapCompletion ? { pending: pendingBootstrapCompletion } : {}),
+        };
         return buildCliRunResult({
           context,
           output,
           effectiveCliSessionId,
           bindingFlushOk,
-          assistantTranscriptOwned: assistantTranscript.owned,
-          assistantTranscriptIdempotencyKey: assistantTranscript.idempotencyKey,
+          assistantTranscriptOwned: assistantTranscriptPersistence.owned,
+          assistantTranscriptIdempotencyKey: assistantTranscriptPersistence.idempotencyKey,
+          bootstrapCompletion,
           usedHistoryPrompt,
           userTurnHandled,
           sessionBindingDisabled,
@@ -698,28 +714,11 @@ export async function runPreparedCliAgent(
     });
   };
 
-  let runResult: EmbeddedAgentRunResult | undefined;
-  let runError: unknown;
-  let runFailed = false;
-  try {
-    runResult = await executeRun();
-  } catch (error) {
-    runFailed = true;
-    runError = error;
-  }
-  let cleanupError: Error | undefined;
-  try {
-    await context.preparedBackend.cleanup?.();
-  } catch (error) {
-    cleanupError = error as Error;
-  }
-  return settleCliBackendOutcome({
-    runResult,
-    runError,
-    runFailed,
-    cleanupError,
-    deliveredMessagingSideEffect,
+  return await settleCliBackendExecution({
+    context,
     diagnosticLifecycle,
     failoverContext: cliFailoverContext,
+    getDeliveredMessagingSideEffect: () => deliveredMessagingSideEffect,
+    run: executeRun,
   });
 }

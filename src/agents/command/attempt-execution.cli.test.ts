@@ -32,6 +32,8 @@ import { createTestPreparedRunAdmission } from "../admitted-run-context.test-sup
 import { clearRuntimeAuthProfileStoreSnapshots } from "../auth-profiles/runtime-snapshots.js";
 import { saveAuthProfileStore } from "../auth-profiles/store.js";
 import { testing as cliBackendsTesting } from "../cli-backends.test-support.js";
+import { consumeCliBootstrapCompletionCallerOwnership } from "../cli-bootstrap-completion-state.js";
+import type { RunCliAgentParams } from "../cli-runner/types.js";
 import { createCronCreatorAuthorityCapability } from "../cron-creator-authority-context.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent.js";
 import { FailoverError } from "../failover-error.js";
@@ -325,7 +327,9 @@ function makeRunAgentAttemptParams(overrides: RunAgentAttemptOverrides): RunAgen
   };
 }
 
-const runCliAgentMock = vi.hoisted(() => vi.fn());
+const runCliAgentMock = vi.hoisted(() =>
+  vi.fn<(params: RunCliAgentParams) => Promise<EmbeddedAgentRunResult>>(),
+);
 const runEmbeddedAgentMock = vi.hoisted(() => vi.fn());
 const hasClaudeSessionMock = vi.hoisted(() => vi.fn(() => false));
 const providerAuthAliasMocks = vi.hoisted(() => ({
@@ -537,7 +541,11 @@ function expectMockArgFields(
 }
 
 function firstRunCliAgentArg(callIndex = 0) {
-  return requireMockArg(runCliAgentMock, callIndex, "run CLI agent argument");
+  const arg = runCliAgentMock.mock.calls[callIndex]?.[0];
+  if (arg === undefined) {
+    throw new Error("Expected mock argument for run CLI agent argument");
+  }
+  return arg;
 }
 
 function firstEmbeddedAgentArg(callIndex = 0) {
@@ -844,7 +852,10 @@ describe("CLI attempt execution", () => {
       onExecutionStarted,
     });
 
-    expect(firstRunCliAgentArg().onExecutionStarted).toBe(onExecutionStarted);
+    const runParams = firstRunCliAgentArg();
+    expect(runParams).toMatchObject({ onExecutionStarted });
+    expect(consumeCliBootstrapCompletionCallerOwnership(runParams)).toBe(true);
+    expect(consumeCliBootstrapCompletionCallerOwnership(runParams)).toBe(false);
   });
 
   it("forwards authoritative group type to CLI runs with opaque session keys", async () => {
@@ -2922,8 +2933,8 @@ describe("CLI attempt execution", () => {
     const cliArg = firstRunCliAgentArg();
     const attributionSuffix = `\n\n${attribution}`;
     expect(cliArg.prompt).toEqual(expect.stringContaining("commit from CLI"));
-    expect(String(cliArg.prompt).endsWith(attributionSuffix)).toBe(true);
-    expect(cliArg.transcriptPrompt).toBe(String(cliArg.prompt).slice(0, -attributionSuffix.length));
+    expect(cliArg.prompt.endsWith(attributionSuffix)).toBe(true);
+    expect(cliArg.transcriptPrompt).toBe(cliArg.prompt.slice(0, -attributionSuffix.length));
 
     const codexSessionKey = "agent:main:direct:coauthor-codex-prompt";
     const codexSessionEntry = makeSessionEntry("coauthor-codex-prompt");

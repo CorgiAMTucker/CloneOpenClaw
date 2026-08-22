@@ -48,6 +48,7 @@ import {
   setCliAuthEpochTestDeps,
 } from "../cli-auth-epoch.test-support.js";
 import { testing as cliBackendsTesting } from "../cli-backends.test-support.js";
+import { takePreparedCliBootstrapCompletion } from "../cli-bootstrap-completion-state.js";
 import {
   buildDefaultTestCliBackend,
   createCliRunnerPrepareFixture,
@@ -389,6 +390,7 @@ describe("prepareCliRunContext", () => {
       resolveRuntimeCliBackends: () => [defaultTestCliBackend],
     });
     setCliRunnerPrepareTestDeps({
+      hasCompletedBootstrapTurn: vi.fn(async () => false),
       isWorkspaceBootstrapPending: vi.fn(async () => false),
       makeBootstrapWarn: vi.fn(() => () => undefined),
       resolveBootstrapContextForRun: vi.fn(async () => ({
@@ -1758,6 +1760,119 @@ describe("prepareCliRunContext", () => {
         sessionId: "cli-session",
       });
     }
+  });
+
+  it("skips CLI workspace context after a completed continuation-skip turn", async () => {
+    const { dir } = fixture.session;
+    const hasCompletedBootstrapTurn = vi.fn(async () => false);
+    const resolveBootstrapContextForRun = vi.fn(async () => ({
+      bootstrapFiles: [
+        {
+          name: "AGENTS.md" as const,
+          path: path.join(dir, "AGENTS.md"),
+          content: "CLI continuation context",
+          missing: false,
+        },
+      ],
+      contextFiles: [
+        {
+          path: path.join(dir, "AGENTS.md"),
+          content: "CLI continuation context",
+        },
+      ],
+    }));
+    setCliRunnerPrepareTestDeps({
+      hasCompletedBootstrapTurn,
+      resolveBootstrapContextForRun,
+    });
+    const config = {
+      agents: {
+        defaults: {
+          workspace: dir,
+          contextInjection: "continuation-skip" as const,
+        },
+      },
+    } satisfies OpenClawConfig;
+    const runParams = {
+      sessionKey: "agent:main:main",
+      config,
+      trigger: "user" as const,
+    };
+
+    const firstTurn = await fixture.prepare(runParams);
+
+    expect(firstTurn.systemPrompt).toContain("CLI continuation context");
+    expect(takePreparedCliBootstrapCompletion(firstTurn)).toEqual({ transcriptOwner: "runner" });
+
+    hasCompletedBootstrapTurn.mockResolvedValue(true);
+    const continuation = await fixture.prepare(runParams);
+
+    expect(continuation.systemPrompt).not.toContain("CLI continuation context");
+    expect(takePreparedCliBootstrapCompletion(continuation)).toBeUndefined();
+    expect(resolveBootstrapContextForRun).toHaveBeenCalledOnce();
+  });
+
+  it("injects pending bootstrap for room events without consuming or establishing CLI state", async () => {
+    const { dir } = fixture.session;
+    const bootstrapPath = path.join(dir, "BOOTSTRAP.md");
+    const hasCompletedBootstrapTurn = vi.fn(async () => true);
+    const isWorkspaceBootstrapPending = vi.fn(async () => true);
+    const resolveBootstrapContextForRun = vi.fn(async () => ({
+      bootstrapFiles: [
+        {
+          name: "BOOTSTRAP.md" as const,
+          path: bootstrapPath,
+          content: "Room-event pending bootstrap context",
+          missing: false,
+        },
+      ],
+      contextFiles: [
+        {
+          path: bootstrapPath,
+          content: "Room-event pending bootstrap context",
+        },
+      ],
+    }));
+    setCliRunnerPrepareTestDeps({
+      hasCompletedBootstrapTurn,
+      isWorkspaceBootstrapPending,
+      resolveBootstrapContextForRun,
+    });
+    setRawCliBackendForPrepareTest({
+      id: "test-cli",
+      pluginId: "test",
+      bundleMcp: false,
+      nativeToolMode: "always-on",
+      config: {
+        command: "test-cli",
+        args: ["--print"],
+        systemPromptArg: "--system-prompt",
+        systemPromptWhen: "first",
+        sessionMode: "existing",
+        output: "text",
+        input: "arg",
+      },
+    });
+
+    const context = await fixture.prepare({
+      sessionKey: "agent:main:main",
+      config: {
+        agents: {
+          defaults: {
+            workspace: dir,
+            contextInjection: "continuation-skip",
+          },
+        },
+      },
+      trigger: "user",
+      currentInboundEventKind: "room_event",
+    });
+
+    expect(context.systemPrompt).toContain("Room-event pending bootstrap context");
+    expect(takePreparedCliBootstrapCompletion(context)).toBeUndefined();
+    expect(hasCompletedBootstrapTurn).not.toHaveBeenCalled();
+    expect(isWorkspaceBootstrapPending).toHaveBeenCalledWith(dir);
+    expect(resolveBootstrapContextForRun).toHaveBeenCalledOnce();
   });
 
   it("applies prompt-build hook context to Claude-style CLI preparation", async () => {

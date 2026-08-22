@@ -157,4 +157,53 @@ describe("resolveWorkspaceBootstrapRouting", () => {
     expect(routing.includeBootstrapInSystemContext).toBe(false);
     expect(routing.includeBootstrapInRuntimeContext).toBe(false);
   });
+
+  it("keeps pending bootstrap placement for room events without marker eligibility", async () => {
+    const routing = await resolveWorkspaceBootstrapRouting({
+      isWorkspaceBootstrapPending: vi.fn(async () => true),
+      currentInboundEventKind: "room_event",
+      trigger: "user",
+      isPrimaryRun: true,
+      isCanonicalWorkspace: true,
+      effectiveWorkspace: "/tmp/openclaw-workspace",
+      resolvedWorkspace: "/tmp/openclaw-workspace",
+      hasBootstrapFileAccess: true,
+    });
+
+    expect(routing.bootstrapMode).toBe("full");
+    expect(routing.includeBootstrapInSystemContext).toBe(true);
+    expect(routing.isPrimaryInteractiveRun).toBe(false);
+  });
+
+  it.each([
+    {
+      label: "memory maintenance",
+      trigger: "memory",
+      currentInboundEventKind: undefined,
+      isPrimaryRun: true,
+    },
+    {
+      label: "a non-primary user run",
+      trigger: "user",
+      currentInboundEventKind: undefined,
+      isPrimaryRun: false,
+    },
+  ])(
+    "keeps pending bootstrap out of $label",
+    async ({ trigger, currentInboundEventKind, isPrimaryRun }) => {
+      const routing = await resolveWorkspaceBootstrapRouting({
+        isWorkspaceBootstrapPending: vi.fn(async () => true),
+        currentInboundEventKind,
+        trigger,
+        isPrimaryRun,
+        isCanonicalWorkspace: true,
+        effectiveWorkspace: "/tmp/openclaw-workspace",
+        resolvedWorkspace: "/tmp/openclaw-workspace",
+        hasBootstrapFileAccess: true,
+      });
+
+      expect(routing.bootstrapMode).toBe("none");
+      expect(routing.isPrimaryInteractiveRun).toBe(false);
+    },
+  );
 });
