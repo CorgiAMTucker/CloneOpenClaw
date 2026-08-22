@@ -80,7 +80,10 @@ describe("updateSubagentArchiveAtMs", () => {
     }
   });
 
-  it("starts ordinary delete-mode retention at execution completion", () => {
+  it("keeps delete-mode rows retry-owning until a confirmed delete", () => {
+    // A terminal delete row without deleteCleanupCompletedAt must not receive
+    // an archive deadline: arming one would make the sweeper skip its
+    // unconfirmed-delete retry and wait out the deadline instead (P1).
     const entry = createRunEntry({
       cleanup: "delete",
       createdAt: 500,
@@ -89,7 +92,7 @@ describe("updateSubagentArchiveAtMs", () => {
     });
 
     expect(updateSubagentArchiveAtMs(entry, cfg)).toBe(true);
-    expect(entry.archiveAtMs).toBe(902_000);
+    expect(entry.archiveAtMs).toBeUndefined();
     expect(updateSubagentArchiveAtMs(entry, cfg)).toBe(false);
   });
 
@@ -189,7 +192,23 @@ describe("updateSubagentArchiveAtMs", () => {
     }
   });
 
-  it("leaves delete-cleanup completion receipt deadlines untouched", () => {
+  it("leaves confirmed delete-cleanup completion receipt deadlines untouched", () => {
+    const entry = createRunEntry({
+      cleanup: "delete",
+      execution: { status: "terminal", startedAt: 1_000, endedAt: 4_000 },
+      deleteCleanupCompletedAt: 4_500,
+      cleanupCompletedAt: 5_000,
+      archiveAtMs: 4_000 + COMPLETION_RECEIPT_MS,
+    });
+
+    expect(updateSubagentArchiveAtMs(entry, cfg)).toBe(false);
+    expect(entry.archiveAtMs).toBe(4_000 + COMPLETION_RECEIPT_MS);
+  });
+
+  it("clears stale archive deadlines for delete rows without a confirmed delete", () => {
+    // Generic cleanupCompletedAt bookkeeping must not be treated as a receipt:
+    // a failed sessions.delete leaves the row retry-owning, so the sweeper can
+    // retry deletion instead of waiting out an inherited archive deadline.
     const entry = createRunEntry({
       cleanup: "delete",
       execution: { status: "terminal", startedAt: 1_000, endedAt: 4_000 },
@@ -197,8 +216,8 @@ describe("updateSubagentArchiveAtMs", () => {
       archiveAtMs: 4_000 + COMPLETION_RECEIPT_MS,
     });
 
-    expect(updateSubagentArchiveAtMs(entry, cfg)).toBe(false);
-    expect(entry.archiveAtMs).toBe(4_000 + COMPLETION_RECEIPT_MS);
+    expect(updateSubagentArchiveAtMs(entry, cfg)).toBe(true);
+    expect(entry.archiveAtMs).toBeUndefined();
   });
 });
 
@@ -251,6 +270,10 @@ describe("retireOrRetainSubagentRun", () => {
       execution: { status: "terminal", startedAt: 1_000, endedAt: 4_000 },
       requesterSettleWake: { status: "pending", attemptCount: 0, retireAfterSettle: true },
       retireAfterRequesterTurn: true,
+      // Terminal delete rows may already carry an inherited archive deadline
+      // from before cleanup ran; retirement must clear it so the sweeper
+      // retries sessions.delete instead of waiting out a receipt window.
+      archiveAtMs: 4_000 + COMPLETION_RECEIPT_MS,
     });
     const runs = new Map([[deleteEntry.runId, deleteEntry]]);
 
@@ -287,7 +310,8 @@ describe("reconcileOrphanedRestoredRuns", () => {
     const entry = createRunEntry({
       cleanup: "delete",
       execution: { status: "terminal", startedAt: now - 120_000, endedAt: now - 60_000 },
-      cleanupCompletedAt: now - 50_000,
+      deleteCleanupCompletedAt: now - 50_000,
+      cleanupCompletedAt: now - 49_000,
       archiveAtMs: now + 30 * 60_000,
       deleteCleanupDispatchedAt: now - 55_000,
     });
@@ -296,6 +320,24 @@ describe("reconcileOrphanedRestoredRuns", () => {
     expect(reconcileOrphanedRestoredRuns({ runs, resumedRuns: new Set() })).toBe(false);
     expect(runs.get(entry.runId)).toBe(entry);
     expect(entry.archiveAtMs).toBe(now + 30 * 60_000);
+  });
+
+  it("does not preserve a delete row whose delete was never confirmed on restore", () => {
+    const now = Date.now();
+    const entry = createRunEntry({
+      cleanup: "delete",
+      execution: { status: "terminal", startedAt: now - 120_000, endedAt: now - 60_000 },
+      // Generic bookkeeping plus an inherited archive deadline is not a
+      // successful-delete receipt: the failed delete must stay retry-owning
+      // (or be pruned when the session is gone), never a visible receipt.
+      cleanupCompletedAt: now - 50_000,
+      archiveAtMs: now + 30 * 60_000,
+      deleteCleanupDispatchedAt: now - 55_000,
+    });
+    const runs = new Map([[entry.runId, entry]]);
+
+    expect(reconcileOrphanedRestoredRuns({ runs, resumedRuns: new Set() })).toBe(true);
+    expect(runs.has(entry.runId)).toBe(false);
   });
 
   it("still prunes expired delete-cleanup completion receipts during restore orphan reconciliation", () => {
@@ -307,6 +349,7 @@ describe("reconcileOrphanedRestoredRuns", () => {
         startedAt: now - 3 * 60 * 60_000,
         endedAt: now - 2 * 60 * 60_000,
       },
+      deleteCleanupCompletedAt: now - 2 * 60 * 60_000,
       cleanupCompletedAt: now - 2 * 60 * 60_000,
       archiveAtMs: now - 60_000,
       deleteCleanupDispatchedAt: now - 2 * 60 * 60_000,

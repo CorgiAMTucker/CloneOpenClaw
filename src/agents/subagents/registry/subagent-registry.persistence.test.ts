@@ -726,16 +726,21 @@ describe("subagent registry persistence", () => {
       return (
         announceSpy.mock.calls.length === 2 &&
         typeof run?.cleanupCompletedAt === "number" &&
-        typeof run.archiveAtMs === "number"
+        run.archiveAtMs === undefined
       );
     });
 
     expect(announceSpy).toHaveBeenCalledTimes(2);
-    expect(await readPersistedRun<Receipt>(registryPath, "run-4")).toMatchObject({
+    // The announce delivered but never confirmed the child-session delete
+    // (onChildSessionCleanup was not invoked), so the row stays retry-owning:
+    // cleanup bookkeeping is recorded but no receipt deadline is armed. The
+    // sweeper retries sessions.delete; only a confirmed delete arms a receipt.
+    const afterDelivered = await readPersistedRun<Receipt>(registryPath, "run-4");
+    expect(afterDelivered).toMatchObject({
       cleanup: "delete",
       cleanupCompletedAt: expect.any(Number),
-      archiveAtMs: expect.any(Number),
     });
+    expect(afterDelivered?.archiveAtMs).toBeUndefined();
   });
 
   it("reconciles orphaned restored runs by pruning them from registry", async () => {

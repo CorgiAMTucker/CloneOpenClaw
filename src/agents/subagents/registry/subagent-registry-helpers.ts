@@ -271,7 +271,10 @@ function isUnexpiredDeleteCleanupCompletionReceipt(
 ): boolean {
   return (
     entry.cleanup === "delete" &&
-    typeof entry.cleanupCompletedAt === "number" &&
+    // Only a confirmed successful delete (or identity change) arms a receipt.
+    // Generic cleanupCompletedAt is bookkeeping that can be written even when
+    // sessions.delete failed, so it must not preserve a retry-owning row.
+    typeof entry.deleteCleanupCompletedAt === "number" &&
     typeof entry.archiveAtMs === "number" &&
     entry.archiveAtMs > now
   );
@@ -375,9 +378,19 @@ function resolveArchiveAfterMs(cfg?: OpenClawConfig) {
 
 /** Arms retention only after the run or its waitable collector result has completed. */
 export function updateSubagentArchiveAtMs(entry: SubagentRunRecord, cfg?: OpenClawConfig): boolean {
-  // After delete-cleanup retires the child session, archiveAtMs is the bounded
-  // completion-receipt lifetime — do not recompute it from archiveAfterMinutes.
-  if (entry.cleanup === "delete" && typeof entry.cleanupCompletedAt === "number") {
+  // After a confirmed delete-cleanup retires the child session, archiveAtMs is
+  // the bounded completion-receipt lifetime — do not recompute it from
+  // archiveAfterMinutes. A delete that was never confirmed (no
+  // deleteCleanupCompletedAt) must stay retry-owning: clear any stale deadline
+  // so the sweeper retries sessions.delete instead of waiting out a receipt.
+  if (entry.cleanup === "delete") {
+    if (typeof entry.deleteCleanupCompletedAt === "number") {
+      return false;
+    }
+    if (entry.archiveAtMs !== undefined) {
+      delete entry.archiveAtMs;
+      return true;
+    }
     return false;
   }
   const endedAt =
@@ -391,9 +404,7 @@ export function updateSubagentArchiveAtMs(entry: SubagentRunRecord, cfg?: OpenCl
           Number.isFinite(entry.completion.capturedAt)
         ? entry.completion.capturedAt
         : endedAt
-    : entry.cleanup === "delete" && entry.pauseReason !== "sessions_yield"
-      ? endedAt
-      : undefined;
+    : undefined;
   const archiveAfterMs =
     entry.spawnMode === "session" || completedAt === undefined
       ? undefined
@@ -459,9 +470,11 @@ export function retireOrRetainSubagentRun(params: {
       retainSubagentCompletionReceipt(params.entry, params.now);
     } else {
       // Delete not confirmed. Keep the row retry-owning: drop the settle-wake
-      // flags but leave archiveAtMs unset so the sweeper retries deletion.
+      // flags and clear any inherited archive deadline so the sweeper retries
+      // sessions.delete instead of waiting out a receipt window.
       params.entry.requesterSettleWake = undefined;
       params.entry.retireAfterRequesterTurn = undefined;
+      delete params.entry.archiveAtMs;
     }
     return "retained";
   }
