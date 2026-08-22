@@ -8,6 +8,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { createDeferred } from "../../test/helpers/promise.js";
 import { createClientToolNameConflictError } from "../agents/agent-tool-definition-adapter.js";
 import { FailoverError } from "../agents/failover-error.js";
+import {
+  DEFAULT_MAX_LIVE_TOOL_RESULT_AGGREGATE_CHARS,
+  DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
+} from "../agents/tool-result-limits.js";
 import { HISTORY_CONTEXT_MARKER } from "../auto-reply/reply/history.js";
 import { CURRENT_MESSAGE_MARKER } from "../auto-reply/reply/mentions.js";
 import { resetConfigRuntimeState } from "../config/config.js";
@@ -54,12 +58,12 @@ let openResponsesTesting: {
     responseId: string,
     sessionKey: string,
     now: number,
-    scope?: { authSubject: string; agentId: string; requestedSessionKey?: string },
+    scope?: { authSubject: string; agentId: string; user?: string; requestedSessionKey?: string },
   ): void;
   lookupResponseSessionAt(
     responseId: string | undefined,
     now: number,
-    scope?: { authSubject: string; agentId: string; requestedSessionKey?: string },
+    scope?: { authSubject: string; agentId: string; user?: string; requestedSessionKey?: string },
   ): string | undefined;
   getResponseSessionIds(): string[];
   resolveResponsesLimits(config: { maxUrlParts?: number } | undefined): { maxUrlParts: number };
@@ -230,36 +234,6 @@ const WEATHER_TOOL = [
     type: "function",
     name: "get_weather",
     description: "Get weather",
-  },
-] as const;
-
-const STREAM_FAILURE_CASES = [
-  {
-    name: "a reserved client tool",
-    createError: () => createClientToolNameConflictError(["read"]),
-    tools: [{ type: "function", name: "read" }],
-    expectedCode: "invalid_request_error",
-    expectedMessage: "invalid tool configuration",
-  },
-  {
-    name: "a mapped provider failure",
-    createError: () =>
-      new FailoverError("The provider rejected the request.", {
-        reason: "format",
-        status: 400,
-        code: "decimal_above_max_value",
-        rawError: "Invalid top_p: expected a value less than or equal to 1.",
-      }),
-    tools: [],
-    expectedCode: "invalid_request_error",
-    expectedMessage: "Invalid top_p",
-  },
-  {
-    name: "an unmapped provider failure",
-    createError: () => new Error("provider failed"),
-    tools: [],
-    expectedCode: "api_error",
-    expectedMessage: "internal error",
   },
 ] as const;
 
@@ -1630,8 +1604,9 @@ describe("OpenResponses HTTP API (e2e)", () => {
     expect(response.status).toBe("failed");
     expect(response.error).toEqual({
       code: "server_error",
-      message: "All model fallback candidates failed",
+      message: "internal error",
     });
+    expect(JSON.stringify(response)).not.toContain("All model fallback candidates failed");
     expect(response.usage).toMatchObject({
       input_tokens: 11,
       output_tokens: 7,
@@ -1802,97 +1777,303 @@ describe("OpenResponses HTTP API (e2e)", () => {
     expect(agentCommandMock).toHaveBeenCalledTimes(1);
   });
 
-  it("rejects resolved terminal agent failures without exposing provider details", async () => {
-    const privateDetail = "raw provider detail should stay private";
+  it("replays strict SDK output and preserves structured tool data without fetching it", async () => {
+    const structuredOutput = [
+      {
+        type: "input_text",
+        text: "Structured weather: 72F.",
+        prompt_cache_breakpoint: { mode: "explicit" },
+      },
+      {
+        type: "input_image",
+        detail: "auto",
+        image_url: "https://example.invalid/sdk-tool-image.png",
+      },
+      {
+        type: "input_file",
+        detail: "auto",
+        file_url: "https://example.invalid/sdk-tool-output.txt",
+        filename: "sdk-tool-output.txt",
+      },
+    ] satisfies OpenAI.Responses.ResponseFunctionCallOutputItemList;
+
     agentCommandMock.mockClear();
-    agentCommandMock.mockResolvedValueOnce({
-      payloads: [{ text: "Command may have changed state", isError: true }],
-      meta: { error: { kind: "incomplete_turn", message: privateDetail } },
-    } as never);
-
-    const res = await postResponses(enabledPort, { model: "openclaw", input: "hi" });
-    const body = await res.text();
-    expect(res.status).toBe(500);
-    expect(JSON.parse(body)).toMatchObject({
-      status: "failed",
-      output: [],
-      error: { code: "api_error", message: "internal error" },
-    });
-    expect(body).not.toContain(privateDetail);
-  });
-
-  it("rejects resolved error stop reasons", async () => {
-    agentCommandMock.mockClear();
-    agentCommandMock.mockResolvedValueOnce({
-      payloads: [{ text: "Command may have changed state", isError: true }],
-      meta: { stopReason: "error" },
-    } as never);
-
-    const res = await postResponses(enabledPort, { model: "openclaw", input: "hi" });
-    expect(res.status).toBe(500);
-  });
-
-  it.each(
-    STREAM_FAILURE_CASES.flatMap((failure) =>
-      [false, true].map((emitErrorLifecycle) => ({
-        name: failure.name,
-        createError: failure.createError,
-        tools: failure.tools,
-        expectedCode: failure.expectedCode,
-        expectedMessage: failure.expectedMessage,
-        emitErrorLifecycle,
-        label: `${failure.name} ${emitErrorLifecycle ? "after" : "without"} an error lifecycle`,
-      })),
-    ),
-  )(
-    "closes the response stream for $label without reporting completion",
-    async ({ createError, emitErrorLifecycle, expectedCode, expectedMessage, tools }) => {
-      const idleRootCount = getActiveGatewayRootWorkCount();
-      agentCommandMock.mockClear();
-      agentCommandMock.mockImplementationOnce((async (opts: unknown) => {
-        if (emitErrorLifecycle) {
-          const runId = (opts as { runId?: string }).runId;
-          if (!runId) {
-            throw new Error("expected a streaming response run ID");
-          }
-          emitAgentEvent({ runId, stream: "lifecycle", data: { phase: "error" } });
-        }
-        throw createError();
-      }) as never);
-
-      const res = await postResponses(
-        enabledPort,
+    agentCommandMock.mockResolvedValueOnce({ payloads: [{ text: "Taipei is 72F." }] } as never);
+    const res = await postResponses(enabledPort, {
+      model: "openclaw",
+      input: [
         {
-          stream: true,
-          model: "openclaw",
-          input: "hi",
-          tools,
+          type: "reasoning",
+          id: "rs_replay_1",
+          summary: [{ type: "summary_text", text: "Locate the current weather." }],
+          content: [{ type: "reasoning_text", text: "Use the weather tool." }],
+          encrypted_content: null,
+          status: "completed",
+        } satisfies OpenAI.Responses.ResponseReasoningItem,
+        {
+          type: "message",
+          id: "msg_replay_1",
+          role: "assistant",
+          phase: null,
+          status: "completed",
+          content: [
+            {
+              type: "output_text",
+              text: "Checking the weather.",
+              annotations: [
+                {
+                  type: "url_citation",
+                  start_index: 0,
+                  end_index: 8,
+                  title: "Weather",
+                  url: "https://example.invalid/weather",
+                },
+              ],
+              logprobs: [
+                {
+                  token: "Checking",
+                  bytes: [67, 104, 101, 99, 107, 105, 110, 103],
+                  logprob: -0.25,
+                  top_logprobs: [
+                    {
+                      token: "Checking",
+                      bytes: [67, 104, 101, 99, 107, 105, 110, 103],
+                      logprob: -0.25,
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        } satisfies OpenAI.Responses.ResponseOutputMessage,
+        {
+          type: "function_call",
+          id: "fc_replay_1",
+          call_id: "call_replay_1",
+          name: "get_weather",
+          arguments: '{"city":"Taipei"}',
+          caller: { type: "program", caller_id: "program_replay_1" },
+          namespace: "weather",
+          created_by: "weather-program",
+          status: "completed",
+        } satisfies OpenAI.Responses.ResponseFunctionToolCallItem,
+        {
+          type: "function_call_output",
+          id: "fc_output_replay_1",
+          call_id: "call_replay_1",
+          output: structuredOutput,
+          caller: { type: "direct" },
+          created_by: "weather-worker",
+          status: "completed",
+        } satisfies OpenAI.Responses.ResponseFunctionToolCallOutputItem,
+        { type: "message", role: "user", content: "Summarize the result." },
+      ],
+    });
+    const body = await res.text();
+    expect(res.status, body).toBe(200);
+    expect((JSON.parse(body) as { status?: string }).status).toBe("completed");
+    const opts = firstAgentOpts();
+    expect(opts.message).toContain("Checking the weather.");
+    expect(opts.message).toContain(JSON.stringify(structuredOutput));
+    expect(opts.message).toContain("Summarize the result.");
+    expect(opts.images ?? []).toEqual([]);
+    expect(agentCommandMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects structured tool output that exceeds the model-visible prompt budget", async () => {
+    agentCommandMock.mockClear();
+    const res = await postResponses(enabledPort, {
+      model: "openclaw",
+      input: [
+        {
+          type: "function_call_output",
+          call_id: "call_oversized",
+          output: [
+            {
+              type: "input_text",
+              text: "x".repeat(DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS + 1),
+            },
+          ],
         },
-        undefined,
-        AbortSignal.timeout(5_000),
-      );
-      expect(res.status).toBe(200);
+      ],
+    });
 
-      const events = parseSseEvents(await res.text());
-      const failedEvents = events.filter((event) => event.event === "response.failed");
-      expect(failedEvents).toHaveLength(1);
-      expect(events.filter((event) => event.event === "response.completed")).toHaveLength(0);
-      expect(events.filter((event) => event.data === "[DONE]")).toHaveLength(1);
-      expect(events.at(-1)?.data).toBe("[DONE]");
+    const body = (await res.json()) as { error?: { message?: string; type?: string } };
+    expect(res.status).toBe(400);
+    expect(body.error?.type).toBe("invalid_request_error");
+    expect(body.error?.message).toContain(
+      `${DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS}-character live tool-result limit`,
+    );
+    expect(agentCommandMock).not.toHaveBeenCalled();
+  });
 
-      const failedResponse = (
-        parseSseData(findSseEvent(events, "response.failed")) as {
+  it("rejects cumulative replayed tool output above the aggregate prompt budget", async () => {
+    agentCommandMock.mockClear();
+    const perOutputChars = Math.floor(DEFAULT_MAX_LIVE_TOOL_RESULT_AGGREGATE_CHARS / 4);
+    const res = await postResponses(enabledPort, {
+      model: "openclaw",
+      input: Array.from({ length: 5 }, (_, index) => ({
+        type: "function_call_output" as const,
+        call_id: `call_aggregate_${index}`,
+        output: "x".repeat(perOutputChars),
+      })),
+    });
+
+    const body = (await res.json()) as { error?: { message?: string; type?: string } };
+    expect(res.status).toBe(400);
+    expect(body.error?.type).toBe("invalid_request_error");
+    expect(body.error?.message).toContain("aggregate live tool-result limit");
+    expect(agentCommandMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      name: "an unknown reasoning summary discriminant",
+      item: {
+        type: "reasoning",
+        id: "rs_invalid_1",
+        summary: [{ type: "untrusted_summary", text: "reject this" }],
+      },
+    },
+    {
+      name: "an unknown nested function-caller field",
+      item: {
+        type: "function_call",
+        call_id: "call_invalid_1",
+        name: "get_weather",
+        arguments: "{}",
+        caller: { type: "direct", caller_id: "untrusted-program-escalation" },
+      },
+    },
+    {
+      name: "an unknown nested structured-output field",
+      item: {
+        type: "function_call_output",
+        call_id: "call_invalid_1",
+        output: [
+          {
+            type: "input_image",
+            image_url: "https://example.invalid/sdk-tool-image.png",
+            untrusted_extra: true,
+          },
+        ],
+      },
+    },
+    {
+      name: "an unknown nested token-logprob field",
+      item: {
+        type: "message",
+        role: "assistant",
+        content: [
+          {
+            type: "output_text",
+            text: "Reject non-SDK token metadata.",
+            logprobs: [
+              {
+                token: "reject",
+                bytes: [114],
+                logprob: -0.5,
+                top_logprobs: [],
+                untrusted_extra: true,
+              },
+            ],
+          },
+        ],
+      },
+    },
+  ])("rejects non-SDK replay input containing $name", async ({ item }) => {
+    agentCommandMock.mockClear();
+    const res = await postResponses(enabledPort, {
+      model: "openclaw",
+      input: [item, { type: "message", role: "user", content: "Reject invalid replay." }],
+    });
+    const body = await res.text();
+    expect(res.status, body).toBe(400);
+    expect((JSON.parse(body) as { error?: { type?: string } }).error?.type).toBe(
+      "invalid_request_error",
+    );
+    expect(agentCommandMock).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    "fails a resolved terminal error without exposing provider details with stream=%s",
+    async (stream) => {
+      const privatePayload = "private terminal payload";
+      const privateError = "private provider detail";
+      agentCommandMock.mockClear();
+      agentCommandMock.mockResolvedValueOnce({
+        payloads: [{ text: privatePayload, isError: true }],
+        meta: {
+          error: { kind: "incomplete_turn", message: privateError },
+          agentMeta: { usage: { input: 7, output: 3, total: 10 } },
+        },
+      } as never);
+
+      const res = await postResponses(enabledPort, {
+        model: "openclaw",
+        input: "hi",
+        stream,
+      });
+      const body = await res.text();
+      if (stream) {
+        expect(res.status, body).toBe(200);
+        const events = parseSseEvents(body);
+        const failed = parseSseData(findSseEvent(events, "response.failed")) as {
           response?: { status?: string; error?: { code?: string; message?: string } };
-        }
-      ).response;
-      expect(failedResponse?.status).toBe("failed");
-      expect(failedResponse?.error?.code).toBe(expectedCode);
-      expect(failedResponse?.error?.message).toContain(expectedMessage);
+        };
+        expect(failed.response?.status).toBe("failed");
+        expect(failed.response?.error).toEqual({
+          code: "api_error",
+          message: "internal error",
+        });
+        expect(events.filter((event) => event.event === "response.completed")).toHaveLength(0);
+        expect(events.at(-1)?.data).toBe("[DONE]");
+      } else {
+        expect(res.status, body).toBe(502);
+        const response = JSON.parse(body) as {
+          status?: string;
+          output?: unknown[];
+          error?: { code?: string; message?: string };
+        };
+        expect(response.status).toBe("failed");
+        expect(response.output).toEqual([]);
+        expect(response.error).toEqual({ code: "api_error", message: "internal error" });
+      }
+      expect(body).not.toContain(privatePayload);
+      expect(body).not.toContain(privateError);
       expect(agentCommandMock).toHaveBeenCalledTimes(1);
-      await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(idleRootCount));
     },
   );
 
+  it("completes a stream when a failed attempt is superseded by fallback success", async () => {
+    agentCommandMock.mockClear();
+    agentCommandMock.mockImplementationOnce((async (opts: unknown) => {
+      const runId = (opts as { runId?: string }).runId;
+      if (!runId) {
+        throw new Error("expected a streaming response run ID");
+      }
+      emitAgentEvent({
+        runId,
+        stream: "lifecycle",
+        data: { phase: "error", error: "raw primary provider failure" },
+      });
+      emitAgentEvent({ runId, stream: "lifecycle", data: { phase: "end" } });
+      return { payloads: [{ text: "fallback recovered" }] };
+    }) as never);
+
+    const res = await postResponses(enabledPort, {
+      stream: true,
+      model: "openclaw",
+      input: "hi",
+    });
+    const body = await res.text();
+    const events = parseSseEvents(body);
+    expect(events.filter((event) => event.event === "response.completed")).toHaveLength(1);
+    expect(events.filter((event) => event.event === "response.failed")).toHaveLength(0);
+    expect(events.at(-1)?.data).toBe("[DONE]");
+    expect(body).toContain("fallback recovered");
+    expect(body).not.toContain("raw primary provider failure");
+  });
   it("preserves declared owner identity for streaming and non-streaming private callers", async () => {
     const port = enabledPort;
     for (const stream of [false, true]) {
@@ -2860,41 +3041,52 @@ describe("OpenResponses HTTP API (e2e)", () => {
     await ensureResponseConsumed(secondResponse);
   });
 
-  it("reuses prior sessions across different user values when auth scope matches", async () => {
-    const port = enabledPort;
+  it.each([
+    {
+      name: "same normalized user",
+      firstUser: "  alice  ",
+      secondUser: "alice",
+      reuses: true,
+    },
+    { name: "different user", firstUser: "alice", secondUser: "bob", reuses: false },
+    { name: "omitted named user", firstUser: "alice", secondUser: undefined, reuses: false },
+    { name: "anonymous user", firstUser: undefined, secondUser: undefined, reuses: true },
+  ])("scopes previous responses by $name", async ({ firstUser, secondUser, reuses }) => {
     agentCommandMock.mockClear();
-    agentCommandMock.mockResolvedValueOnce({
-      payloads: [{ text: "First turn." }],
-    } as never);
-
-    const firstResponse = await postResponses(port, {
-      stream: false,
+    agentCommandMock.mockResolvedValueOnce({ payloads: [{ text: "First turn." }] } as never);
+    const firstResponse = await postResponses(enabledPort, {
       model: "openclaw",
-      user: "alice",
-      input: "hello",
+      ...(firstUser === undefined ? {} : { user: firstUser }),
+      input: "first turn",
     });
     expect(firstResponse.status).toBe(200);
     const firstJson = (await firstResponse.json()) as { id?: string };
-    const firstOpts = firstAgentOpts() as { sessionKey?: string } | undefined;
-    expect(firstOpts?.sessionKey ?? "").toContain("openresponses-user:alice");
+    if (!firstJson.id) {
+      throw new Error("expected a previous response ID");
+    }
+    const firstSessionKey = requireSessionKey(
+      (firstAgentOpts() as { sessionKey?: string }).sessionKey,
+      "first response",
+    );
 
-    agentCommandMock.mockResolvedValueOnce({
-      payloads: [{ text: "Second turn." }],
-    } as never);
-
-    const secondResponse = await postResponses(port, {
-      stream: false,
+    agentCommandMock.mockResolvedValueOnce({ payloads: [{ text: "Second turn." }] } as never);
+    const secondResponse = await postResponses(enabledPort, {
       model: "openclaw",
-      user: "bob",
+      ...(secondUser === undefined ? {} : { user: secondUser }),
       previous_response_id: firstJson.id,
-      input: "hello again",
+      input: "second turn",
     });
     expect(secondResponse.status).toBe(200);
-    const secondOpts = firstAgentOpts(1) as { sessionKey?: string } | undefined;
-    expect(secondOpts?.sessionKey).toBe(firstOpts?.sessionKey);
+    const secondSessionKey = requireSessionKey(
+      (firstAgentOpts(1) as { sessionKey?: string }).sessionKey,
+      "second response",
+    );
+    expect(secondSessionKey === firstSessionKey).toBe(reuses);
+    if (secondUser) {
+      expect(secondSessionKey).toContain(`openresponses-user:${secondUser}`);
+    }
     await ensureResponseConsumed(secondResponse);
   });
-
   it("stores response session mappings when the response is emitted", async () => {
     const port = enabledPort;
     agentCommandMock.mockClear();

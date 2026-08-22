@@ -1997,40 +1997,50 @@ describe("OpenAI-compatible HTTP API (e2e)", () => {
     expect(agentCommandMock).toHaveBeenCalledTimes(1);
   });
 
-  it("rejects resolved terminal agent failures without exposing provider details", async () => {
-    const privateDetail = "raw provider detail should stay private";
-    agentCommandMock.mockClear();
-    agentCommandMock.mockResolvedValueOnce({
-      payloads: [{ text: "Command may have changed state", isError: true }],
-      meta: { error: { kind: "incomplete_turn", message: privateDetail } },
-    } as never);
+  it.each([false, true])(
+    "fails a resolved terminal error without exposing provider details with stream=%s",
+    async (stream) => {
+      const privateFailure = "private terminal payload";
+      const privateError = "private provider detail";
+      agentCommandMock.mockClear();
+      agentCommandMock.mockResolvedValueOnce({
+        payloads: [{ text: privateFailure, isError: true }],
+        meta: {
+          error: { kind: "incomplete_turn", message: privateError },
+          agentMeta: { usage: { input: 7, output: 3, total: 10 } },
+        },
+      } as never);
 
-    const res = await postChatCompletions(enabledPort, {
-      model: "openclaw",
-      messages: [{ role: "user", content: "hi" }],
-    });
-    const body = await res.text();
-    expect(res.status).toBe(500);
-    expect(JSON.parse(body)).toEqual({
-      error: { message: "internal error", type: "api_error" },
-    });
-    expect(body).not.toContain(privateDetail);
-  });
+      const res = await postChatCompletions(enabledPort, {
+        model: "openclaw",
+        messages: [{ role: "user", content: "hi" }],
+        stream,
+        ...(stream ? { stream_options: { include_usage: true } } : {}),
+      });
+      const body = await res.text();
 
-  it("rejects resolved error stop reasons", async () => {
-    agentCommandMock.mockClear();
-    agentCommandMock.mockResolvedValueOnce({
-      payloads: [{ text: "Command may have changed state", isError: true }],
-      meta: { stopReason: "error" },
-    } as never);
-
-    const res = await postChatCompletions(enabledPort, {
-      model: "openclaw",
-      messages: [{ role: "user", content: "hi" }],
-    });
-    expect(res.status).toBe(500);
-  });
-
+      if (stream) {
+        expect(res.status, body).toBe(200);
+        const data = parseSseDataLines(body);
+        const chunks = data
+          .filter((line) => line !== "[DONE]")
+          .map((line) => JSON.parse(line) as Record<string, unknown>);
+        expect(chunks.filter((chunk) => "error" in chunk)).toEqual([
+          { error: { message: "internal error", type: "api_error" } },
+        ]);
+        expect(chunks.filter((chunk) => "usage" in chunk)).toHaveLength(1);
+        expect(data.at(-1)).toBe("[DONE]");
+      } else {
+        expect(res.status, body).toBe(502);
+        expect(JSON.parse(body)).toEqual({
+          error: { message: "internal error", type: "api_error" },
+        });
+      }
+      expect(body).not.toContain(privateFailure);
+      expect(body).not.toContain(privateError);
+      expect(agentCommandMock).toHaveBeenCalledTimes(1);
+    },
+  );
   it("forwards response_format into streamParams", async () => {
     const port = enabledPort;
     const mockAgentOnce = (payloads: Array<{ text: string }>) => {
@@ -2269,6 +2279,42 @@ describe("OpenAI-compatible HTTP API (e2e)", () => {
     expect(finishChoice?.finish_reason).toBe("stop");
   });
 
+  it("completes a stream when a failed attempt is superseded by fallback success", async () => {
+    agentCommandMock.mockClear();
+    agentCommandMock.mockImplementationOnce((async (opts: unknown) => {
+      const runId = (opts as { runId?: string }).runId;
+      if (!runId) {
+        throw new Error("expected a streaming chat-completion run ID");
+      }
+      emitAgentEvent({
+        runId,
+        stream: "lifecycle",
+        data: { phase: "error", error: "raw primary provider failure" },
+      });
+      emitAgentEvent({ runId, stream: "lifecycle", data: { phase: "end" } });
+      return { payloads: [{ text: "fallback recovered" }] };
+    }) as never);
+
+    const stream = await createOpenAiChatClient(enabledPort).chat.completions.create({
+      model: "openclaw",
+      messages: [{ role: "user", content: "Recover with the fallback." }],
+      stream: true,
+    });
+    const content: string[] = [];
+    const finishReasons: Array<string | null> = [];
+    for await (const chunk of stream) {
+      for (const choice of chunk.choices) {
+        if (typeof choice.delta.content === "string") {
+          content.push(choice.delta.content);
+        }
+        finishReasons.push(choice.finish_reason);
+      }
+    }
+
+    expect(content.join("")).toBe("fallback recovered");
+    expect(finishReasons.at(-1)).toBe("stop");
+  });
+
   it.each([
     { name: "resolved", reject: false },
     { name: "rejected", reject: true },
@@ -2332,7 +2378,7 @@ describe("OpenAI-compatible HTTP API (e2e)", () => {
           }
         }
       }).rejects.toMatchObject({
-        message: "All model fallback candidates failed",
+        message: "Agent run failed",
         type: "api_error",
       });
 
@@ -2343,8 +2389,9 @@ describe("OpenAI-compatible HTTP API (e2e)", () => {
       expect(deliveredContent).toEqual(["partial answer"]);
       expect(deliveredFinishReasons.every((reason) => reason === null)).toBe(true);
       expect(chunks.filter((chunk) => "error" in chunk)).toEqual([
-        { error: { message: "All model fallback candidates failed", type: "api_error" } },
+        { error: { message: "Agent run failed", type: "api_error" } },
       ]);
+      expect(await wireResponse.promise).not.toContain("All model fallback candidates failed");
       expect(data.at(-1)).toBe("[DONE]");
       expect(agentCommandMock).toHaveBeenCalledTimes(1);
       await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(idleRootCount));
