@@ -881,7 +881,9 @@ export async function runPreflightCompactionIfNeeded(params: {
     typeof activeTranscriptBytes === "number" &&
     typeof maxActiveTranscriptBytes === "number" &&
     activeTranscriptBytes >= maxActiveTranscriptBytes;
+  // Codex re-evaluates its native rollout fuse every turn; this latch only suppresses local retries.
   let transcriptByteCompactionLatched =
+    !isCodexRuntime &&
     exceedsTranscriptByteThreshold &&
     hasMatchingTranscriptByteCompactionLatch(
       entry,
@@ -906,6 +908,7 @@ export async function runPreflightCompactionIfNeeded(params: {
     });
     entry = clearedLatch.entry ?? entry;
     transcriptByteCompactionLatched =
+      !isCodexRuntime &&
       exceedsTranscriptByteThreshold &&
       hasMatchingTranscriptByteCompactionLatch(
         entry,
@@ -1150,6 +1153,7 @@ export async function runPreflightCompactionIfNeeded(params: {
       params.sessionStore[compactionSessionKey] = entry;
     }
     if (
+      !isCodexRuntime &&
       compactionTrigger === "transcript_bytes" &&
       typeof maxActiveTranscriptBytes === "number" &&
       entry &&
