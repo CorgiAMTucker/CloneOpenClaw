@@ -33,6 +33,7 @@ const hoisted = vi.hoisted(() => {
   };
   const stopSessionUpstreamMonitor = vi.fn();
   const stopSessionDeliveryRuntime = vi.fn();
+  const stopFollowupQueueRecovery = vi.fn();
   return {
     heartbeatRunner,
     startHeartbeatRunner: vi.fn<StartHeartbeatRunner>(() => heartbeatRunner),
@@ -44,11 +45,13 @@ const hoisted = vi.hoisted(() => {
     })),
     stopSessionUpstreamMonitor,
     stopSessionDeliveryRuntime,
+    stopFollowupQueueRecovery,
     startSessionDeliveryRuntime: vi.fn<StartSessionDeliveryRuntime>(
       () => stopSessionDeliveryRuntime,
     ),
     schedulePendingSessionDeliveries: vi.fn(async () => undefined),
     startSessionUpstreamMonitor: vi.fn(() => ({ stop: stopSessionUpstreamMonitor })),
+    scheduleRestoredFollowupQueueRecovery: vi.fn(() => stopFollowupQueueRecovery),
     recoverPendingDeliveries: vi.fn<RecoverPendingDeliveries>(async () => ({
       recovered: 0,
       failed: 0,
@@ -77,6 +80,11 @@ vi.mock("../infra/heartbeat-runner.js", () => ({
 
 vi.mock("../sessions/session-upstream-monitor.js", () => ({
   startSessionUpstreamMonitor: hoisted.startSessionUpstreamMonitor,
+}));
+
+vi.mock("../infra/env.js", () => ({
+  isTruthyEnvValue: (value?: string) =>
+    ["1", "true", "yes", "on"].includes(value?.trim().toLowerCase() ?? ""),
 }));
 
 vi.mock("../infra/outbound/deliver.js", () => ({
@@ -113,6 +121,10 @@ vi.mock("./channel-health-monitor.js", () => ({
   startChannelHealthMonitor: hoisted.startChannelHealthMonitor,
 }));
 
+vi.mock("./server-followup-queue-recovery.js", () => ({
+  scheduleRestoredFollowupQueueRecovery: hoisted.scheduleRestoredFollowupQueueRecovery,
+}));
+
 import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayRequestScope,
@@ -146,6 +158,8 @@ describe("server-runtime-services", () => {
     hoisted.stopSessionDeliveryRuntime.mockClear();
     hoisted.startSessionDeliveryRuntime.mockClear();
     hoisted.schedulePendingSessionDeliveries.mockClear();
+    hoisted.scheduleRestoredFollowupQueueRecovery.mockClear();
+    hoisted.stopFollowupQueueRecovery.mockClear();
     hoisted.recoverPendingDeliveries.mockReset();
     hoisted.recoverPendingDeliveries.mockResolvedValue({
       recovered: 0,
@@ -190,6 +204,7 @@ describe("server-runtime-services", () => {
     expect(hoisted.startHeartbeatRunner).not.toHaveBeenCalled();
     expect(hoisted.startSessionUpstreamMonitor).not.toHaveBeenCalled();
     expect(hoisted.recoverPendingDeliveries).not.toHaveBeenCalled();
+    expect(hoisted.scheduleRestoredFollowupQueueRecovery).not.toHaveBeenCalled();
 
     services.heartbeatRunner.stop();
     expect(hoisted.heartbeatRunner.stop).not.toHaveBeenCalled();
@@ -379,10 +394,11 @@ describe("server-runtime-services", () => {
     expect(services.heartbeatRunner.updateConfig).toBe(hoisted.heartbeatRunner.updateConfig);
     await vi.advanceTimersByTimeAsync(1_250);
     await vi.dynamicImportSettled();
-    expect(log.child).toHaveBeenNthCalledWith(1, "delivery-recovery");
-    expect(log.child).toHaveBeenNthCalledWith(2, "session-delivery-recovery");
-    const deliveryLog = log.child.mock.results[0]?.value;
-    const sessionDeliveryLog = log.child.mock.results[1]?.value;
+    expect(log.child).toHaveBeenNthCalledWith(1, "followup-queue-recovery");
+    expect(log.child).toHaveBeenNthCalledWith(2, "delivery-recovery");
+    expect(log.child).toHaveBeenNthCalledWith(3, "session-delivery-recovery");
+    const deliveryLog = log.child.mock.results[1]?.value;
+    const sessionDeliveryLog = log.child.mock.results[2]?.value;
     if (!deliveryLog || !sessionDeliveryLog) {
       throw new Error("Expected delivery recovery log children");
     }
@@ -516,8 +532,17 @@ describe("server-runtime-services", () => {
     expect(firstStopped).toBe(false);
     expect(secondStopped).toBe(false);
     expect(getActiveGatewayRootWorkCount()).toBe(1);
-    expect(log.child.mock.results[0]?.value.warn).toHaveBeenCalledOnce();
-    expect(log.child.mock.results[0]?.value.warn).toHaveBeenCalledWith(
+    const deliveryRecoveryWarn = log.child.mock.calls
+      .map((call, index) => {
+        const args = call as unknown as unknown[];
+        return {
+          name: args[0],
+          warn: log.child.mock.results[index]?.value.warn as ReturnType<typeof vi.fn> | undefined,
+        };
+      })
+      .find((entry) => entry.name === "delivery-recovery")?.warn;
+    expect(deliveryRecoveryWarn).toHaveBeenCalledOnce();
+    expect(deliveryRecoveryWarn).toHaveBeenCalledWith(
       "delivery recovery is still pending after 5000ms; waiting before runtime teardown",
     );
 
@@ -526,7 +551,7 @@ describe("server-runtime-services", () => {
     expect(hoisted.drainPendingDeliveries).toHaveBeenCalledOnce();
     expect(firstStopped).toBe(false);
     expect(secondStopped).toBe(false);
-    expect(log.child.mock.results[0]?.value.warn).toHaveBeenCalledOnce();
+    expect(deliveryRecoveryWarn).toHaveBeenCalledOnce();
 
     if (!resolveDrain) {
       throw new Error("Expected outbound retry drain resolver to be initialized");
@@ -794,7 +819,22 @@ describe("server-runtime-services", () => {
 
     expect(hoisted.drainPendingDeliveries).toHaveBeenCalledOnce();
     expect(hoisted.heartbeatRunner.stop).toHaveBeenCalledOnce();
+    expect(hoisted.stopFollowupQueueRecovery).toHaveBeenCalledOnce();
     expect(getActiveGatewayRootWorkCount()).toBe(0);
+  });
+
+  it("disposes followup-queue recovery before the heartbeat runner stops", () => {
+    const { services } = activateScheduledServicesForTest({ startCron: false });
+    expect(hoisted.scheduleRestoredFollowupQueueRecovery).toHaveBeenCalledOnce();
+    expect(hoisted.stopFollowupQueueRecovery).not.toHaveBeenCalled();
+
+    services.heartbeatRunner.stop();
+
+    expect(hoisted.stopFollowupQueueRecovery).toHaveBeenCalledOnce();
+    expect(hoisted.heartbeatRunner.stop).toHaveBeenCalledOnce();
+    expect(hoisted.stopFollowupQueueRecovery.mock.invocationCallOrder[0]).toBeLessThan(
+      hoisted.heartbeatRunner.stop.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY,
+    );
   });
 
   it("skips outbound retry ticks while gateway work admission is suspended", async () => {

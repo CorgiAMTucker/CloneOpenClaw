@@ -37,6 +37,7 @@ export const LAZY_ADDITIVE_STATE_TABLES = [
   "cron_run_receipts",
   "cron_store_epochs",
   "config_revision_keys",
+  "followup_queue_entries",
   "model_catalog_remote",
   "secret_store_entries",
   "projects",
@@ -61,6 +62,7 @@ export const LAZY_ADDITIVE_STATE_INDEXES = [
   "idx_github_publication_requests_pending",
   "idx_skill_workshop_collection_reviews_workspace_time",
   "secret_store_entries_live_idx",
+  "idx_followup_queue_entries_updated",
 ] as const;
 /** Maximum time one synchronous SQLite call may wait for a lock. */
 export const OPENCLAW_SQLITE_BUSY_TIMEOUT_MS = 5_000;

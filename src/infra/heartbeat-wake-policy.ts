@@ -47,6 +47,7 @@ export function resolveHeartbeatWakePayloadFlags(params: {
       source === "session-state" ||
       source === "background-task" ||
       source === "background-task-blocked" ||
+      source === "followup-queue-restore" ||
       reason === "wake",
   };
 }
@@ -79,6 +80,8 @@ export function isTargetedImmediateUnscheduledWake(params: TargetedImmediateWake
     case "background-task":
     case "background-task-blocked":
       return true;
+    case "followup-queue-restore":
+      return hasSessionTarget;
     default:
       return false;
   }
