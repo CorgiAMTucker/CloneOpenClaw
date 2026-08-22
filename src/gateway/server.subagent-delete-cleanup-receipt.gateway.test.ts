@@ -11,6 +11,7 @@ import {
   canonicalSubagentRunFixtures,
   createSubagentRegistryTestDeps,
   writeSubagentSessionEntry,
+  type SubagentRunFixture,
 } from "../agents/subagents/registry/subagent-registry.persistence.test-support.js";
 import {
   loadSubagentRegistryFromSqlite,
@@ -91,7 +92,7 @@ describe("delete-cleanup completion receipts through a real gateway", () => {
     // lifecycle armed the bounded receipt at the confirmed-delete boundary.
     const endedAt = now - 30_000;
     const archiveAtMs = endedAt + RECEIPT_MS;
-    const record = {
+    const record: SubagentRunFixture = {
       runId,
       childSessionKey,
       requesterSessionKey: "agent:main:main",
@@ -135,12 +136,13 @@ describe("delete-cleanup completion receipts through a real gateway", () => {
     // 3. Expiry: past the archive deadline the sweeper drops the receipt. The
     //    successful-delete fact is recorded, so it skips a second sessions.delete.
     const expired = loadSubagentRegistryFromSqlite().get(runId);
+    const expiredFixture: SubagentRunFixture = expired
+      ? { ...expired, execution: expired.execution, cleanup: expired.cleanup }
+      : record;
     if (expired) {
-      expired.archiveAtMs = now - 1;
+      expiredFixture.archiveAtMs = now - 1;
     }
-    saveSubagentRegistryToSqlite(
-      canonicalSubagentRunFixtures(new Map([[runId, expired ?? record]])),
-    );
+    saveSubagentRegistryToSqlite(canonicalSubagentRunFixtures(new Map([[runId, expiredFixture]])));
     // Re-add to the live registry so the sweep can retire it.
     const rearmed = loadSubagentRegistryFromSqlite().get(runId);
     if (rearmed) {
