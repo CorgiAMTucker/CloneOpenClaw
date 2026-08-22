@@ -75,7 +75,7 @@ export function resolveIngressRetryDelayMs(
 }
 
 /** Retry gates for one drain pass over pending rows in claim order. */
-export type IngressRetryLaneGates = {
+type IngressRetryLaneGates = {
   /** Events still inside their backoff; never claim candidates this pass. */
   delayedEventIds: Set<string>;
   /** Lanes whose oldest pending row is still inside its backoff. */
