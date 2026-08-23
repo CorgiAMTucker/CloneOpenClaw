@@ -1,8 +1,10 @@
 /**
  * Gateway session preview resolve tests.
  */
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
+import * as resetWindow from "../config/sessions/session-accessor.sqlite-reset-window.js";
 import type { GatewayClient } from "./server-methods/types.js";
+import * as sessionDisplayProjection from "./session-display-projection.js";
 import { createToolSummaryPreviewTranscriptLines } from "./session-preview.test-helpers.js";
 import { rpcReq, writeSessionStore } from "./test-helpers.js";
 import {
@@ -75,6 +77,201 @@ test("sessions.preview returns transcript previews", async () => {
     { role: "assistant", text: "Hi" },
     { role: "assistant", text: "Forecast ready" },
   ]);
+});
+
+test("sessions.preview grows the read window past a toolcall-heavy tail to fill the limit", async () => {
+  // The preview reader reads only the visible-message tail and grows it backwards
+  // when projection filters out toolcall/control messages, so a toolcall-heavy tail
+  // still yields `limit` displayable items rather than stopping short.
+  const { storePath } = await createSessionStoreDir();
+  const sessionId = "sess-preview-tail";
+
+  await writeSessionStore({
+    entries: {
+      "agent:main:main": sessionStoreEntry(sessionId),
+    },
+  });
+  await seedSessionTranscript({
+    sessionId,
+    sessionKey: "agent:main:main",
+    storePath,
+    messages: [
+      { role: "user", content: "msg-1" },
+      { role: "assistant", content: "msg-2" },
+      { role: "user", content: "msg-3" },
+      { role: "assistant", content: "msg-4" },
+      { role: "user", content: "msg-5" },
+      // Trailing toolcalls that projection filters out; the window must cross
+      // these to reach the earlier displayable messages.
+      { role: "assistant", content: [{ type: "toolcall", name: "t-1" }] },
+      { role: "assistant", content: [{ type: "toolcall", name: "t-2" }] },
+      { role: "assistant", content: [{ type: "toolcall", name: "t-3" }] },
+    ],
+  });
+
+  const preview = await directSessionReq<{
+    previews: Array<{
+      key: string;
+      status: string;
+      items: Array<{ role: string; text: string }>;
+    }>;
+  }>("sessions.preview", { keys: ["main"], limit: 3, maxChars: 120 });
+  expect(preview.ok).toBe(true);
+  const entry = preview.payload?.previews[0];
+  expect(entry?.status).toBe("ok");
+  expect(entry?.items).toEqual([
+    { role: "user", text: "msg-3" },
+    { role: "assistant", text: "msg-4" },
+    { role: "user", text: "msg-5" },
+  ]);
+});
+
+test("sessions.preview reads a bounded visible-message tail instead of the full transcript", async () => {
+  // Regression guard: the bounded-tail reader's first read must be a tail window (range <= limit),
+  // not a full scan (range == total). Also verifies preview content is correct.
+  const { storePath } = await createSessionStoreDir();
+  const sessionId = "sess-preview-bounded-read";
+  const transcriptSize = 2000;
+  const previewLimit = 5;
+
+  await writeSessionStore({
+    entries: {
+      "agent:main:main": sessionStoreEntry(sessionId),
+    },
+  });
+  await seedSessionTranscript({
+    sessionId,
+    sessionKey: "agent:main:main",
+    storePath,
+    messages: Array.from({ length: transcriptSize }, (_, index) => ({
+      role: index % 2 === 0 ? "user" : "assistant",
+      content: `msg-${index}`,
+    })),
+  });
+
+  const readRanges: Array<{ start: number; endExclusive: number }> = [];
+  const originalRead = resetWindow.readVisibleMessageRange;
+  const spy = vi
+    .spyOn(resetWindow, "readVisibleMessageRange")
+    .mockImplementation((projection, start, endExclusive) => {
+      readRanges.push({ start, endExclusive });
+      return originalRead(projection, start, endExclusive);
+    });
+
+  const preview = await directSessionReq<{
+    previews: Array<{ status: string; items: Array<{ role: string; text: string }> }>;
+  }>("sessions.preview", { keys: ["main"], limit: previewLimit, maxChars: 120 });
+  spy.mockRestore();
+
+  expect(preview.ok).toBe(true);
+  // Verify preview content correctness, not just read-range shape.
+  const items = preview.payload?.previews[0]?.items ?? [];
+  expect(items.length).toBeLessThanOrEqual(previewLimit);
+  expect(items[items.length - 1]?.text).toContain(`msg-${transcriptSize - 1}`);
+  // The bounded reader's first read must be the tail window, never the whole transcript.
+  expect(readRanges.length).toBeGreaterThan(0);
+  const firstRead = readRanges[0];
+  const firstRange = firstRead ? firstRead.endExclusive - firstRead.start : 0;
+  expect(firstRange).toBeLessThanOrEqual(previewLimit);
+  expect(readRanges.length).toBeLessThan(30);
+});
+
+test("sessions.preview never rereads overlapping tail ranges on an all-filtered tail", async () => {
+  // Regression guard: non-overlapping expansion reads each position at most once (total <= transcriptSize).
+  // Also verifies all-filtered tail yields zero preview items.
+  const { storePath } = await createSessionStoreDir();
+  const sessionId = "sess-preview-non-overlapping";
+  const transcriptSize = 2000;
+  const previewLimit = 5;
+
+  await writeSessionStore({
+    entries: {
+      "agent:main:main": sessionStoreEntry(sessionId),
+    },
+  });
+  await seedSessionTranscript({
+    sessionId,
+    sessionKey: "agent:main:main",
+    storePath,
+    messages: Array.from({ length: transcriptSize }, () => ({
+      role: "assistant",
+      content: [{ type: "toolcall", name: "tc" }],
+    })),
+  });
+
+  const readRanges: Array<{ start: number; endExclusive: number }> = [];
+  const originalRead = resetWindow.readVisibleMessageRange;
+  const spy = vi
+    .spyOn(resetWindow, "readVisibleMessageRange")
+    .mockImplementation((projection, start, endExclusive) => {
+      readRanges.push({ start, endExclusive });
+      return originalRead(projection, start, endExclusive);
+    });
+
+  const preview = await directSessionReq<{
+    previews: Array<{ status: string; items: unknown[] }>;
+  }>("sessions.preview", { keys: ["main"], limit: previewLimit, maxChars: 120 });
+  spy.mockRestore();
+
+  expect(preview.ok).toBe(true);
+  // All-filtered tail yields zero preview items (toolcalls are not displayable).
+  expect(preview.payload?.previews[0]?.items ?? []).toHaveLength(0);
+  expect(readRanges.length).toBeGreaterThan(0);
+  const totalReadPositions = readRanges.reduce(
+    (sum, range) => sum + (range.endExclusive - range.start),
+    0,
+  );
+  // The non-overlapping reader reads each position at most once.
+  expect(totalReadPositions).toBeLessThanOrEqual(transcriptSize);
+});
+
+test("sessions.preview never reprojects messages on an all-filtered tail", async () => {
+  // Regression guard for the non-repeating projection. When the tail is made
+  // entirely of non-displayable messages (toolcalls), projection yields zero
+  // items and the window must grow all the way to the start. The prior
+  // implementation re-ran projection over the entire accumulated suffix on
+  // every expansion, so total projection work peaked at ~2x the transcript.
+  // The fix projects only each newly uncovered prefix interval, so every
+  // message is projected at most once.
+  //
+  // This assertion fails on the reprojecting implementation (projection count
+  // > transcript size) and passes once each expansion projects only the new
+  // prefix.
+  const { storePath } = await createSessionStoreDir();
+  const sessionId = "sess-preview-no-reproject";
+  const transcriptSize = 2000;
+  const previewLimit = 5;
+
+  await writeSessionStore({
+    entries: {
+      "agent:main:main": sessionStoreEntry(sessionId),
+    },
+  });
+  await seedSessionTranscript({
+    sessionId,
+    sessionKey: "agent:main:main",
+    storePath,
+    messages: Array.from({ length: transcriptSize }, () => ({
+      role: "assistant",
+      content: [{ type: "toolcall", name: "tc" }],
+    })),
+  });
+
+  const spy = vi
+    .spyOn(sessionDisplayProjection, "projectSessionDisplayMessage")
+    .mockImplementation(() => null);
+
+  const preview = await directSessionReq<{
+    previews: Array<{ status: string; items: unknown[] }>;
+  }>("sessions.preview", { keys: ["main"], limit: previewLimit, maxChars: 120 });
+  const projectionCalls = spy.mock.calls.length;
+  spy.mockRestore();
+
+  expect(preview.ok).toBe(true);
+  // Each message is projected at most once, so total projection calls are
+  // bounded by one full scan. The prior reprojecting loop called
+  // ~2.28x transcriptSize here.
+  expect(projectionCalls).toBeLessThanOrEqual(transcriptSize);
 });
 
 test("sessions.resolve by sessionId ignores fuzzy-search list limits and returns the exact match", async () => {
