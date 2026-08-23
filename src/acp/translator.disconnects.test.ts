@@ -353,6 +353,135 @@ describe("acp translator disconnect reconciliation", () => {
     await settled;
   });
 
+  it("recovers the terminal reply before rejecting when an error result carries reply evidence", async () => {
+    const sessionId = "session-1";
+    const sessionKey = "agent:main:main";
+    const sessionStore = createInMemorySessionStore();
+    sessionStore.createSession({ sessionId, sessionKey, cwd: "/tmp" });
+    const eventLedger = createInMemoryAcpEventLedger();
+    await eventLedger.startSession({ sessionId, sessionKey, cwd: "/tmp", complete: true });
+    const connection = createAcpConnection();
+    const sessionUpdate = connection["__sessionUpdateMock"];
+    let runId: string | undefined;
+    const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "chat.send") {
+        runId = params?.idempotencyKey as string | undefined;
+        return {};
+      }
+      if (method === "agent.wait") {
+        // The embedded runner derives the error status from meta.error while
+        // independently deriving terminalReply from the final visible text, so
+        // an error result can still carry the run's visible reply.
+        return {
+          status: "error",
+          error: "boom",
+          terminalReply: { disposition: "visible", text: "final answer" },
+        };
+      }
+      return {};
+    }) as GatewayClient["request"];
+    const agent = new AcpGatewayAgent(connection, createAcpGateway(request), {
+      eventLedger,
+      sessionStore,
+    });
+    const promptPromise = promptAgent(agent, sessionId);
+    promptPromise.catch(() => {});
+
+    await vi.waitFor(() => {
+      expect(runId).toBeTypeOf("string");
+    });
+
+    agent.handleGatewayDisconnect("1006: connection lost");
+    agent.handleGatewayReconnect();
+
+    await expect(promptPromise).rejects.toThrow("boom");
+    const chunkTexts = sessionUpdate.mock.calls
+      .map(([notification]) => notification.update)
+      .filter(
+        (update) =>
+          update.sessionUpdate === "agent_message_chunk" && update.content.type === "text",
+      )
+      .map((update) => update.content.text);
+    // The recovered reply lands before the interruption notice and rejection.
+    expect(chunkTexts).toContain("final answer");
+    expect(chunkTexts.indexOf("final answer")).toBeLessThan(
+      chunkTexts.indexOf("[OpenClaw interruption] boom"),
+    );
+    const replay = await eventLedger.readReplay({ sessionId, sessionKey });
+    expect(
+      replay.events.some(
+        (event) =>
+          event.update.sessionUpdate === "agent_message_chunk" &&
+          event.update.content.type === "text" &&
+          event.update.content.text === "final answer",
+      ),
+    ).toBe(true);
+  });
+
+  it("recovers only the missing suffix before rejecting when an error result extends the streamed prefix", async () => {
+    const sessionId = "session-1";
+    const sessionKey = "agent:main:main";
+    const sessionStore = createInMemorySessionStore();
+    sessionStore.createSession({ sessionId, sessionKey, cwd: "/tmp" });
+    const eventLedger = createInMemoryAcpEventLedger();
+    await eventLedger.startSession({ sessionId, sessionKey, cwd: "/tmp", complete: true });
+    const connection = createAcpConnection();
+    const sessionUpdate = connection["__sessionUpdateMock"];
+    let runId: string | undefined;
+    const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "chat.send") {
+        runId = params?.idempotencyKey as string | undefined;
+        return {};
+      }
+      if (method === "agent.wait") {
+        return {
+          status: "error",
+          error: "boom",
+          terminalReply: { disposition: "visible", text: "final answer" },
+        };
+      }
+      return {};
+    }) as GatewayClient["request"];
+    const agent = new AcpGatewayAgent(connection, createAcpGateway(request), {
+      eventLedger,
+      sessionStore,
+    });
+    const promptPromise = promptAgent(agent, sessionId);
+    promptPromise.catch(() => {});
+
+    await vi.waitFor(() => {
+      expect(runId).toBeTypeOf("string");
+    });
+    await agent.handleGatewayEvent(
+      createChatEvent({
+        runId,
+        sessionKey,
+        seq: 1,
+        state: "delta",
+        message: { content: [{ type: "text", text: "final" }] },
+      }),
+    );
+
+    agent.handleGatewayDisconnect("1006: connection lost");
+    agent.handleGatewayReconnect();
+
+    await expect(promptPromise).rejects.toThrow("boom");
+    expect(sessionUpdate).toHaveBeenCalledWith({
+      sessionId,
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: " answer" },
+      },
+    });
+    expect(sessionUpdate).not.toHaveBeenCalledWith({
+      sessionId,
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "final answer" },
+      },
+    });
+  });
+
   it("recovers the suffix when the streamed prefix carries leading whitespace", async () => {
     const sessionId = "session-1";
     const sessionKey = "agent:main:main";

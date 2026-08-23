@@ -664,33 +664,30 @@ export class AcpTranslatorPromptStream {
     if (!this.claimPendingPrompt(pending)) {
       return;
     }
-    if (
-      result.status === "ok" ||
-      (result.status === "timeout" &&
-        result.terminalReply?.disposition === "visible" &&
-        result.terminalReply.text)
-    ) {
-      const terminalReply = result.terminalReply;
-      if (terminalReply?.disposition === "visible" && terminalReply.text) {
-        // Chat events are fire-and-forget with no replay on reconnect, so the
-        // terminal reply recovered via agent.wait is the only copy left. When
-        // a prefix already streamed before the disconnect, emit only the
-        // missing suffix; when the reply does not extend the delivered
-        // prefix, suppress it to avoid duplicating content. Streaming
-        // preserves leading whitespace (snapshots are only trimEnd'd) while
-        // the terminal reply producer trims both ends, so compare against the
-        // trimStart'd prefix — otherwise a streamed " final" fails the prefix
-        // check against terminal "final answer" and the suffix is lost.
-        const sentPrefix = (pending.sentText ?? "").trimStart();
-        if (!sentPrefix) {
-          await this.emitRecoveredChunk(pending, terminalReply.text);
-        } else if (
-          terminalReply.text.length > sentPrefix.length &&
-          terminalReply.text.startsWith(sentPrefix)
-        ) {
-          await this.emitRecoveredChunk(pending, terminalReply.text.slice(sentPrefix.length));
-        }
+    // Chat events are fire-and-forget with no replay on reconnect, so the
+    // terminal reply recovered via agent.wait is the only copy left. Replay it
+    // for every terminal status before applying that status's settlement
+    // semantics, so an error result carrying a visible reply does not lose
+    // already-produced assistant text. When a prefix already streamed before
+    // the disconnect, emit only the missing suffix; when the reply does not
+    // extend the delivered prefix, suppress it to avoid duplicating content.
+    // Streaming preserves leading whitespace (snapshots are only trimEnd'd)
+    // while the terminal reply producer trims both ends, so compare against
+    // the trimStart'd prefix — otherwise a streamed " final" fails the prefix
+    // check against terminal "final answer" and the suffix is lost.
+    const terminalReply = result.terminalReply;
+    if (terminalReply?.disposition === "visible" && terminalReply.text) {
+      const sentPrefix = (pending.sentText ?? "").trimStart();
+      if (!sentPrefix) {
+        await this.emitRecoveredChunk(pending, terminalReply.text);
+      } else if (
+        terminalReply.text.length > sentPrefix.length &&
+        terminalReply.text.startsWith(sentPrefix)
+      ) {
+        await this.emitRecoveredChunk(pending, terminalReply.text.slice(sentPrefix.length));
       }
+    }
+    if (result.status === "ok" || result.status === "timeout") {
       await this.finishPrompt(sessionId, pending, "end_turn", { claimed: true });
       return;
     }
