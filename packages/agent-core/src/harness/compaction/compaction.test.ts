@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createAssistantMessageEventStream } from "../../llm.js";
 import type { AssistantMessage, Model, StreamFn, Usage } from "../../llm.js";
 import type { AgentMessage } from "../../types.js";
+import { buildSessionContext } from "../session/session.js";
 import type { SessionTreeEntry } from "../types.js";
 import {
   calculateContextTokens,
@@ -512,6 +513,38 @@ describe("session-entry compaction budgeting", () => {
     expect(result.value.messagesToSummarize.length).toBeGreaterThan(0);
   });
 
+  it("can prepare another pass after a compaction entry when retained context is still too large", () => {
+    const entries: SessionTreeEntry[] = [
+      createMessageEntry({ role: "user", content: "first", timestamp: 1 }, 0),
+      createMessageEntry(createAssistant("answer ".repeat(1_000), createUsage(20_000), 2), 1),
+      createMessageEntry({ role: "user", content: "second", timestamp: 3 }, 2),
+      createMessageEntry(createAssistant("answer ".repeat(1_000), createUsage(20_000), 4), 3),
+      {
+        type: "compaction",
+        id: "entry-4",
+        parentId: "entry-3",
+        timestamp: new Date(5).toISOString(),
+        summary: "first pass summary",
+        firstKeptEntryId: "entry-2",
+        tokensBefore: 40_000,
+      },
+    ];
+
+    const result = prepareCompaction(entries, {
+      enabled: true,
+      reserveTokens: 16_384,
+      keepRecentTokens: 1,
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok || !result.value) {
+      throw new Error("expected second compaction pass to be prepared");
+    }
+    expect(result.value.previousSummary).toBe("first pass summary");
+    expect(result.value.firstKeptEntryId).toBe("entry-3");
+    expect(result.value.turnPrefixMessages.map((message) => message.role)).toEqual(["user"]);
+  });
+
   it("keeps reset-filtered tool rows out of later compaction input", () => {
     const entries: SessionTreeEntry[] = [
       createMessageEntry({ role: "user", content: "discarded", timestamp: 1 }, 0),
@@ -815,6 +848,87 @@ describe("generateSummary thinking options", () => {
 });
 
 describe("split-turn compaction", () => {
+  it("preserves previous summaries for prefix-only second passes", async () => {
+    const model: Model = {
+      id: "summary-model",
+      name: "Summary Model",
+      api: "test-api",
+      provider: "test-provider",
+      baseUrl: "https://example.test",
+      reasoning: false,
+      input: ["text"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 100_000,
+      maxTokens: 8_000,
+    };
+    const streamFn = vi.fn<StreamFn>(() => {
+      const stream = createAssistantMessageEventStream();
+      queueMicrotask(() => {
+        const message: AssistantMessage = {
+          role: "assistant",
+          content: [{ type: "text", text: "prefix summary" }],
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          usage: createUsage(0),
+          stopReason: "stop",
+          timestamp: 1,
+        };
+        stream.push({ type: "done", reason: "stop", message });
+        stream.end();
+      });
+      return stream;
+    });
+
+    const result = await compact(
+      {
+        firstKeptEntryId: "kept-entry",
+        messagesToSummarize: [],
+        turnPrefixMessages: [{ role: "user", content: "prefix", timestamp: 2 }],
+        isSplitTurn: true,
+        tokensBefore: 100,
+        previousSummary: "previous compacted history",
+        fileOps: createFileOps(),
+        settings: { enabled: true, reserveTokens: 1_000, keepRecentTokens: 100 },
+      },
+      model,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      streamFn,
+    );
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) {
+      throw new Error("expected compaction to succeed");
+    }
+    expect(result.value.summary).toContain("previous compacted history");
+    expect(result.value.summary).not.toContain("No prior history.");
+    expect(streamFn).toHaveBeenCalledOnce();
+
+    const replayContext = buildSessionContext([
+      createMessageEntry({ role: "user", content: "old", timestamp: 1 }, 0),
+      createMessageEntry(createAssistant("old answer", createUsage(20), 2), 1),
+      {
+        type: "compaction",
+        id: "entry-2",
+        parentId: "entry-1",
+        timestamp: new Date(3).toISOString(),
+        summary: result.value.summary,
+        firstKeptEntryId: result.value.firstKeptEntryId,
+        tokensBefore: result.value.tokensBefore,
+        details: result.value.details,
+      },
+      createMessageEntry(createAssistant("kept suffix", createUsage(10), 4), 3),
+    ]);
+    expect(replayContext.messages[0]).toMatchObject({
+      role: "compactionSummary",
+      summary: expect.stringContaining("previous compacted history"),
+    });
+  });
+
   it("serializes history and turn-prefix summaries", async () => {
     const model: Model = {
       id: "summary-model",

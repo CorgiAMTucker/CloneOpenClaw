@@ -703,11 +703,7 @@ export function prepareCompaction(
   pathEntries: SessionTreeEntry[],
   settings: CompactionSettings,
 ): Result<CompactionPreparation | undefined, CompactionError> {
-  if (
-    pathEntries.at(-1)?.type === "compaction" ||
-    pathEntries.at(-1)?.type === "reset" ||
-    pathEntries.length === 0
-  ) {
+  if (pathEntries.at(-1)?.type === "reset" || pathEntries.length === 0) {
     return ok(undefined);
   }
 
@@ -897,7 +893,7 @@ export async function compact(
           streamFn,
           runtime,
         )
-      : ok<string, CompactionError>("No prior history.");
+      : ok<string, CompactionError>(previousSummary ?? "No prior history.");
   if (!historyResult.ok) {
     return err(historyResult.error);
   }
