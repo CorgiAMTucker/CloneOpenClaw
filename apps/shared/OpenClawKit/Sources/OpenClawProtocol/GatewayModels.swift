@@ -17991,6 +17991,7 @@ public struct TerminalExitEvent: Codable, Sendable {
 
 public struct ExecApprovalPresentation: Codable, Sendable {
     public let kind: String
+    public let instanceid: String?
     public let commandtext: String
     public let commandpreview: AnyCodable?
     public let warningtext: AnyCodable?
@@ -18001,6 +18002,7 @@ public struct ExecApprovalPresentation: Codable, Sendable {
 
     public init(
         kind: String,
+        instanceid: String? = nil,
         commandtext: String,
         commandpreview: AnyCodable? = nil,
         warningtext: AnyCodable? = nil,
@@ -18010,6 +18012,7 @@ public struct ExecApprovalPresentation: Codable, Sendable {
         alloweddecisions: [ApprovalDecision])
     {
         self.kind = kind
+        self.instanceid = instanceid
         self.commandtext = commandtext
         self.commandpreview = commandpreview
         self.warningtext = warningtext
@@ -18021,6 +18024,7 @@ public struct ExecApprovalPresentation: Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case kind
+        case instanceid = "instanceId"
         case commandtext = "commandText"
         case commandpreview = "commandPreview"
         case warningtext = "warningText"
@@ -18033,6 +18037,7 @@ public struct ExecApprovalPresentation: Codable, Sendable {
 
 public struct PluginApprovalPresentation: Codable, Sendable {
     public let kind: String
+    public let instanceid: String?
     public let title: String
     public let description: String
     public let detail: String?
@@ -18044,6 +18049,7 @@ public struct PluginApprovalPresentation: Codable, Sendable {
 
     public init(
         kind: String,
+        instanceid: String? = nil,
         title: String,
         description: String,
         detail: String? = nil,
@@ -18054,6 +18060,7 @@ public struct PluginApprovalPresentation: Codable, Sendable {
         alloweddecisions: [ApprovalDecision])
     {
         self.kind = kind
+        self.instanceid = instanceid
         self.title = title
         self.description = description
         self.detail = detail
@@ -18066,6 +18073,7 @@ public struct PluginApprovalPresentation: Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case kind
+        case instanceid = "instanceId"
         case title
         case description
         case detail
@@ -18079,6 +18087,7 @@ public struct PluginApprovalPresentation: Codable, Sendable {
 
 public struct SystemAgentApprovalPresentation: Codable, Sendable {
     public let kind: String
+    public let instanceid: String?
     public let title: String
     public let description: String
     public let proposalhash: String
@@ -18087,6 +18096,7 @@ public struct SystemAgentApprovalPresentation: Codable, Sendable {
 
     public init(
         kind: String,
+        instanceid: String? = nil,
         title: String,
         description: String,
         proposalhash: String,
@@ -18094,6 +18104,7 @@ public struct SystemAgentApprovalPresentation: Codable, Sendable {
         alloweddecisions: [AnyCodable])
     {
         self.kind = kind
+        self.instanceid = instanceid
         self.title = title
         self.description = description
         self.proposalhash = proposalhash
@@ -18103,6 +18114,7 @@ public struct SystemAgentApprovalPresentation: Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case kind
+        case instanceid = "instanceId"
         case title
         case description
         case proposalhash = "proposalHash"
@@ -18117,6 +18129,7 @@ public struct PendingApprovalSnapshot: Codable, Sendable {
     public let createdatms: Int
     public let expiresatms: Int
     public let presentation: ApprovalPresentation
+    public let instanceid: String?
     public let status: String
 
     public init(
@@ -18125,6 +18138,7 @@ public struct PendingApprovalSnapshot: Codable, Sendable {
         createdatms: Int,
         expiresatms: Int,
         presentation: ApprovalPresentation,
+        instanceid: String? = nil,
         status: String)
     {
         self.id = id
@@ -18132,6 +18146,7 @@ public struct PendingApprovalSnapshot: Codable, Sendable {
         self.createdatms = createdatms
         self.expiresatms = expiresatms
         self.presentation = presentation
+        self.instanceid = instanceid
         self.status = status
     }
 
@@ -18141,6 +18156,7 @@ public struct PendingApprovalSnapshot: Codable, Sendable {
         case createdatms = "createdAtMs"
         case expiresatms = "expiresAtMs"
         case presentation
+        case instanceid = "instanceId"
         case status
     }
 }
@@ -18423,17 +18439,20 @@ public struct ApprovalHistoryResult: Codable, Sendable {
 
 public struct ApprovalResolveParams: Codable, Sendable {
     public let id: String
+    public let instanceid: String?
     public let kind: ApprovalKind
     public let decision: ApprovalDecision
     public let reviewer: [String: AnyCodable]?
 
     public init(
         id: String,
+        instanceid: String? = nil,
         kind: ApprovalKind,
         decision: ApprovalDecision,
         reviewer: [String: AnyCodable]? = nil)
     {
         self.id = id
+        self.instanceid = instanceid
         self.kind = kind
         self.decision = decision
         self.reviewer = reviewer
@@ -18441,6 +18460,7 @@ public struct ApprovalResolveParams: Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id
+        case instanceid = "instanceId"
         case kind
         case decision
         case reviewer
@@ -18833,21 +18853,25 @@ public struct ExecApprovalRequestParams: Codable, Sendable {
 
 public struct ExecApprovalResolveParams: Codable, Sendable {
     public let id: String
+    public let instanceid: String?
     public let decision: String
     public let reviewer: [String: AnyCodable]?
 
     public init(
         id: String,
+        instanceid: String? = nil,
         decision: String,
         reviewer: [String: AnyCodable]? = nil)
     {
         self.id = id
+        self.instanceid = instanceid
         self.decision = decision
         self.reviewer = reviewer
     }
 
     private enum CodingKeys: String, CodingKey {
         case id
+        case instanceid = "instanceId"
         case decision
         case reviewer
     }
@@ -19219,21 +19243,25 @@ public struct PluginApprovalRequestParams: Codable, Sendable {
 
 public struct PluginApprovalResolveParams: Codable, Sendable {
     public let id: String
+    public let instanceid: String?
     public let decision: String
     public let reviewer: [String: AnyCodable]?
 
     public init(
         id: String,
+        instanceid: String? = nil,
         decision: String,
         reviewer: [String: AnyCodable]? = nil)
     {
         self.id = id
+        self.instanceid = instanceid
         self.decision = decision
         self.reviewer = reviewer
     }
 
     private enum CodingKeys: String, CodingKey {
         case id
+        case instanceid = "instanceId"
         case decision
         case reviewer
     }
