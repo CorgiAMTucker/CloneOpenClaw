@@ -746,10 +746,11 @@ export function startGatewayConfigReloader(opts: {
     // A restart-class candidate that settles back to what this process
     // already runs must cancel the pending restart instead of re-arming it;
     // otherwise probing a setting and undoing it bounces the Gateway anyway.
-    // Identical-byte writes with a metadata signal are not reverts: they keep
-    // their restart so plugin runtime generations still get replaced.
+    // Only genuine config reverts qualify: identical-byte candidates whose
+    // changedPaths come solely from plugin install records or metadata
+    // signals are not reverts and keep their restart.
     const cancelsAsRuntimeRevert =
-      changedPaths.length > 0 &&
+      configChangedPaths.length > 0 &&
       !plan.reloadPlugins &&
       !plan.disposeMcpRuntimes &&
       diffGatewayReloadPaths(currentRuntimeCompareConfig, nextCompareConfig).length === 0;
