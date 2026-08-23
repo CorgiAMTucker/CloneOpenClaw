@@ -1628,6 +1628,36 @@ openclaw-session-discussion {
   white-space: nowrap;
 }
 
+wa-tab-group.sidebar-file-view__tabs {
+  --indicator-color: var(--accent);
+  --track-color: transparent;
+
+  display: block;
+  flex: 0 0 auto;
+  min-width: 0;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--secondary) 54%, transparent);
+}
+
+wa-tab-group.sidebar-file-view__tabs::part(tabs) {
+  gap: 14px;
+  padding: 0 12px;
+}
+
+wa-tab.sidebar-file-view__tab {
+  color: var(--muted);
+  font-size: var(--control-ui-text-sm);
+  font-weight: 600;
+}
+
+wa-tab.sidebar-file-view__tab::part(base) {
+  padding: 9px 2px 8px;
+}
+
+wa-tab.sidebar-file-view__tab[active] {
+  color: var(--text);
+}
+
 .sidebar-file-view__actions {
   display: inline-flex;
   flex: 0 0 auto;
@@ -1741,6 +1771,39 @@ openclaw-session-discussion {
   flex: 1;
   min-height: 0;
   overflow: hidden;
+}
+
+.file-view[hidden],
+.sidebar-file-preview[hidden] {
+  display: none;
+}
+
+.sidebar-file-preview {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  padding: 16px;
+  overflow: auto;
+}
+
+.sidebar-file-preview__content {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow: visible;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+
+.sidebar-file-preview__content :where(h1, h2, h3, h4, h5, h6, p, li, blockquote, details) {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.sidebar-file-preview__content :where(pre, table) {
+  max-width: 100%;
+  overflow-x: auto;
 }
 
 .file-view__mount,
