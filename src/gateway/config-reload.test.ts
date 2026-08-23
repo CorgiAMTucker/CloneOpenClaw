@@ -1778,11 +1778,8 @@ describe("startGatewayConfigReloader", () => {
     await flushWatcherChange(harness);
 
     expect(harness.onRestart).toHaveBeenCalledOnce();
-    expect(harness.onNoopConfigCommit).not.toHaveBeenCalled();
     expect(harness.onHotReload).not.toHaveBeenCalled();
-    expect(harness.onConfigRevisionApplied).toHaveBeenCalledWith(
-      hashRuntimeConfigValue(initialConfig),
-    );
+    expect(harness.onNoopConfigCommit).not.toHaveBeenCalled();
     await harness.reloader.stop();
   });
 

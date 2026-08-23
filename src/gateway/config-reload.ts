@@ -525,10 +525,7 @@ export function startGatewayConfigReloader(opts: {
         appliedRevision.defer(plan, nextConfigRevisionHash);
       },
     };
-    const configChangedPaths = diffGatewayReloadPaths(
-      currentRuntimeCompareConfig,
-      nextCompareConfig,
-    );
+    const configChangedPaths = diffGatewayReloadPaths(currentCompareConfig, nextCompareConfig);
     const configPluginInstallTimestampNoopPaths = listPluginInstallTimestampMetadataPaths(
       currentCompareConfig,
       nextCompareConfig,
@@ -746,7 +743,18 @@ export function startGatewayConfigReloader(opts: {
       await commitReloadBaseline();
       return;
     }
+    // A restart-class candidate that settles back to what this process
+    // already runs must cancel the pending restart instead of re-arming it;
+    // otherwise probing a setting and undoing it bounces the Gateway anyway.
+    const revertsToRunningRuntime =
+      diffGatewayReloadPaths(currentRuntimeCompareConfig, nextCompareConfig).length === 0;
     if (followUp.requiresRestart) {
+      if (revertsToRunningRuntime) {
+        opts.log.info("config identical to running gateway; cancelling deferred restart");
+        await commitReloadBaseline();
+        markPluginMetadataRefreshApplied();
+        return;
+      }
       const restartPlan = {
         ...plan,
         restartGateway: true,
@@ -760,6 +768,11 @@ export function startGatewayConfigReloader(opts: {
       return;
     }
     if (plan.restartGateway) {
+      if (revertsToRunningRuntime && !plan.reloadPlugins && !plan.disposeMcpRuntimes) {
+        opts.log.info("config identical to running gateway; cancelling deferred restart");
+        await commitReloadBaseline();
+        return;
+      }
       await opts.onConfigChange?.(plan, nextConfig);
       await prepareRestart(plan, nextConfig, ownership, nextSourceConfig);
       await commitReloadBaseline({ advanceRuntimeBaseline: false });
