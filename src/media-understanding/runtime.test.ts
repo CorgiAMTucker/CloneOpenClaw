@@ -205,6 +205,31 @@ describe("media-understanding runtime", () => {
     );
   });
 
+  it("falls back to the default agent directory when neither agentDir nor agentId is provided", async () => {
+    mocks.normalizeMediaAttachments.mockReturnValue([
+      { index: 0, path: "/tmp/sample.jpg", mime: "image/jpeg" },
+    ]);
+    mocks.runCapability.mockResolvedValue({
+      outputs: [],
+      decision: { capability: "image", outcome: "skipped", attachments: [] },
+    });
+
+    await runMediaUnderstandingFile({
+      capability: "image",
+      filePath: "/tmp/sample.jpg",
+      mime: "image/jpeg",
+      cfg: {
+        agents: {
+          list: [{ id: "main", default: true, agentDir: "/tmp/default-agent" }],
+        },
+      } as OpenClawConfig,
+    });
+
+    expect(mocks.runCapability).toHaveBeenCalledWith(
+      expect.objectContaining({ agentDir: "/tmp/default-agent" }),
+    );
+  });
+
   it("returns the matching capability output", async () => {
     const output: MediaUnderstandingOutput = {
       kind: "image.description",
