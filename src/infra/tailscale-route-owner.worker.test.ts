@@ -13,6 +13,28 @@ import { runTailscaleRouteOwner } from "./tailscale-route-owner.worker.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
+function spawnRouteOwnerFixture() {
+  const workerPath = fileURLToPath(new URL("./tailscale-route-owner.worker.ts", import.meta.url));
+  const fixturePath = fileURLToPath(
+    new URL("../../test/fixtures/tailscale-foreground-fixture.mjs", import.meta.url),
+  );
+  const worker = fork(
+    workerPath,
+    [
+      TAILSCALE_ROUTE_OWNER_ARG,
+      JSON.stringify({ argv: [fixturePath, "serve", "--yes", "--bg=false", "18789"] }),
+    ],
+    {
+      detached: true,
+      execArgv: ["--import", "tsx"],
+      stdio: ["ignore", "ignore", "ignore", "ipc"],
+    },
+  );
+  const messages: TailscaleRouteOwnerMessage[] = [];
+  worker.on("message", (message: TailscaleRouteOwnerMessage) => messages.push(message));
+  return { messages, worker };
+}
+
 function readProcessGroupId(pid: number): number {
   const result = spawnSync("ps", ["-p", String(pid), "-o", "pgid="], { encoding: "utf8" });
   const value = Number(result.stdout.trim());
@@ -72,26 +94,7 @@ describe("Tailscale route owner", () => {
   it.runIf(process.platform !== "win32")(
     "terminates the claim when the Gateway IPC owner disappears",
     async () => {
-      const workerPath = fileURLToPath(
-        new URL("./tailscale-route-owner.worker.ts", import.meta.url),
-      );
-      const fixturePath = fileURLToPath(
-        new URL("../../test/fixtures/tailscale-foreground-fixture.mjs", import.meta.url),
-      );
-      const worker = fork(
-        workerPath,
-        [
-          TAILSCALE_ROUTE_OWNER_ARG,
-          JSON.stringify({ argv: [fixturePath, "serve", "--yes", "--bg=false", "18789"] }),
-        ],
-        {
-          detached: true,
-          execArgv: ["--import", "tsx"],
-          stdio: ["ignore", "ignore", "ignore", "ipc"],
-        },
-      );
-      const messages: TailscaleRouteOwnerMessage[] = [];
-      worker.on("message", (message: TailscaleRouteOwnerMessage) => messages.push(message));
+      const { messages, worker } = spawnRouteOwnerFixture();
       try {
         await vi.waitFor(() => {
           expect(messages).toContainEqual({ type: "ready" });
@@ -247,6 +250,46 @@ describe("Tailscale route owner", () => {
         }
         if (claimantPid && processExists(claimantPid)) {
           process.kill(claimantPid, "SIGKILL");
+        }
+      }
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "terminates the claim before exiting on an interactive interrupt",
+    async () => {
+      const { messages, worker } = spawnRouteOwnerFixture();
+      let routePid: number | undefined;
+      try {
+        await vi.waitFor(() => {
+          expect(messages).toContainEqual({ type: "ready" });
+        });
+        const spawned = messages.find((message) => message.type === "spawned");
+        if (!spawned) {
+          throw new Error("route owner did not report its claim process");
+        }
+        routePid = spawned.pid;
+        const exit = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
+          (resolve) => {
+            worker.once("exit", (code, signal) => resolve({ code, signal }));
+          },
+        );
+        worker.kill("SIGINT");
+
+        await expect(exit).resolves.toEqual({ code: 0, signal: null });
+        await vi.waitFor(() => {
+          expect(() => process.kill(spawned.pid, 0)).toThrow();
+        });
+      } finally {
+        if (worker.exitCode === null && worker.signalCode === null) {
+          worker.kill("SIGKILL");
+        }
+        if (routePid) {
+          try {
+            process.kill(routePid, "SIGKILL");
+          } catch {
+            // Already released by the worker.
+          }
         }
       }
     },
