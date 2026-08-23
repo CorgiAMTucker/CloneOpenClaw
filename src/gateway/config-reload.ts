@@ -746,10 +746,15 @@ export function startGatewayConfigReloader(opts: {
     // A restart-class candidate that settles back to what this process
     // already runs must cancel the pending restart instead of re-arming it;
     // otherwise probing a setting and undoing it bounces the Gateway anyway.
-    const revertsToRunningRuntime =
+    // Identical-byte writes with a metadata signal are not reverts: they keep
+    // their restart so plugin runtime generations still get replaced.
+    const cancelsAsRuntimeRevert =
+      changedPaths.length > 0 &&
+      !plan.reloadPlugins &&
+      !plan.disposeMcpRuntimes &&
       diffGatewayReloadPaths(currentRuntimeCompareConfig, nextCompareConfig).length === 0;
     if (followUp.requiresRestart) {
-      if (revertsToRunningRuntime) {
+      if (cancelsAsRuntimeRevert) {
         opts.log.info("config identical to running gateway; cancelling deferred restart");
         await commitReloadBaseline();
         markPluginMetadataRefreshApplied();
@@ -768,7 +773,7 @@ export function startGatewayConfigReloader(opts: {
       return;
     }
     if (plan.restartGateway) {
-      if (revertsToRunningRuntime && !plan.reloadPlugins && !plan.disposeMcpRuntimes) {
+      if (cancelsAsRuntimeRevert) {
         opts.log.info("config identical to running gateway; cancelling deferred restart");
         await commitReloadBaseline();
         return;
