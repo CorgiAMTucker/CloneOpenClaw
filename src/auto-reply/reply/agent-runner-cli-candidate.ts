@@ -38,6 +38,7 @@ import { buildCommandOutputFromToolResultEvent } from "./agent-runner-command-ou
 import type { AgentTurnParams } from "./agent-runner-execution.types.js";
 import type { createAgentTurnPresentation } from "./agent-runner-presentation.js";
 import type { AgentTurnTimingTracker } from "./agent-runner-turn-timing.js";
+import { buildReplyRouteSessionCtx, buildThreadingToolContext } from "./agent-runner-utils.js";
 import { shouldBridgeCliPreambleEvents } from "./get-reply.types.js";
 import { hasInboundAudio } from "./inbound-media.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
@@ -145,6 +146,18 @@ export async function runCliFallbackCandidate(params: {
     ? turn.sessionCtx.ReplyToId
     : (turn.sessionCtx.MessageSidFull ?? turn.sessionCtx.MessageSid);
   const commandDetailsVisible = turn.resolvedVerboseLevel === "full";
+  // Resolve the routable delivery target the same way the embedded path does so
+  // the per-turn send ledger keys the current-source send on the same peer that
+  // conversations_send uses. currentChannelId keeps its existing native semantics.
+  const cliCurrentMessagingTarget = buildThreadingToolContext({
+    sessionCtx: buildReplyRouteSessionCtx({
+      sessionCtx: turn.sessionCtx,
+      replyRoute: turn.followupRun,
+      run: turn.followupRun.run,
+    }),
+    config: params.runtimeConfig,
+    hasRepliedRef: turn.opts?.hasRepliedRef,
+  }).currentMessagingTarget;
   const cliToolSummaryTracker = createCliToolSummaryTracker({
     detailMode: turn.toolProgressDetail,
     commandDetailsVisible,
@@ -436,6 +449,7 @@ export async function runCliFallbackCandidate(params: {
             clientCaps: turn.followupRun.run.clientCaps,
             currentChannelId:
               turn.followupRun.originatingTo ?? turn.sessionCtx.OriginatingTo ?? turn.sessionCtx.To,
+            currentMessagingTarget: cliCurrentMessagingTarget,
             senderId: turn.followupRun.run.senderId,
             senderName: turn.followupRun.run.senderName,
             senderUsername: turn.followupRun.run.senderUsername,
