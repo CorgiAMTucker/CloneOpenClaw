@@ -575,6 +575,10 @@ export function startGatewayConfigReloader(opts: {
       options: {
         runtimeApplied?: boolean;
         publishSource?: () => Promise<() => Promise<void>>;
+        // Restart-deferred candidates do not apply to this process's runtime,
+        // so they must not move the runtime diff baseline. Otherwise an exact
+        // revert would plan reverse work against a config we never ran.
+        advanceRuntimeBaseline?: boolean;
       } = {},
     ) => {
       assertCurrent();
@@ -644,6 +648,10 @@ export function startGatewayConfigReloader(opts: {
         }
         currentConfig = committedRuntimeConfig ?? nextConfig;
         currentCompareConfig = nextCompareConfig;
+        if (options.advanceRuntimeBaseline !== false) {
+          // Runtime adopted this snapshot; later candidates diff against it.
+          currentRuntimeCompareConfig = nextCompareConfig;
+        }
         currentReapplyRuntimeOverlays = ownership.reapplyRuntimeOverlays;
         currentRuntimeRefresh = ownership.runtimeRefresh;
         currentPluginInstallRecords = nextPluginInstallRecords;
@@ -746,7 +754,7 @@ export function startGatewayConfigReloader(opts: {
       };
       await opts.onConfigChange?.(restartPlan, nextConfig);
       await prepareRestart(restartPlan, nextConfig, ownership, nextSourceConfig);
-      await commitReloadBaseline();
+      await commitReloadBaseline({ advanceRuntimeBaseline: false });
       // The accepted restart owns snapshot republication at next startup.
       markPluginMetadataRefreshApplied();
       return;
@@ -754,7 +762,7 @@ export function startGatewayConfigReloader(opts: {
     if (plan.restartGateway) {
       await opts.onConfigChange?.(plan, nextConfig);
       await prepareRestart(plan, nextConfig, ownership, nextSourceConfig);
-      await commitReloadBaseline();
+      await commitReloadBaseline({ advanceRuntimeBaseline: false });
       markPluginMetadataRefreshApplied();
       return;
     }
