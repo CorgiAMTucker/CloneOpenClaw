@@ -450,7 +450,7 @@ describe("google video generation provider", () => {
     });
 
     const capturedResponses: Response[] = [];
-    const canceledBodies: ReadableStream<Uint8Array>[] = [];
+    const canceledBodies = new Set<ReadableStream<Uint8Array>>();
     const fetchMock = vi.fn(async () => {
       const body = new ReadableStream<Uint8Array>({
         start(controller) {
@@ -468,7 +468,7 @@ describe("google video generation provider", () => {
       }
       const cancel = responseBody.cancel.bind(responseBody);
       vi.spyOn(responseBody, "cancel").mockImplementation((reason) => {
-        canceledBodies.push(responseBody);
+        canceledBodies.add(responseBody);
         return cancel(reason);
       });
       return response;
@@ -487,8 +487,7 @@ describe("google video generation provider", () => {
       ).rejects.toThrow("Failed to download Google generated video: 503 Service Unavailable");
 
       expect(fetchMock).toHaveBeenCalledTimes(2);
-      expect(canceledBodies).toHaveLength(2);
-      expect(canceledBodies[0]).not.toBe(canceledBodies[1]);
+      expect(canceledBodies.size).toBe(2);
     } finally {
       await Promise.all(
         capturedResponses.map(async (response) => {

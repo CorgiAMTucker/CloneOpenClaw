@@ -1049,6 +1049,7 @@ function createRawOllamaStreamFn(
           auditContext: "ollama-stream.chat",
         });
 
+        let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
         try {
           await notifyProviderHttpResponse({ options, response, model });
           if (!response.ok) {
@@ -1065,7 +1066,7 @@ function createRawOllamaStreamFn(
             throw new Error("Ollama API returned empty response body");
           }
 
-          const reader = response.body.getReader();
+          reader = response.body.getReader();
           let accumulatedRawContent = "";
           let accumulatedVisibleContent = "";
           let accumulatedThinking = "";
@@ -1355,6 +1356,11 @@ function createRawOllamaStreamFn(
             message: assistantMessage,
           });
         } finally {
+          if (reader) {
+            // Guard release cannot cancel the body while this reader owns its lock.
+            void reader.cancel().catch(() => undefined);
+            reader.releaseLock();
+          }
           await release();
         }
       } catch (err) {

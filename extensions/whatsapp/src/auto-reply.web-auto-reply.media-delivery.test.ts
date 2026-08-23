@@ -146,16 +146,10 @@ describe("web auto-reply media delivery", () => {
   }
 
   function fetchResponse(body: Buffer | null, mime: string, status = 200): Response {
-    return {
-      ok: status < 400,
-      body: body ? true : null,
-      arrayBuffer: async () =>
-        body
-          ? body.buffer.slice(body.byteOffset, body.byteOffset + body.length)
-          : new ArrayBuffer(0),
-      headers: new Headers({ "content-type": mime }),
+    return new Response(body ? new Uint8Array(body) : null, {
+      headers: { "content-type": mime },
       status,
-    } as unknown as Response;
+    });
   }
 
   function mockFetchMediaBuffer(buffer: Buffer, mime: string) {

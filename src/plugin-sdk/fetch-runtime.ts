@@ -29,6 +29,10 @@ export { withTrustedEnvProxyGuardedFetchMode } from "../infra/net/fetch-guard.js
 const NULL_BODY_STATUSES = new Set([101, 103, 204, 205, 304]);
 
 export function responseWithRelease(response: Response, release: () => Promise<void>): Response {
+  const reader =
+    response.body && !NULL_BODY_STATUSES.has(response.status)
+      ? response.body.getReader()
+      : undefined;
   let released = false;
   // Upstream cancellation closes pending reads before its async cleanup settles.
   // Coordinate both paths so neither can release the transport early.
@@ -38,15 +42,18 @@ export function responseWithRelease(response: Response, release: () => Promise<v
       return;
     }
     released = true;
-    await release();
+    // Guard cleanup may cancel the original body, so drop this wrapper's reader
+    // lock first or a failed upstream cancellation can leave the body unreachable.
+    try {
+      reader?.releaseLock();
+    } finally {
+      await release();
+    }
   };
-
-  if (!response.body || NULL_BODY_STATUSES.has(response.status)) {
+  if (!reader) {
     void releaseOnce();
     return response;
   }
-
-  const reader = response.body.getReader();
   const body = new ReadableStream<Uint8Array>({
     async pull(controller) {
       try {

@@ -105,6 +105,10 @@ export type GuardedFetchOptions = {
 export type GuardedFetchResult = {
   response: Response;
   finalUrl: string;
+  /**
+   * Releases the guarded transport and starts best-effort cancellation of an unread body.
+   * A caller-held reader must cancel unread data and release its lock before this runs.
+   */
   release: () => Promise<void>;
   refreshTimeout?: () => void;
   dispatcherReused?: boolean;
@@ -524,11 +528,13 @@ async function fetchWithSsrFGuardInternal(
   });
 
   let finished = false;
-  const finishRequest = async (releaseDispatcher?: () => Promise<void>) => {
+  const finishRequest = async (response?: Response, releaseDispatcher?: () => Promise<void>) => {
     if (finished) {
       return;
     }
     finished = true;
+    // Reader owners must cancel and unlock first; a locked body rejects stream-level cancellation.
+    void response?.body?.cancel().catch(() => undefined);
     cleanup();
     await releaseDispatcher?.();
   };
@@ -765,7 +771,8 @@ async function fetchWithSsrFGuardInternal(
           throw new Error("Redirect loop detected");
         }
         visited.add(nextVisitKey);
-        await response.body?.cancel().catch(() => undefined);
+        // Debug capture can tee the body, so cancellation must not delay dispatcher release.
+        void response.body?.cancel().catch(() => undefined);
         activeResponse = undefined;
         await releaseDispatcher();
         currentUrl = nextUrl;
@@ -775,7 +782,7 @@ async function fetchWithSsrFGuardInternal(
       return {
         response,
         finalUrl: currentUrl,
-        release: async () => finishRequest(releaseDispatcher),
+        release: async () => finishRequest(response, releaseDispatcher),
         refreshTimeout: refresh,
         dispatcherReused: dispatcherLease?.reused,
       };
@@ -786,8 +793,7 @@ async function fetchWithSsrFGuardInternal(
           `security: blocked URL fetch (${context}) targetOrigin=${parsedUrl.origin} reason=${err.message}`,
         );
       }
-      await activeResponse?.body?.cancel().catch(() => undefined);
-      await finishRequest(releaseDispatcher);
+      await finishRequest(activeResponse, releaseDispatcher);
       throw err;
     }
   }

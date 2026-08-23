@@ -88,7 +88,6 @@ describe("plugin SDK fetch runtime", () => {
   it("awaits upstream cancellation before release", async () => {
     const pullStarted = createDeferred();
     const cancelGate = createDeferred();
-    const release = vi.fn(async () => {});
     const reason = new Error("consumer stopped");
     const upstreamCancel = vi.fn(async () => {
       await cancelGate.promise;
@@ -101,6 +100,10 @@ describe("plugin SDK fetch runtime", () => {
         cancel: upstreamCancel,
       }),
     );
+    const locksSeenByRelease: boolean[] = [];
+    const release = vi.fn(async () => {
+      locksSeenByRelease.push(response.body?.locked ?? false);
+    });
     const wrapped = responseWithRelease(response, release);
     const reader = wrapped.body?.getReader();
     if (!reader) {
@@ -120,5 +123,41 @@ describe("plugin SDK fetch runtime", () => {
     await cancellation;
     await expect(read).resolves.toEqual({ done: true, value: undefined });
     expect(release).toHaveBeenCalledTimes(1);
+    expect(locksSeenByRelease).toEqual([false]);
+  });
+
+  it("unlocks the upstream body before release when cancellation fails", async () => {
+    const pullStarted = createDeferred();
+    const reason = new Error("consumer stopped");
+    const upstreamCancel = vi.fn(async () => {
+      throw new Error("source cancellation failed");
+    });
+    const response = new Response(
+      new ReadableStream<Uint8Array>({
+        pull() {
+          pullStarted.resolve();
+        },
+        cancel: upstreamCancel,
+      }),
+    );
+    const locksSeenByRelease: boolean[] = [];
+    const release = vi.fn(async () => {
+      locksSeenByRelease.push(response.body?.locked ?? false);
+    });
+    const wrapped = responseWithRelease(response, release);
+    const reader = wrapped.body?.getReader();
+    if (!reader) {
+      throw new Error("expected wrapped response body");
+    }
+    const read = reader.read();
+    await pullStarted.promise;
+
+    await expect(reader.cancel(reason)).resolves.toBeUndefined();
+    await expect(read).resolves.toEqual({ done: true, value: undefined });
+
+    expect(upstreamCancel).toHaveBeenCalledExactlyOnceWith(reason);
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(locksSeenByRelease).toEqual([false]);
+    expect(response.body?.locked).toBe(false);
   });
 });

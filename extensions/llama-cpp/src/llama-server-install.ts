@@ -158,6 +158,9 @@ export async function downloadVerifiedFile(params: {
           params.onProgress?.({ downloadedSize, totalSize, bytesPerSecond: rollingBytesPerSecond });
         }
       } finally {
+        // Guard release cannot cancel the body while this reader owns its lock.
+        void reader.cancel().catch(() => undefined);
+        reader.releaseLock();
         await handle.close();
       }
       if (params.expectedSize && downloadedSize !== params.expectedSize) {

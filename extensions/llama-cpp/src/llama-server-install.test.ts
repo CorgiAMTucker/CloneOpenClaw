@@ -33,15 +33,16 @@ async function createDestination(): Promise<{ destination: string; root: string 
   return { destination: path.join(root, "model.gguf"), root };
 }
 
-function mockDownload(payload: Buffer): ReturnType<typeof vi.fn> {
+function mockDownload(payload: Buffer): { release: ReturnType<typeof vi.fn>; response: Response } {
   const release = vi.fn();
+  const response = new Response(new Uint8Array(payload), {
+    headers: { "content-length": String(payload.byteLength) },
+  });
   mocks.fetchWithSsrFGuard.mockResolvedValue({
-    response: new Response(new Uint8Array(payload), {
-      headers: { "content-length": String(payload.byteLength) },
-    }),
+    response,
     release,
   });
-  return release;
+  return { release, response };
 }
 
 function injectFileHandle(customize: (handle: FileHandle) => void): void {
@@ -74,7 +75,7 @@ describe("downloadVerifiedFile", () => {
   it("persists complete chunks before reporting progress under positive short writes", async () => {
     const payload = Buffer.from("short writes must not truncate verified downloads");
     const { destination, root } = await createDestination();
-    const release = mockDownload(payload);
+    const { release, response } = mockDownload(payload);
     const onProgress = vi.fn();
     const writes: number[] = [];
     injectFileHandle((handle) => {
@@ -121,13 +122,14 @@ describe("downloadVerifiedFile", () => {
       expect(published.mode & 0o777).toBe(0o600);
     }
     expect(release).toHaveBeenCalledOnce();
+    expect(response.body?.locked).toBe(false);
     expect(await fs.readdir(root)).toEqual(["model.gguf"]);
   });
 
   it("keeps the destination absent and removes the partial file after a write failure", async () => {
     const payload = Buffer.from("a download that cannot be persisted");
     const { destination, root } = await createDestination();
-    const release = mockDownload(payload);
+    const { release, response } = mockDownload(payload);
     injectFileHandle((handle) => {
       handle.write = vi.fn(async () => {
         throw new Error("injected write failure");
@@ -146,5 +148,6 @@ describe("downloadVerifiedFile", () => {
     await expect(fs.stat(destination)).rejects.toMatchObject({ code: "ENOENT" });
     expect(await fs.readdir(root)).toEqual([]);
     expect(release).toHaveBeenCalledOnce();
+    expect(response.body?.locked).toBe(false);
   });
 });

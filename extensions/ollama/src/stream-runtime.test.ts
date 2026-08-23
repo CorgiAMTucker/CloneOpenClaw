@@ -2738,6 +2738,25 @@ describe("createOllamaStreamFn streaming events", () => {
 });
 
 describe("createOllamaStreamFn", () => {
+  it("unlocks the guarded response reader before release", async () => {
+    const response = new Response(
+      '{"model":"m","created_at":"t","message":{"role":"assistant","content":"ok"},"done":true}\n',
+      { status: 200, headers: { "Content-Type": "application/x-ndjson" } },
+    );
+    let lockedWhenReleased: boolean | undefined;
+    const release = vi.fn(async () => {
+      lockedWhenReleased = response.body?.locked;
+    });
+    fetchWithSsrFGuardMock.mockResolvedValueOnce({ response, release });
+
+    const stream = await createOllamaTestStream({ baseUrl: "http://ollama-host:11434" });
+    await collectStreamEvents(stream);
+
+    expect(release).toHaveBeenCalledOnce();
+    expect(lockedWhenReleased).toBe(false);
+    expect(response.body?.locked).toBe(false);
+  });
+
   it("normalizes /v1 baseUrl and maps maxTokens + signal", async () => {
     const signal = new AbortController().signal;
     await expectSuccessfulOllamaRequest(
