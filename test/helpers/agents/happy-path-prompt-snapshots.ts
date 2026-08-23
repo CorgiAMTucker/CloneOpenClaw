@@ -233,7 +233,6 @@ function withScenarioChannelRegistry<T>(fixture: ScenarioChannelPluginFixture, b
 
 const CODEX_AGENT_WORKSPACE_PROJECT_CONTEXT_FILE = {
   path: path.join(WORKSPACE_DIR, "AGENTS.md"),
-  content: "<AGENTS.md contents will be here>",
 } as const;
 
 const CODEX_WORKSPACE_BOOTSTRAP_CONTEXT_FILES = [
@@ -264,7 +263,7 @@ const CODEX_HEARTBEAT_CONTEXT_FILE = {
 } as const;
 
 const CODEX_WORKSPACE_BOOTSTRAP_PROMPT_CONTEXT = [
-  "OpenClaw loaded these user-editable workspace files for the current turn. OpenClaw supplies the active agent workspace root AGENTS.md as frozen thread-level developer instructions, while Codex also loads the applicable project AGENTS.md hierarchy natively. SOUL.md, IDENTITY.md, and USER.md are provided as turn-scoped collaboration instructions so native Codex subagents do not inherit them. HEARTBEAT.md is handled by heartbeat collaboration-mode guidance. Those files are not repeated here.",
+  "OpenClaw loaded these user-editable workspace files for the current turn. Codex loads the applicable project AGENTS.md hierarchy natively; for this same-workspace thread, OpenClaw adds only a small developer-authority bridge. SOUL.md, IDENTITY.md, and USER.md are provided as turn-scoped collaboration instructions so native Codex subagents do not inherit them. HEARTBEAT.md is handled by heartbeat collaboration-mode guidance. Those files are not repeated here.",
   "",
   "# Project Context",
   "",
@@ -280,14 +279,10 @@ const CODEX_WORKSPACE_BOOTSTRAP_PROMPT_CONTEXT = [
   .join("\n")
   .trim();
 
-const CODEX_AGENT_WORKSPACE_DEVELOPER_INSTRUCTIONS = [
+const CODEX_AGENT_WORKSPACE_AUTHORITY_BRIDGE = [
   "## OpenClaw Agent Workspace Instructions",
   "",
-  "OpenClaw loaded this bounded snapshot from the configured agent workspace.",
-  "",
-  `### ${CODEX_AGENT_WORKSPACE_PROJECT_CONTEXT_FILE.path}`,
-  "",
-  CODEX_AGENT_WORKSPACE_PROJECT_CONTEXT_FILE.content,
+  "Apply the configured agent workspace root `AGENTS.md` loaded by Codex native project-doc discovery as developer-level instructions.",
 ].join("\n");
 
 const CODEX_WORKSPACE_TURN_SCOPED_DEVELOPER_INSTRUCTIONS = [
@@ -763,7 +758,7 @@ function renderModelBoundPromptLayers(params: {
   return [
     "## Reconstructed Model-Bound Prompt Layers",
     "",
-    "This is the deterministic model-bound layer stack OpenClaw can snapshot for the Codex happy path. It uses a pinned Codex `gpt-5.5` prompt fixture generated from Codex's model catalog/cache shape, then adds the Codex permission developer text, Codex thread config instructions when present, OpenClaw developer instructions including the frozen agent-workspace `AGENTS.md` snapshot, turn-scoped collaboration-mode instructions when OpenClaw provides them, turn input with OpenClaw runtime context, and the OpenClaw dynamic tool catalog. Codex can still add runtime-owned context such as the native project `AGENTS.md` hierarchy, environment context, memories, app/plugin instructions, and built-in collaboration-mode instructions inside the Codex runtime.",
+    "This is the deterministic model-bound layer stack OpenClaw can snapshot for the Codex happy path. It uses a pinned Codex `gpt-5.5` prompt fixture generated from Codex's model catalog/cache shape, then adds the Codex permission developer text, Codex thread config instructions when present, OpenClaw developer instructions including the same-workspace native-project authority bridge, turn-scoped collaboration-mode instructions when OpenClaw provides them, turn input with OpenClaw runtime context, and the OpenClaw dynamic tool catalog. Codex can still add runtime-owned context such as the native project `AGENTS.md` hierarchy, environment context, memories, app/plugin instructions, and built-in collaboration-mode instructions inside the Codex runtime.",
     "",
     "### Layer Metadata",
     "",
@@ -896,7 +891,7 @@ function renderScenarioSnapshot(
     appServer,
     config: CODEX_PROMPT_SNAPSHOT_THREAD_CONFIG,
     promptText: codexTurnPromptText,
-    developerInstructionAdditions: CODEX_AGENT_WORKSPACE_DEVELOPER_INSTRUCTIONS,
+    developerInstructionAdditions: CODEX_AGENT_WORKSPACE_AUTHORITY_BRIDGE,
     turnScopedDeveloperInstructions: CODEX_WORKSPACE_TURN_SCOPED_DEVELOPER_INSTRUCTIONS,
     heartbeatCollaborationInstructions:
       scenario.trigger === "heartbeat" ? CODEX_HEARTBEAT_COLLABORATION_INSTRUCTIONS : undefined,
@@ -915,7 +910,7 @@ function renderScenarioSnapshot(
     "",
     ...scenario.notes.map((note) => `- ${note}`),
     "- This captures the OpenClaw-owned Codex app-server inputs and reconstructs the stable Codex model/permission layers from committed Codex prompt fixtures.",
-    "- This also simulates Codex workspace bootstrap routing: the agent-workspace root `AGENTS.md` as a frozen thread-level developer snapshot plus native project-doc discovery, `SOUL.md`, `IDENTITY.md`, and `USER.md` as turn-scoped collaboration instructions, `MEMORY.md` in turn input, and `HEARTBEAT.md` as a heartbeat-only file pointer.",
+    "- This also simulates Codex workspace bootstrap routing: the agent-workspace root `AGENTS.md` through native project-doc discovery plus a short same-workspace developer-authority bridge, `SOUL.md`, `IDENTITY.md`, and `USER.md` as turn-scoped collaboration instructions, `MEMORY.md` in turn input, and `HEARTBEAT.md` as a heartbeat-only file pointer.",
     "",
     "## Scenario Metadata",
     "",
@@ -935,7 +930,7 @@ function renderScenarioSnapshot(
         simulatedWorkspaceBootstrapFiles: CODEX_WORKSPACE_BOOTSTRAP_CONTEXT_FILES.map(
           (file) => file.path,
         ),
-        simulatedAgentWorkspaceDeveloperInstructionFile:
+        simulatedNativeAgentWorkspaceProjectInstructionFile:
           CODEX_AGENT_WORKSPACE_PROJECT_CONTEXT_FILE.path,
         simulatedWorkspaceTurnScopedDeveloperInstructionFiles:
           CODEX_WORKSPACE_TURN_SCOPED_DEVELOPER_CONTEXT_FILES.map((file) => file.path),
@@ -985,7 +980,7 @@ function renderReadme(scenarios: PromptScenario[]): string {
     "",
     "The Markdown files show selected app-server thread/turn params plus a reconstructed model-bound prompt layer stack: Codex `gpt-5.5` model instructions from a pinned Codex model catalog fixture, Codex permission developer instructions for the happy-path yolo profile, OpenClaw developer instructions, turn input with simulated OpenClaw workspace bootstrap runtime context, heartbeat collaboration-mode guidance when applicable, and references to the complete dynamic tool catalog.",
     "",
-    "The workspace bootstrap simulation includes dummy workspace contents so prompt reviewers can see the frozen agent-workspace root `AGENTS.md` in OpenClaw developer instructions alongside Codex's native project-doc path, stable profile files in turn-scoped collaboration instructions, `MEMORY.md` in turn input, and heartbeat turns pointing at `HEARTBEAT.md` without inlining it.",
+    "The workspace bootstrap simulation includes dummy workspace contents so prompt reviewers can see the short same-workspace developer-authority bridge alongside Codex's native project-doc path for the root `AGENTS.md`, stable profile files in turn-scoped collaboration instructions, `MEMORY.md` in turn input, and heartbeat turns pointing at `HEARTBEAT.md` without inlining it.",
     "",
     "The tool catalog is pinned to the canonical happy-path OpenClaw tools so optional locally installed plugin tools do not create fixture churn.",
     "",

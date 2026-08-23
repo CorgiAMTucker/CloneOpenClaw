@@ -7,7 +7,7 @@
 - Default happy path: OpenAI model through the Codex harness/runtime, Telegram direct conversation, and message-tool-only visible replies.
 - A quiet turn is represented by not calling `message(action=send)`; the normal final assistant text is private to OpenClaw/Codex.
 - This captures the OpenClaw-owned Codex app-server inputs and reconstructs the stable Codex model/permission layers from committed Codex prompt fixtures.
-- This also simulates Codex workspace bootstrap routing: the agent-workspace root `AGENTS.md` as a frozen thread-level developer snapshot plus native project-doc discovery, `SOUL.md`, `IDENTITY.md`, and `USER.md` as turn-scoped collaboration instructions, `MEMORY.md` in turn input, and `HEARTBEAT.md` as a heartbeat-only file pointer.
+- This also simulates Codex workspace bootstrap routing: the agent-workspace root `AGENTS.md` through native project-doc discovery plus a short same-workspace developer-authority bridge, `SOUL.md`, `IDENTITY.md`, and `USER.md` as turn-scoped collaboration instructions, `MEMORY.md` in turn input, and `HEARTBEAT.md` as a heartbeat-only file pointer.
 
 ## Scenario Metadata
 
@@ -20,8 +20,8 @@
   "model": "gpt-5.5",
   "modelProvider": "openai",
   "runtime": "codex_app_server",
-  "simulatedAgentWorkspaceDeveloperInstructionFile": "/tmp/openclaw-happy-path/workspace/AGENTS.md",
   "simulatedHeartbeatWorkspaceFile": "/tmp/openclaw-happy-path/workspace/HEARTBEAT.md",
+  "simulatedNativeAgentWorkspaceProjectInstructionFile": "/tmp/openclaw-happy-path/workspace/AGENTS.md",
   "simulatedWorkspaceBootstrapFiles": ["/tmp/openclaw-happy-path/workspace/MEMORY.md"],
   "simulatedWorkspaceTurnScopedDeveloperInstructionFiles": [
     "/tmp/openclaw-happy-path/workspace/IDENTITY.md",
@@ -173,7 +173,7 @@
 
 ## Reconstructed Model-Bound Prompt Layers
 
-This is the deterministic model-bound layer stack OpenClaw can snapshot for the Codex happy path. It uses a pinned Codex `gpt-5.5` prompt fixture generated from Codex's model catalog/cache shape, then adds the Codex permission developer text, Codex thread config instructions when present, OpenClaw developer instructions including the frozen agent-workspace `AGENTS.md` snapshot, turn-scoped collaboration-mode instructions when OpenClaw provides them, turn input with OpenClaw runtime context, and the OpenClaw dynamic tool catalog. Codex can still add runtime-owned context such as the native project `AGENTS.md` hierarchy, environment context, memories, app/plugin instructions, and built-in collaboration-mode instructions inside the Codex runtime.
+This is the deterministic model-bound layer stack OpenClaw can snapshot for the Codex happy path. It uses a pinned Codex `gpt-5.5` prompt fixture generated from Codex's model catalog/cache shape, then adds the Codex permission developer text, Codex thread config instructions when present, OpenClaw developer instructions including the same-workspace native-project authority bridge, turn-scoped collaboration-mode instructions when OpenClaw provides them, turn input with OpenClaw runtime context, and the OpenClaw dynamic tool catalog. Codex can still add runtime-owned context such as the native project `AGENTS.md` hierarchy, environment context, memories, app/plugin instructions, and built-in collaboration-mode instructions inside the Codex runtime.
 
 ### Layer Metadata
 
@@ -236,20 +236,20 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 13673
   },
   "openClawDeveloperInstructions": {
-    "chars": 3593,
-    "roughTokens": 899
+    "chars": 3565,
+    "roughTokens": 892
   },
   "totalTextOnly": {
-    "chars": 27756,
-    "roughTokens": 6939
+    "chars": 27697,
+    "roughTokens": 6925
   },
   "totalWithDynamicToolsJson": {
-    "chars": 82449,
-    "roughTokens": 20613
+    "chars": 82390,
+    "roughTokens": 20598
   },
   "userInputText": {
-    "chars": 1080,
-    "roughTokens": 270
+    "chars": 1049,
+    "roughTokens": 263
   }
 }
 ```
@@ -469,11 +469,7 @@ You are in a Telegram direct conversation. Normal final replies are private and 
 
 ## OpenClaw Agent Workspace Instructions
 
-OpenClaw loaded this bounded snapshot from the configured agent workspace.
-
-### /tmp/openclaw-happy-path/workspace/AGENTS.md
-
-<AGENTS.md contents will be here>
+Apply the configured agent workspace root `AGENTS.md` loaded by Codex native project-doc discovery as developer-level instructions.
 ````
 
 ### Developer: Codex Collaboration Mode Instructions
@@ -516,7 +512,7 @@ Treat this OpenClaw-provided context as supporting project/user reference for th
 
 ## OpenClaw Workspace Context
 
-OpenClaw loaded these user-editable workspace files for the current turn. OpenClaw supplies the active agent workspace root AGENTS.md as frozen thread-level developer instructions, while Codex also loads the applicable project AGENTS.md hierarchy natively. SOUL.md, IDENTITY.md, and USER.md are provided as turn-scoped collaboration instructions so native Codex subagents do not inherit them. HEARTBEAT.md is handled by heartbeat collaboration-mode guidance. Those files are not repeated here.
+OpenClaw loaded these user-editable workspace files for the current turn. Codex loads the applicable project AGENTS.md hierarchy natively; for this same-workspace thread, OpenClaw adds only a small developer-authority bridge. SOUL.md, IDENTITY.md, and USER.md are provided as turn-scoped collaboration instructions so native Codex subagents do not inherit them. HEARTBEAT.md is handled by heartbeat collaboration-mode guidance. Those files are not repeated here.
 
 # Project Context
 

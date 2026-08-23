@@ -10,7 +10,7 @@ These fixtures capture the default OpenAI/Codex happy path for prompt review:
 
 The Markdown files show selected app-server thread/turn params plus a reconstructed model-bound prompt layer stack: Codex `gpt-5.5` model instructions from a pinned Codex model catalog fixture, Codex permission developer instructions for the happy-path yolo profile, OpenClaw developer instructions, turn input with simulated OpenClaw workspace bootstrap runtime context, heartbeat collaboration-mode guidance when applicable, and references to the complete dynamic tool catalog.
 
-The workspace bootstrap simulation includes dummy workspace contents so prompt reviewers can see the frozen agent-workspace root `AGENTS.md` in OpenClaw developer instructions alongside Codex's native project-doc path, stable profile files in turn-scoped collaboration instructions, `MEMORY.md` in turn input, and heartbeat turns pointing at `HEARTBEAT.md` without inlining it.
+The workspace bootstrap simulation includes dummy workspace contents so prompt reviewers can see the short same-workspace developer-authority bridge alongside Codex's native project-doc path for the root `AGENTS.md`, stable profile files in turn-scoped collaboration instructions, `MEMORY.md` in turn input, and heartbeat turns pointing at `HEARTBEAT.md` without inlining it.
 
 The tool catalog is pinned to the canonical happy-path OpenClaw tools so optional locally installed plugin tools do not create fixture churn.
 
