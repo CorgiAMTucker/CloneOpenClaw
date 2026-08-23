@@ -4468,7 +4468,9 @@ describe("runCodexAppServerAttempt", () => {
   ])("keeps $name out of Codex heartbeat context", async ({ contents }) => {
     const { sessionFile, workspaceDir } = createRunPaths();
     const heartbeatPath = path.join(workspaceDir, "HEARTBEAT.md");
+    const agentGuidance = "Follow lightweight heartbeat AGENTS guidance.";
     await fs.mkdir(workspaceDir, { recursive: true });
+    await fs.writeFile(path.join(workspaceDir, "AGENTS.md"), agentGuidance);
     await fs.writeFile(heartbeatPath, contents);
     const harness = createStartedThreadHarness();
     const params = createParams(sessionFile, workspaceDir);
@@ -4495,6 +4497,7 @@ describe("runCodexAppServerAttempt", () => {
     };
     const collaborationInstructions =
       turnStartParams.collaborationMode?.settings?.developer_instructions ?? "";
+    expect(threadStartParams.developerInstructions ?? "").not.toContain(agentGuidance);
     expect(collaborationInstructions).toContain("This is an OpenClaw heartbeat turn");
     expect(collaborationInstructions).not.toContain("HEARTBEAT.md exists");
     expect(collaborationInstructions).not.toContain(heartbeatPath);
@@ -4504,6 +4507,9 @@ describe("runCodexAppServerAttempt", () => {
       expect(turnStartParams.input?.[0]?.text ?? "").not.toContain(legacyContent);
       expect(collaborationInstructions).not.toContain(legacyContent);
     }
+    const binding = await readCodexAppServerBinding(sessionFile);
+    expect(binding).toMatchObject({ threadId: "thread-1" });
+    expect(binding).not.toHaveProperty("agentWorkspaceDeveloperInstructions");
   });
   it("keeps lightweight cron Codex turns out of OpenClaw bootstrap context", async () => {
     const { sessionFile, workspaceDir } = createRunPaths();
