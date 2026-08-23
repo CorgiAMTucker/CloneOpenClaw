@@ -107,8 +107,8 @@ suite.define(() => {
         });
       }
 
-      await page.locator(".chat-image-frame").hover();
-      const downloadButton = page.getByRole("button", { name: "Download image" });
+      await page.locator(".chat-assistant-attachment-card--image").hover();
+      const downloadButton = page.locator(".chat-assistant-attachment-card__download");
       await expect
         .poll(() =>
           downloadButton.evaluate((button) => {
@@ -132,7 +132,7 @@ suite.define(() => {
       await downloadButton.click();
       expect((await download).suggestedFilename()).toBe("Ticketed generated image.png");
 
-      await page.getByRole("button", { name: "Copy image" }).click();
+      await page.locator(".chat-assistant-attachment-card__copy").click();
       await expect
         .poll(() =>
           page.evaluate(
@@ -141,11 +141,8 @@ suite.define(() => {
           ),
         )
         .toEqual({ size: imageBytes.byteLength, type: "image/png" });
-      await expect
-        .poll(() => page.locator("openclaw-toast-host").textContent())
-        .toContain("Copied!");
 
-      await page.locator('.chat-image-action[title="Open original"]').click();
+      await page.locator(".chat-assistant-attachment-card__expand").click();
       await page
         .getByRole("dialog", { name: "Image preview: Ticketed generated image" })
         .waitFor({ state: "visible" });

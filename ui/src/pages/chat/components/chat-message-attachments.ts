@@ -1,9 +1,11 @@
 import { html, nothing } from "lit";
-import { icons } from "../../../components/icons.ts";
 import { t } from "../../../i18n/index.ts";
+import { openExternalUrlSafe } from "../../../lib/open-external-url.ts";
 import "./chat-audio-player.ts";
 import "./chat-video-player.ts";
+import { renderAttachmentCardHeader } from "./chat-attachment-card.ts";
 import { safeAttachmentHref } from "./chat-attachment-href.ts";
+import { appendChatMediaPlaybackParam } from "./chat-media-playback.ts";
 import {
   ASSISTANT_ATTACHMENT_MEDIA_TICKET_MAX_REFRESH_RETRIES,
   ASSISTANT_ATTACHMENT_MEDIA_TICKET_REFRESH_SKEW_MS,
@@ -12,13 +14,16 @@ import {
   managedAttachmentRefreshDelayMs,
   resolveAssistantAttachmentAvailability,
   resolveManagedOutgoingMediaSessionKey,
+  retryAssistantAttachmentAvailability,
   selectLaterExpiringManagedAttachment,
   type ManagedAttachmentAvailability,
 } from "./chat-message-attachment-availability.ts";
 import { renderAssistantAttachmentStatusCard } from "./chat-message-attachment-status.ts";
 import {
   isTextyDocumentAttachment,
+  parseDelimitedPreview,
   resolveDocumentPreviewText,
+  resolveDocumentPreviewKind,
 } from "./chat-message-document-preview.ts";
 import { openResolvedImage } from "./chat-message-image-open.ts";
 import {
@@ -85,6 +90,22 @@ function setManagedAttachmentAvailability(
   });
 }
 
+function retryManagedAttachmentAvailability(
+  attachment: AttachmentItem["attachment"],
+  onRequestUpdate: (() => void) | undefined,
+): void {
+  const resource = observeChatMediaResource<ManagedAttachmentAvailability>(
+    "managed-media",
+    `${attachment.url}::${attachment.artifactId}`,
+    onRequestUpdate,
+    attachment.url,
+  );
+  resource.value = undefined;
+  resource.retryAttempted = false;
+  notifyChatMediaResourceSubscribers(resource);
+  onRequestUpdate?.();
+}
+
 function resolveManagedAttachmentAvailability(
   attachment: AttachmentItem["attachment"],
   resolveArtifactDownload: ArtifactDownloadResolver | undefined,
@@ -103,6 +124,7 @@ function resolveManagedAttachmentAvailability(
       checkedAt: Date.now(),
     };
   }
+  const artifactId = attachment.artifactId;
   const sessionKey = resolveManagedOutgoingMediaSessionKey(attachment.url);
   if (!sessionKey) {
     return {
@@ -200,7 +222,7 @@ function resolveManagedAttachmentAvailability(
     setManagedAttachmentAvailability(resource, { status: "checking" });
   }
   const pending = Promise.resolve()
-    .then(() => resolveArtifactDownload({ sessionKey, artifactId: attachment.artifactId! }))
+    .then(() => resolveArtifactDownload({ sessionKey, artifactId }))
     .then((result) => {
       if (!isChatMediaResourceCurrent(resource)) {
         return null;
@@ -313,6 +335,95 @@ function resolveManagedAttachmentAvailability(
   return current ?? { status: "checking" };
 }
 
+function renderAttachmentTablePreview(previewText: string | null | undefined) {
+  if (previewText === undefined) {
+    return html`<div class="chat-assistant-attachment-card__preview-unavailable">
+      ${t("chat.mediaPlayer.preparing")}
+    </div>`;
+  }
+  const rows = previewText ? parseDelimitedPreview(previewText) : [];
+  if (rows.length === 0) {
+    return html`<div class="chat-assistant-attachment-card__preview-unavailable">
+      ${t("chat.attachments.previewUnavailable")}
+    </div>`;
+  }
+  const columnCount = Math.max(...rows.map((row) => row.length));
+  return html`
+    <div class="chat-assistant-attachment-card__table-wrap">
+      <table class="chat-assistant-attachment-card__table">
+        <thead>
+          <tr>
+            ${Array.from(
+              { length: columnCount },
+              (_, index) => html`<th>${rows[0]?.[index] ?? ""}</th>`,
+            )}
+          </tr>
+        </thead>
+        <tbody>
+          ${rows.slice(1).map(
+            (row) => html`<tr>
+              ${Array.from(
+                { length: columnCount },
+                (_, index) => html`<td>${row[index] ?? ""}</td>`,
+              )}
+            </tr>`,
+          )}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+function renderAttachmentDocumentPreview(
+  previewKind: "html" | "table" | "text",
+  attachment: AttachmentItem["attachment"],
+  previewText: string | null | undefined,
+) {
+  const updatePreviewState = (event: Event, state: "ready" | "failed") => {
+    const currentTarget = event.currentTarget;
+    const card =
+      currentTarget instanceof Element
+        ? currentTarget.closest<HTMLElement>(".chat-assistant-attachment-card")
+        : null;
+    if (!card) {
+      return;
+    }
+    if (state === "ready") {
+      card.dataset.previewRendered = "";
+      return;
+    }
+    card.dataset.previewFailed = "";
+    card.classList.remove("chat-assistant-attachment-card--preview");
+    card.classList.add("chat-assistant-attachment-card--compact");
+    card
+      .querySelector<HTMLElement>(".chat-attachment-file-icon")
+      ?.setAttribute("data-mode", "large-placeholder");
+  };
+  if (previewKind === "html") {
+    return html`<div class="chat-assistant-attachment-card__html-preview">
+      <iframe
+        srcdoc=${previewText ?? ""}
+        title=${attachment.label}
+        sandbox
+        loading="lazy"
+        scrolling="no"
+        @load=${(event: Event) => updatePreviewState(event, "ready")}
+        @error=${(event: Event) => updatePreviewState(event, "failed")}
+      ></iframe>
+      <span class="chat-assistant-attachment-card__preview-fade" aria-hidden="true"></span>
+    </div>`;
+  }
+  if (previewKind === "table") {
+    return renderAttachmentTablePreview(previewText);
+  }
+  if (previewKind === "text") {
+    return previewText === null || previewText === undefined
+      ? null
+      : html`<pre class="chat-assistant-attachment-card__preview-text">${previewText}</pre>`;
+  }
+  return null;
+}
+
 export function renderAssistantAttachments(
   attachments: AttachmentItem[],
   options: ImageRenderOptions,
@@ -330,199 +441,230 @@ export function renderAssistantAttachments(
     onOpenImage,
     resolveArtifactDownload,
   } = options;
-  return html`
-    <div class="chat-assistant-attachments">
-      ${attachments.map(({ attachment }) => {
-        const assistantAvailability = resolveAssistantAttachmentAvailability(
-          attachment.url,
-          localMediaPreviewRoots,
-          resourceBasePath,
-          authToken,
-          onRequestUpdate,
-        );
-        const managedAvailability =
-          assistantAvailability.status === "available"
-            ? resolveManagedAttachmentAvailability(
-                attachment,
-                resolveArtifactDownload,
-                onRequestUpdate,
-              )
-            : null;
-        const availability =
-          assistantAvailability.status !== "available"
-            ? assistantAvailability
-            : managedAvailability?.status === "unavailable"
-              ? managedAvailability
-              : managedAvailability?.status === "checking"
-                ? managedAvailability
-                : assistantAvailability;
-        const attachmentUrl =
-          assistantAvailability.status === "available" &&
-          managedAvailability?.status === "available"
-            ? isLocalAssistantAttachmentSource(attachment.url)
-              ? buildAssistantAttachmentUrl(
-                  attachment.url,
-                  resourceBasePath,
-                  assistantAvailability.mediaTicket,
-                )
-              : managedAvailability.url
-            : null;
-        const playback =
-          assistantAvailability.status === "available"
-            ? (assistantAvailability.playback ?? attachment.playback ?? "native")
-            : (attachment.playback ?? "native");
-        const sizeBytes =
-          assistantAvailability.status === "available"
-            ? (assistantAvailability.sizeBytes ?? attachment.sizeBytes)
-            : attachment.sizeBytes;
-        const serverDurationMs =
-          isLocalAssistantAttachmentSource(attachment.url) &&
-          assistantAvailability.status === "available"
-            ? assistantAvailability.durationMs
-            : undefined;
-        const playbackAuthToken = isLocalAssistantAttachmentSource(attachment.url)
-          ? (authToken ?? null)
-          : null;
-        if (attachment.kind === "image") {
-          if (!attachmentUrl) {
-            return renderAssistantAttachmentStatusCard({
-              kind: "image",
-              label: attachment.label,
-              badge:
-                availability.status === "checking"
-                  ? t("chat.attachments.checking")
-                  : t("chat.attachments.unavailable"),
-              reason: availability.status === "unavailable" ? availability.reason : undefined,
-            });
+  const renderAttachment = ({ attachment }: AttachmentItem) => {
+    const assistantAvailability = resolveAssistantAttachmentAvailability(
+      attachment.url,
+      localMediaPreviewRoots,
+      resourceBasePath,
+      authToken,
+      onRequestUpdate,
+    );
+    const managedAvailability =
+      assistantAvailability.status === "available"
+        ? resolveManagedAttachmentAvailability(attachment, resolveArtifactDownload, onRequestUpdate)
+        : null;
+    const availability =
+      assistantAvailability.status !== "available"
+        ? assistantAvailability
+        : managedAvailability?.status === "unavailable"
+          ? managedAvailability
+          : managedAvailability?.status === "checking"
+            ? managedAvailability
+            : assistantAvailability;
+    const attachmentUrl =
+      assistantAvailability.status === "available" && managedAvailability?.status === "available"
+        ? isLocalAssistantAttachmentSource(attachment.url)
+          ? buildAssistantAttachmentUrl(
+              attachment.url,
+              resourceBasePath,
+              assistantAvailability.mediaTicket,
+            )
+          : managedAvailability.url
+        : null;
+    const playback =
+      assistantAvailability.status === "available"
+        ? (assistantAvailability.playback ?? attachment.playback ?? "native")
+        : (attachment.playback ?? "native");
+    const sizeBytes =
+      assistantAvailability.status === "available"
+        ? (assistantAvailability.sizeBytes ?? attachment.sizeBytes)
+        : attachment.sizeBytes;
+    const serverDurationMs =
+      isLocalAssistantAttachmentSource(attachment.url) &&
+      assistantAvailability.status === "available"
+        ? assistantAvailability.durationMs
+        : undefined;
+    const playbackAuthToken = isLocalAssistantAttachmentSource(attachment.url)
+      ? (authToken ?? null)
+      : null;
+    const retryUnavailableAttachment =
+      availability.status === "unavailable" &&
+      (!("recoverable" in availability) || availability.recoverable)
+        ? () => {
+            retryAssistantAttachmentAvailability(
+              attachment.url,
+              resourceBasePath,
+              authToken,
+              onRequestUpdate,
+            );
+            if (isManagedOutgoingMediaSource(attachment.url) && attachment.artifactId) {
+              retryManagedAttachmentAvailability(attachment, onRequestUpdate);
+            }
           }
-          const title = attachment.label.trim() || t("chat.imageLightbox.untitled");
-          return html`
-            <button
-              type="button"
-              class="chat-message-image-button"
-              aria-label=${t("chat.imageLightbox.open", { title })}
-              @click=${() =>
-                openResolvedImage(
-                  onOpenImage,
-                  attachmentUrl,
-                  title,
-                  undefined,
-                  onRequestOpenImage?.(),
-                )}
-            >
-              <img src=${attachmentUrl} alt=${title} class="chat-message-image" />
-            </button>
-          `;
+        : undefined;
+    const openAttachment = attachmentUrl
+      ? () => {
+          const href =
+            playback === "transcode" ? appendChatMediaPlaybackParam(attachmentUrl) : attachmentUrl;
+          openExternalUrlSafe(href);
         }
-        if (attachment.kind === "audio") {
-          if (!attachmentUrl) {
-            return renderAssistantAttachmentStatusCard({
-              kind: "audio",
-              label: attachment.label,
-              badge:
-                availability.status === "checking"
-                  ? t("chat.attachments.checking")
-                  : t("chat.attachments.unavailable"),
-              reason: availability.status === "unavailable" ? availability.reason : undefined,
-            });
-          }
-          return html`
-            <openclaw-chat-audio-player
-              .src=${attachmentUrl}
-              .sourceIdentity=${attachment.url}
-              .label=${attachment.label}
-              .playback=${playback}
-              .authToken=${playbackAuthToken}
-              .sizeBytes=${sizeBytes}
-              .serverDurationMs=${serverDurationMs}
-              .voiceNote=${attachment.isVoiceNote === true}
-              .onMediaLoaded=${onAssistantAttachmentLoaded}
-            ></openclaw-chat-audio-player>
-          `;
-        }
-        if (attachment.kind === "video") {
-          if (!attachmentUrl) {
-            return renderAssistantAttachmentStatusCard({
-              kind: "video",
-              label: attachment.label,
-              badge:
-                availability.status === "checking"
-                  ? t("chat.attachments.checking")
-                  : t("chat.attachments.unavailable"),
-              reason: availability.status === "unavailable" ? availability.reason : undefined,
-            });
-          }
-          return html`
-            <openclaw-chat-video-player
-              .src=${attachmentUrl}
-              .sourceIdentity=${attachment.url}
-              .label=${attachment.label}
-              .playback=${playback}
-              .authToken=${playbackAuthToken}
-              .mediaWidth=${assistantAvailability.status === "available"
-                ? (assistantAvailability.width ?? attachment.width)
-                : attachment.width}
-              .mediaHeight=${assistantAvailability.status === "available"
-                ? (assistantAvailability.height ?? attachment.height)
-                : attachment.height}
-              .onMediaLoaded=${onAssistantAttachmentLoaded}
-            ></openclaw-chat-video-player>
-          `;
-        }
-        if (!attachmentUrl) {
-          return renderAssistantAttachmentStatusCard({
-            kind: "document",
-            label: attachment.label,
-            badge:
-              availability.status === "checking"
-                ? t("chat.attachments.checking")
-                : t("chat.attachments.unavailable"),
-            reason: availability.status === "unavailable" ? availability.reason : undefined,
-          });
-        }
-        const downloadHref = safeAttachmentHref(attachmentUrl);
-        const texty = isTextyDocumentAttachment(attachment);
-        const previewText = texty
-          ? resolveDocumentPreviewText(attachmentUrl, attachment.url, sizeBytes, onRequestUpdate)
-          : null;
-        return html`
-          <div class="chat-assistant-attachment-card chat-assistant-attachment-card--document">
-            <div class="chat-assistant-attachment-card__header">
-              <span class="chat-assistant-attachment-card__icon"
-                >${texty ? icons.fileText : icons.paperclip}</span
-              >
-              ${downloadHref
-                ? html`<a
-                    class="chat-assistant-attachment-card__link"
-                    href=${downloadHref}
-                    target="_blank"
-                    rel="noreferrer"
-                    >${attachment.label}</a
-                  >`
-                : html`<span class="chat-assistant-attachment-card__title"
-                    >${attachment.label}</span
-                  >`}
-              <span class="chat-assistant-attachment-card__actions">
-                ${downloadHref
-                  ? html`<a
-                      class="chat-assistant-attachment-card__download"
-                      href=${downloadHref}
-                      download=${attachment.label}
-                      target="_blank"
-                      rel="noreferrer"
-                      aria-label=${t("chat.mediaPlayer.download", { filename: attachment.label })}
-                      title=${t("chat.mediaPlayer.download", { filename: attachment.label })}
-                      >${icons.download}</a
-                    >`
-                  : null}
-              </span>
-            </div>
-            ${previewText !== null && previewText !== undefined
-              ? html`<pre class="chat-assistant-attachment-card__preview-text">${previewText}</pre>`
-              : null}
-          </div>
-        `;
-      })}
-    </div>
-  `;
+      : undefined;
+    if (attachment.kind === "image") {
+      if (!attachmentUrl) {
+        return renderAssistantAttachmentStatusCard({
+          kind: "image",
+          label: attachment.label,
+          mimeType: attachment.mimeType,
+          badge:
+            availability.status === "checking"
+              ? t("chat.attachments.checking")
+              : t("chat.attachments.unavailable"),
+          reason: availability.status === "unavailable" ? availability.reason : undefined,
+          onRetry: retryUnavailableAttachment,
+        });
+      }
+      const title = attachment.label.trim() || t("chat.imageLightbox.untitled");
+      const openImagePreview = () =>
+        openResolvedImage(onOpenImage, attachmentUrl, title, undefined, onRequestOpenImage?.());
+      return html`<div
+        class="chat-assistant-attachment-card chat-assistant-attachment-card--image chat-assistant-attachment-card--preview"
+      >
+        ${renderAttachmentCardHeader({
+          kind: "image",
+          label: attachment.label,
+          mimeType: attachment.mimeType,
+          sizeBytes,
+          downloadHref: attachmentUrl,
+          showExpandAction: true,
+          onExpand: openAttachment,
+          visualMode: "preview-with-favicon",
+        })}
+        <span class="chat-image-frame">
+          <button
+            type="button"
+            class="chat-message-image-button"
+            aria-label=${t("chat.imageLightbox.open", { title })}
+            @click=${openImagePreview}
+          >
+            <img src=${attachmentUrl} alt=${title} class="chat-message-image" />
+          </button>
+        </span>
+      </div>`;
+    }
+    if (attachment.kind === "audio") {
+      if (!attachmentUrl) {
+        return renderAssistantAttachmentStatusCard({
+          kind: "audio",
+          label: attachment.label,
+          mimeType: attachment.mimeType,
+          badge:
+            availability.status === "checking"
+              ? t("chat.attachments.checking")
+              : t("chat.attachments.unavailable"),
+          reason: availability.status === "unavailable" ? availability.reason : undefined,
+          onRetry: retryUnavailableAttachment,
+        });
+      }
+      return html`
+        <openclaw-chat-audio-player
+          .src=${attachmentUrl}
+          .sourceIdentity=${attachment.url}
+          .label=${attachment.label}
+          .mimeType=${attachment.mimeType ?? ""}
+          .playback=${playback}
+          .authToken=${playbackAuthToken}
+          .sizeBytes=${sizeBytes}
+          .serverDurationMs=${serverDurationMs}
+          .voiceNote=${attachment.isVoiceNote === true}
+          .onExpand=${openAttachment}
+          .onMediaLoaded=${onAssistantAttachmentLoaded}
+        ></openclaw-chat-audio-player>
+      `;
+    }
+    if (attachment.kind === "video") {
+      if (!attachmentUrl) {
+        return renderAssistantAttachmentStatusCard({
+          kind: "video",
+          label: attachment.label,
+          mimeType: attachment.mimeType,
+          badge:
+            availability.status === "checking"
+              ? t("chat.attachments.checking")
+              : t("chat.attachments.unavailable"),
+          reason: availability.status === "unavailable" ? availability.reason : undefined,
+          onRetry: retryUnavailableAttachment,
+        });
+      }
+      return html`
+        <openclaw-chat-video-player
+          .src=${attachmentUrl}
+          .sourceIdentity=${attachment.url}
+          .label=${attachment.label}
+          .mimeType=${attachment.mimeType ?? ""}
+          .playback=${playback}
+          .authToken=${playbackAuthToken}
+          .sizeBytes=${sizeBytes}
+          .mediaWidth=${assistantAvailability.status === "available"
+            ? (assistantAvailability.width ?? attachment.width)
+            : attachment.width}
+          .mediaHeight=${assistantAvailability.status === "available"
+            ? (assistantAvailability.height ?? attachment.height)
+            : attachment.height}
+          .onExpand=${openAttachment}
+          .onMediaLoaded=${onAssistantAttachmentLoaded}
+        ></openclaw-chat-video-player>
+      `;
+    }
+    if (!attachmentUrl) {
+      return renderAssistantAttachmentStatusCard({
+        kind: "document",
+        label: attachment.label,
+        mimeType: attachment.mimeType,
+        badge:
+          availability.status === "checking"
+            ? t("chat.attachments.checking")
+            : t("chat.attachments.unavailable"),
+        reason: availability.status === "unavailable" ? availability.reason : undefined,
+        onRetry: retryUnavailableAttachment,
+      });
+    }
+    const downloadHref = safeAttachmentHref(attachmentUrl);
+    const previewKind = resolveDocumentPreviewKind(attachment);
+    const previewText =
+      (previewKind === "html" || previewKind === "table" || previewKind === "text") &&
+      isTextyDocumentAttachment(attachment)
+        ? resolveDocumentPreviewText(attachmentUrl, attachment.url, sizeBytes, onRequestUpdate)
+        : null;
+    const tablePreviewFailed =
+      previewKind === "table" &&
+      previewText !== undefined &&
+      parseDelimitedPreview(previewText ?? "").length === 0;
+    const showPreview =
+      previewKind !== null &&
+      !tablePreviewFailed &&
+      (previewKind !== "text" || previewText !== null);
+    return html`
+      <div
+        class="chat-assistant-attachment-card chat-assistant-attachment-card--document ${showPreview
+          ? "chat-assistant-attachment-card--preview"
+          : "chat-assistant-attachment-card--compact"}"
+      >
+        ${renderAttachmentCardHeader({
+          kind: "document",
+          label: attachment.label,
+          mimeType: attachment.mimeType,
+          sizeBytes,
+          downloadHref,
+          showExpandAction: true,
+          onExpand: openAttachment,
+          visualMode: showPreview ? "preview-with-favicon" : "large-placeholder",
+        })}
+        ${showPreview && previewKind
+          ? renderAttachmentDocumentPreview(previewKind, attachment, previewText)
+          : null}
+      </div>
+    `;
+  };
+
+  return html` <div class="chat-assistant-attachments">${attachments.map(renderAttachment)}</div> `;
 }

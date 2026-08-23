@@ -403,12 +403,13 @@ export function createPageState(
     renderLifecycle.invalidate();
   };
   state.handleOpenSidebar = (content) => {
-    let opened = openSlot(state.sidebarLayout, "detail");
-    const detailPanel = opened.columns
+    const targetSlot = "detail";
+    let opened = openSlot(state.sidebarLayout, targetSlot);
+    const targetPanel = opened.columns
       .flatMap((column) => column.panels)
-      .find((panel) => panel.slot === "detail");
-    if (detailPanel) {
-      opened = activatePanel(opened, detailPanel.id);
+      .find((panel) => panel.slot === targetSlot);
+    if (targetPanel) {
+      opened = activatePanel(opened, targetPanel.id);
     }
     const availableWidth = page.getBoundingClientRect?.().width ?? 0;
     const fitted =
@@ -417,8 +418,8 @@ export function createPageState(
         : opened;
     state.sidebarContent = content;
     state.updateSidebarLayout(fitted);
-    if (detailPanel) {
-      state.updateSidebarActivePanel(detailPanel.id);
+    if (targetPanel) {
+      state.updateSidebarActivePanel(targetPanel.id);
     }
   };
   state.handleCloseSidebar = () => {

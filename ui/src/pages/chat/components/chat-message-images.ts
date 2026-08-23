@@ -2,7 +2,6 @@ import { html, noChange, nothing, type TemplateResult } from "lit";
 import { AsyncDirective, directive } from "lit/async-directive.js";
 import { until } from "lit/directives/until.js";
 import { normalizeBasePath } from "../../../app-route-paths.ts";
-import { icons } from "../../../components/icons.ts";
 import { t } from "../../../i18n/index.ts";
 import {
   openExternalUrlSafe,
@@ -10,6 +9,7 @@ import {
   resolveSafeExternalUrl,
 } from "../../../lib/open-external-url.ts";
 import { showToast } from "../../../lib/toast.ts";
+import { renderAttachmentCardHeader } from "./chat-attachment-card.ts";
 import { resolveAssistantAttachmentAvailability } from "./chat-message-attachment-availability.ts";
 import { openResolvedImage } from "./chat-message-image-open.ts";
 import {
@@ -205,26 +205,41 @@ export function renderMessageImages(images: RenderableImageBlock[], opts?: Image
   const renderImageElement = (img: RenderableImageBlock, previewUrl: string) => {
     const title = img.alt?.trim() || t("chat.imageLightbox.untitled");
     const managed = isManagedOutgoingImageSource(img.displayUrl);
+    const fileName = img.fileName?.trim() || resolveImageFileName(img);
+    const onOpen = () => openImage(img, previewUrl);
     return html`
-      <span class="chat-image-frame ${managed ? "chat-image-frame--managed" : ""}">
-        <button
-          type="button"
-          class="chat-message-image-button"
-          aria-label=${t("chat.imageLightbox.open", { title })}
-          @click=${() => openImage(img, previewUrl)}
-        >
-          <img
-            src=${previewUrl}
-            alt=${title}
-            class="chat-message-image"
-            width=${img.width ?? nothing}
-            height=${img.height ?? nothing}
-          />
-        </button>
-        ${managed
-          ? renderManagedImageActions(img, opts, () => openImage(img, previewUrl))
-          : nothing}
-      </span>
+      <div
+        class="chat-assistant-attachment-card chat-assistant-attachment-card--image chat-assistant-attachment-card--preview"
+      >
+        ${renderAttachmentCardHeader({
+          kind: "image",
+          label: fileName,
+          mimeType: img.mimeType,
+          sizeBytes: img.sizeBytes,
+          downloadHref: managed ? undefined : previewUrl,
+          onDownload: managed ? () => void downloadManagedImage(img, opts, title) : undefined,
+          onCopy: managed ? () => void copyManagedImage(img, opts) : undefined,
+          showExpandAction: true,
+          onExpand: onOpen,
+          visualMode: "preview-with-favicon",
+        })}
+        <span class="chat-image-frame ${managed ? "chat-image-frame--managed" : ""}">
+          <button
+            type="button"
+            class="chat-message-image-button"
+            aria-label=${t("chat.imageLightbox.open", { title })}
+            @click=${onOpen}
+          >
+            <img
+              src=${previewUrl}
+              alt=${title}
+              class="chat-message-image"
+              width=${img.width ?? nothing}
+              height=${img.height ?? nothing}
+            />
+          </button>
+        </span>
+      </div>
     `;
   };
 
@@ -236,6 +251,26 @@ export function renderMessageImages(images: RenderableImageBlock[], opts?: Image
   };
 
   return html` <div class="chat-message-images">${images.map((img) => renderImage(img))}</div> `;
+}
+
+function resolveImageFileName(image: ImageBlock): string {
+  for (const candidate of [image.alt, image.url]) {
+    if (!candidate) {
+      continue;
+    }
+    try {
+      const pathname = new URL(candidate, "https://openclaw.invalid").pathname;
+      for (const segment of pathname.split("/").toReversed()) {
+        const filename = decodeURIComponent(segment);
+        if (/\.[a-z0-9]+$/iu.test(filename)) {
+          return filename;
+        }
+      }
+    } catch {
+      // Fall through to the known image-family fallback.
+    }
+  }
+  return "image.png";
 }
 
 function isManagedOutgoingImageSource(source: string): boolean {
@@ -468,6 +503,19 @@ function downloadImageBlob(blob: Blob, fileName: string): void {
   globalThis.setTimeout(() => URL.revokeObjectURL(blobUrl), 30_000);
 }
 
+async function downloadManagedImage(
+  image: RenderableImageBlock,
+  opts: ImageRenderOptions | undefined,
+  fileName: string,
+): Promise<void> {
+  try {
+    const blob = await readManagedOutgoingImageBlob(image.displayUrl, opts, image.artifactId);
+    downloadImageBlob(blob, imageDownloadFileName(fileName, blob.type));
+  } catch {
+    showToast({ message: t("chat.imageLightbox.downloadFailed") });
+  }
+}
+
 async function convertImageBlobToPng(blob: Blob): Promise<Blob> {
   if (blob.type === "image/png") {
     return blob;
@@ -494,66 +542,23 @@ async function convertImageBlobToPng(blob: Blob): Promise<Blob> {
   }
 }
 
-function renderManagedImageActions(
+async function copyManagedImage(
   image: RenderableImageBlock,
   opts: ImageRenderOptions | undefined,
-  onOpen: () => void,
-) {
-  const title = image.alt?.trim() || t("chat.imageLightbox.untitled");
-  const download = async () => {
-    try {
-      const blob = await readManagedOutgoingImageBlob(image.displayUrl, opts, image.artifactId);
-      downloadImageBlob(blob, imageDownloadFileName(title, blob.type));
-    } catch {
-      showToast({ message: t("chat.imageLightbox.downloadFailed") });
+): Promise<void> {
+  try {
+    if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined") {
+      throw new Error("image clipboard is unavailable");
     }
-  };
-  const copy = async () => {
-    try {
-      if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined") {
-        throw new Error("image clipboard is unavailable");
-      }
-      const png = readManagedOutgoingImageBlob(image.displayUrl, opts, image.artifactId).then(
-        convertImageBlobToPng,
-      );
-      void png.catch(() => {});
-      await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
-      showToast({ message: t("common.copied") });
-    } catch {
-      showToast({ message: t("chat.imageLightbox.copyFailed") });
-    }
-  };
-  return html`
-    <span class="chat-image-actions">
-      <button
-        type="button"
-        class="chat-image-action"
-        title=${t("chat.imageLightbox.openOriginal")}
-        aria-label=${t("chat.imageLightbox.open", { title })}
-        @click=${onOpen}
-      >
-        ${icons.externalLink}
-      </button>
-      <button
-        type="button"
-        class="chat-image-action"
-        title=${t("chat.imageLightbox.download")}
-        aria-label=${t("chat.imageLightbox.download")}
-        @click=${() => void download()}
-      >
-        ${icons.download}
-      </button>
-      <button
-        type="button"
-        class="chat-image-action"
-        title=${t("chat.imageLightbox.copy")}
-        aria-label=${t("chat.imageLightbox.copy")}
-        @click=${() => void copy()}
-      >
-        ${icons.copy}
-      </button>
-    </span>
-  `;
+    const png = readManagedOutgoingImageBlob(image.displayUrl, opts, image.artifactId).then(
+      convertImageBlobToPng,
+    );
+    void png.catch(() => {});
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
+    showToast({ message: t("common.copied") });
+  } catch {
+    showToast({ message: t("chat.imageLightbox.copyFailed") });
+  }
 }
 
 function markManagedOutgoingImageUnavailable(resource: ChatMediaResource<string | null>): null {
