@@ -1,8 +1,18 @@
 /** Tests Code Mode wait, scope, and suspended runs. */
 
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { runWithAgentToolExecutionContext } from "../../packages/agent-core/src/tool-execution-context.js";
+import { cleanupTempDirs, makeTempDir } from "../../test/helpers/temp-dir.js";
+import {
+  attachCodeModeWaitingClaimMutation,
+  readCodeModeWaitingClaimMutation,
+} from "../config/sessions/code-mode-waiting-claim.js";
+import { loadSessionEntryReadOnly } from "../config/sessions/session-accessor.js";
+import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
+import { appendTranscriptMessageSync } from "../config/sessions/session-accessor.sqlite-transcript-write.js";
+import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import { applyCodeModeCatalog, createCodeModeTools } from "./code-mode.js";
 import {
   resetCodeModeTestState,
@@ -12,14 +22,120 @@ import {
   createCodeModeHarness,
   testing,
 } from "./code-mode.test-support.js";
+import { installCodeModeRepairHook } from "./embedded-agent-runner/run/code-mode-repair.js";
+import type { AfterToolOutcomeContext, Agent, AgentToolResult } from "./runtime/index.js";
 import { createToolSearchCatalogRef } from "./tool-search.js";
 import { jsonResult } from "./tools/common.js";
+
+const tempDirs: string[] = [];
 
 function createTerminalBridgeHarness() {
   const harness = createCodeModeHarness();
   const config = { tools: { codeMode: { enabled: true, timeoutMs: 60_000 } } } as never;
   const ctx = { ...harness.ctx, config, runtimeConfig: config };
   return { ...harness, config, tools: createCodeModeTools(ctx) };
+}
+
+async function createPersistedWaitingRun(label: string) {
+  const storePath = path.join(makeTempDir(tempDirs, `code-mode-wait-${label}-`), "sessions.json");
+  const config = {
+    session: { store: storePath },
+    tools: { codeMode: { enabled: true, timeoutMs: 60_000 } },
+  } as never;
+  const ctx = {
+    config,
+    runtimeConfig: config,
+    agentId: "main",
+    sessionId: `session-${label}`,
+    sessionKey: `agent:main:${label}`,
+    runId: `writer-${label}`,
+    catalogRef: createToolSearchCatalogRef(),
+  };
+  replaceSessionEntrySync(
+    { agentId: ctx.agentId, sessionKey: ctx.sessionKey, storePath },
+    {
+      activeWriterRunId: ctx.runId,
+      lifecycleRevision: `lifecycle-${label}`,
+      sessionId: ctx.sessionId,
+      updatedAt: 1,
+    },
+  );
+  const tools = createCodeModeTools(ctx);
+  applyCodeModeCatalog({
+    tools,
+    config,
+    sessionId: ctx.sessionId,
+    sessionKey: ctx.sessionKey,
+    agentId: ctx.agentId,
+    runId: ctx.runId,
+    catalogRef: ctx.catalogRef,
+  });
+  const waiting = await expectDefined(tools[0], "exec tool").execute(`exec-${label}`, {
+    code: 'await yield_control("pause"); return "done";',
+  });
+  const waitingRunId = resultDetails(waiting).runId;
+  expect(typeof waitingRunId).toBe("string");
+  if (typeof waitingRunId !== "string") {
+    throw new Error("expected a suspended Code Mode run");
+  }
+  const scope = {
+    agentId: ctx.agentId,
+    expectedLifecycleRevision: `lifecycle-${label}`,
+    expectedWriterRunId: ctx.runId,
+    sessionId: ctx.sessionId,
+    sessionKey: ctx.sessionKey,
+    storePath,
+  };
+  appendTranscriptMessageSync(scope, {
+    eventId: `waiting-${label}`,
+    message: {
+      role: "toolResult",
+      toolCallId: `exec-${label}`,
+      toolName: "exec",
+      content: waiting.content,
+      details: waiting.details,
+    },
+  });
+  const claim = loadSessionEntryReadOnly(scope)?.codeModeWaitingClaims?.[waitingRunId];
+  expect(claim).toBeDefined();
+  if (!claim) {
+    throw new Error("expected a persisted Code Mode waiting claim");
+  }
+  return { claim, ctx, scope, tools, waitingRunId };
+}
+
+async function repairFailedWaitResult(params: {
+  result: AgentToolResult<unknown>;
+  runId: string;
+  toolCallId: string;
+}): Promise<AgentToolResult<unknown>> {
+  const agent = {} as Agent;
+  installCodeModeRepairHook({ agent });
+  const repaired = await agent.afterToolOutcome?.({
+    assistantMessage: {
+      role: "assistant",
+      content: [],
+      timestamp: 1,
+    },
+    toolCall: {
+      type: "toolCall",
+      id: params.toolCallId,
+      name: "wait",
+      arguments: { runId: params.runId },
+    },
+    args: { runId: params.runId },
+    result: params.result,
+    isError: true,
+    executionStarted: true,
+    context: { systemPrompt: "", messages: [], tools: [] },
+  } as unknown as AfterToolOutcomeContext);
+  expect(repaired).toBeDefined();
+  return {
+    ...params.result,
+    content: repaired?.content ?? params.result.content,
+    details: repaired?.details ?? params.result.details,
+    terminate: repaired?.terminate ?? params.result.terminate,
+  };
 }
 
 describe("Code Mode wait, scope, and suspended runs", () => {
@@ -30,6 +146,8 @@ describe("Code Mode wait, scope, and suspended runs", () => {
   afterEach(() => {
     vi.useRealTimers();
     resetCodeModeTestState();
+    closeOpenClawAgentDatabasesForTest();
+    cleanupTempDirs(tempDirs);
   });
 
   it("marks yield suspensions and resumes the snapshot with wait", async () => {
@@ -450,19 +568,211 @@ describe("Code Mode wait, scope, and suspended runs", () => {
     expect(testing.activeRuns.size).toBe(0);
   });
 
-  it("expires suspended runs with invalid expiry timestamps", async () => {
-    const { tools: codeModeTools } = createCodeModeHarness();
-    testing.activeRuns.set("invalid-expiry-run", {
-      expiresAt: 8_640_000_000_000_001,
-    } as never);
+  it("returns a visible terminal failure and clears a persisted claim after restart-like loss", async () => {
+    const { claim, scope, tools, waitingRunId } = await createPersistedWaitingRun("missing-run");
+    testing.activeRuns.clear();
 
-    await expect(
-      expectDefined(codeModeTools[1], "codeModeTools[1] test invariant").execute(
-        "code-wait-invalid-expiry",
-        { runId: "invalid-expiry-run" },
-      ),
-    ).rejects.toThrow("code mode run is unavailable or expired");
-    expect(testing.activeRuns.has("invalid-expiry-run")).toBe(false);
+    const rawTerminal = await expectDefined(tools[1], "wait tool").execute("wait-missing-run", {
+      runId: waitingRunId,
+    });
+
+    expect(resultDetails(rawTerminal)).toEqual({
+      status: "failed",
+      error: "code mode run is unavailable after restart or expired; rerun exec to start fresh.",
+      code: "invalid_input",
+      failurePhase: "input",
+      bridgeDispatchStarted: false,
+      output: [],
+      replaySafe: false,
+    });
+    expect(rawTerminal.content).toEqual([
+      {
+        type: "text",
+        text: expect.stringContaining(
+          "code mode run is unavailable after restart or expired; rerun exec to start fresh",
+        ),
+      },
+    ]);
+    const terminal = await repairFailedWaitResult({
+      result: rawTerminal,
+      runId: waitingRunId,
+      toolCallId: "wait-missing-run",
+    });
+    expect(readCodeModeWaitingClaimMutation(terminal.details)).toEqual({
+      kind: "clear",
+      waitingCodeModeRunId: waitingRunId,
+      expectedClaim: claim,
+    });
+
+    appendTranscriptMessageSync(scope, {
+      eventId: "terminal-missing-run",
+      message: {
+        role: "toolResult",
+        toolCallId: "wait-missing-run",
+        toolName: "wait",
+        content: terminal.content,
+        details: terminal.details,
+        isError: true,
+      },
+    });
+    expect(loadSessionEntryReadOnly(scope)?.codeModeWaitingClaims).toBeUndefined();
+  });
+
+  it("preserves a replacement claim when an unavailable wait clears its earlier authority", async () => {
+    const { claim, scope, tools, waitingRunId } = await createPersistedWaitingRun("replacement");
+    testing.activeRuns.clear();
+    const rawTerminal = await expectDefined(tools[1], "wait tool").execute("wait-replacement-old", {
+      runId: waitingRunId,
+    });
+    const terminal = await repairFailedWaitResult({
+      result: rawTerminal,
+      runId: waitingRunId,
+      toolCallId: "wait-replacement-old",
+    });
+    expect(readCodeModeWaitingClaimMutation(terminal.details)).toMatchObject({
+      kind: "clear",
+      expectedClaim: claim,
+    });
+
+    const replacementDetails = { status: "waiting", runId: waitingRunId };
+    attachCodeModeWaitingClaimMutation(replacementDetails, {
+      kind: "set",
+      waitingCodeModeRunId: waitingRunId,
+      expiresAt: Date.now() + 60_000,
+    });
+    appendTranscriptMessageSync(scope, {
+      eventId: "waiting-replacement-new",
+      message: {
+        role: "toolResult",
+        toolCallId: "wait-replacement-new",
+        toolName: "wait",
+        content: [{ type: "text", text: "waiting" }],
+        details: replacementDetails,
+      },
+    });
+    const replacement = loadSessionEntryReadOnly(scope)?.codeModeWaitingClaims?.[waitingRunId];
+    expect(replacement?.sourceToolCallId).toBe("wait-replacement-new");
+
+    appendTranscriptMessageSync(scope, {
+      eventId: "terminal-replacement-old",
+      message: {
+        role: "toolResult",
+        toolCallId: "wait-replacement-old",
+        toolName: "wait",
+        content: terminal.content,
+        details: terminal.details,
+        isError: true,
+      },
+    });
+    expect(loadSessionEntryReadOnly(scope)?.codeModeWaitingClaims?.[waitingRunId]).toEqual(
+      replacement,
+    );
+  });
+
+  it("preserves persisted claims when wait ownership or concurrency checks reject", async () => {
+    const { claim, ctx, scope, tools, waitingRunId } = await createPersistedWaitingRun("rejected");
+    for (const [label, override, message] of [
+      ["wrong-run", { runId: "writer-other" }, "different agent run"],
+      ["wrong-session", { sessionId: "session-other" }, "different session"],
+    ] as const) {
+      const rejectedWait = expectDefined(
+        createCodeModeTools({ ...ctx, ...override })[1],
+        `${label} wait tool`,
+      );
+      await expect(
+        rejectedWait.execute(`wait-${label}-claim`, { runId: waitingRunId }),
+      ).rejects.toThrow(message);
+      expect(loadSessionEntryReadOnly(scope)?.codeModeWaitingClaims?.[waitingRunId]).toEqual(claim);
+    }
+
+    testing.resumingRunIds.add(waitingRunId);
+    try {
+      await expect(
+        expectDefined(tools[1], "wait tool").execute("wait-concurrent-claim", {
+          runId: waitingRunId,
+        }),
+      ).rejects.toThrow("already being resumed");
+    } finally {
+      testing.resumingRunIds.delete(waitingRunId);
+    }
+    expect(loadSessionEntryReadOnly(scope)?.codeModeWaitingClaims?.[waitingRunId]).toEqual(claim);
+  });
+
+  it("carries the exact persisted claim through a terminal wait result", async () => {
+    const storePath = path.join(makeTempDir(tempDirs, "code-mode-wait-claim-"), "sessions.json");
+    const config = {
+      session: { store: storePath },
+      tools: { codeMode: { enabled: true, timeoutMs: 60_000 } },
+    } as never;
+    const ctx = {
+      config,
+      runtimeConfig: config,
+      agentId: "main",
+      sessionId: "session-code-mode",
+      sessionKey: "agent:main:main",
+      runId: "writer-code-mode",
+      catalogRef: createToolSearchCatalogRef(),
+    };
+    replaceSessionEntrySync(
+      { agentId: ctx.agentId, sessionKey: ctx.sessionKey, storePath },
+      {
+        activeWriterRunId: ctx.runId,
+        lifecycleRevision: "lifecycle-code-mode",
+        sessionId: ctx.sessionId,
+        updatedAt: 1,
+      },
+    );
+    const codeModeTools = createCodeModeTools(ctx);
+    applyCodeModeCatalog({
+      tools: codeModeTools,
+      config,
+      sessionId: ctx.sessionId,
+      sessionKey: ctx.sessionKey,
+      agentId: ctx.agentId,
+      runId: ctx.runId,
+      catalogRef: ctx.catalogRef,
+    });
+    const [execTool, waitTool] = codeModeTools;
+    const waiting = await expectDefined(execTool, "exec tool").execute("exec-wait-claim", {
+      code: 'await yield_control("pause"); return "done";',
+    });
+    const waitingRunId = resultDetails(waiting).runId;
+    expect(typeof waitingRunId).toBe("string");
+    appendTranscriptMessageSync(
+      {
+        agentId: ctx.agentId,
+        expectedLifecycleRevision: "lifecycle-code-mode",
+        expectedWriterRunId: ctx.runId,
+        sessionId: ctx.sessionId,
+        sessionKey: ctx.sessionKey,
+        storePath,
+      },
+      {
+        eventId: "waiting-claim",
+        message: {
+          role: "toolResult",
+          toolCallId: "exec-wait-claim",
+          toolName: "exec",
+          content: waiting.content,
+          details: waiting.details,
+        },
+      },
+    );
+    const claim = loadSessionEntryReadOnly({
+      agentId: ctx.agentId,
+      sessionKey: ctx.sessionKey,
+      storePath,
+    })?.codeModeWaitingClaims?.[waitingRunId as string];
+
+    const terminal = await expectDefined(waitTool, "wait tool").execute("wait-claim", {
+      runId: waitingRunId,
+    });
+
+    expect(readCodeModeWaitingClaimMutation(terminal.details)).toEqual({
+      kind: "clear",
+      waitingCodeModeRunId: waitingRunId,
+      expectedClaim: claim,
+    });
   });
 
   it("rejects wait calls from a different session scope", async () => {

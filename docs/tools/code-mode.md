@@ -960,7 +960,7 @@ statuses: `completed`, `waiting`, or `failed`.
 - Expiry, wrong-session, wrong-run, and unknown/already-resuming `runId`
   values do not produce a distinct terminal status; they surface as a
   `failed` result (`code: "invalid_input"`) with a message such as `code mode
-run is unavailable or expired.` or `code mode run belongs to a different
+run is unavailable after restart or expired; rerun exec to start fresh.` or `code mode run belongs to a different
 session.`.
 - A run's snapshot is removed from the map as soon as it settles to
   `completed` or `failed`, or is dropped on Gateway shutdown (nothing
