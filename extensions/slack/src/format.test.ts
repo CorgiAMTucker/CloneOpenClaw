@@ -42,6 +42,21 @@ describe("chunkSlackMrkdwnText", () => {
     expect(chunks.every((chunk) => chunk.length <= 3_000)).toBe(true);
   });
 
+  it.each([
+    ["inline", "`", [1, 2]],
+    ["fenced", "```", [1, 5, 6]],
+  ] as const)(
+    "falls back to literal text when a %s code wrapper cannot fit",
+    (_name, marker, limits) => {
+      for (const limit of limits) {
+        const chunks = chunkSlackMrkdwnText(`${marker}x${marker}`, limit);
+
+        expect(chunks, `limit ${limit}`).toEqual(["x"]);
+        expect(chunks.every((chunk) => chunk.length <= limit)).toBe(true);
+      }
+    },
+  );
+
   it.each(["`", "```"])("does not emit a marker-only chunk after oversized %s code", (marker) => {
     const limit = 16;
     const content = "<https://example.com/very-long-path|label>";

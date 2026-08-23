@@ -476,6 +476,11 @@ export function chunkSlackMrkdwnText(text: string, limit: number): string[] {
   for (const token of tokenizeSlackMrkdwn(text)) {
     const transition = resolveSlackCodeMarkerTransition(activeMarker, token);
     const nextMarker = transition === null ? activeMarker : transition;
+    const sourceMarker = token === "`" || token === "```" ? token : undefined;
+    if (transition !== null && sourceMarker && !wrapper(sourceMarker)) {
+      activeMarker = nextMarker;
+      continue;
+    }
     if (content && content.length + token.length > capacity(nextMarker)) {
       flush();
     }
