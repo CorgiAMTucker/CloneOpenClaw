@@ -11,6 +11,7 @@ import type {
 import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../format-error.ts";
 import {
+  prependOptimisticStartupRow,
   requestSessionCreate,
   resolveSessionCreateParams,
   type SessionCreateParams,
@@ -182,6 +183,17 @@ export function createSessionMutations(host: SessionMutationsHost) {
       // Creation precedes canonical rows; claim placement before any event or
       // list publication can assign this key an ordinary roster position.
       host.notifyCreated(result.key);
+      if (result.startupState) {
+        const state = host.readState();
+        host.publish({
+          ...state,
+          result: prependOptimisticStartupRow(
+            { ...result, startupState: result.startupState },
+            requestParams.label,
+            state.result,
+          ),
+        });
+      }
       if (requestParams.worktree === true || Boolean(requestParams.execNode?.trim())) {
         preparedWorkSessionKeys.add(result.key.trim());
       }
@@ -190,7 +202,9 @@ export function createSessionMutations(host: SessionMutationsHost) {
       } else if (preparedWorkSessionKeys.has(result.key)) {
         host.publish({ ...host.readState() });
       }
-      const reconciliation = host.refreshReplacement(params.agentId);
+      const reconciliation = result.startupState
+        ? Promise.resolve()
+        : host.refreshReplacement(params.agentId);
       if (options.reconciliation === "background") {
         void reconciliation.catch((error: unknown) => {
           if (host.connection.isCurrent(scope)) {

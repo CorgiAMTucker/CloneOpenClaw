@@ -2,7 +2,6 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { expectDefined } from "@openclaw/normalization-core";
 import { err, ok as resultOk } from "@openclaw/normalization-core/result";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
@@ -33,23 +32,28 @@ import {
   resolveSessionCreateModelSelection as resolveCreateTitleEntry,
 } from "../session-create-service.js";
 import { resolveRequestedSessionAgentId as resolveRequestedGlobalAgentId } from "../session-request-agent.js";
-import { readSessionMessageCountAsync } from "../session-transcript-readers.js";
 import {
   loadGatewaySessionEntryReadOnly,
   resolveGatewaySessionStoreTarget,
 } from "../session-utils.js";
 import { createAgentRuntimeAuthorityGuard } from "./agent-runtime-authority.js";
-import { chatHandlers } from "./chat.js";
 import { resolveRegisteredCatalogCreateTarget } from "./session-catalog.js";
 import { emitSessionsChanged } from "./session-change-event.js";
 import { registerCreatedSessionCategory } from "./session-create-category.js";
+import { createSessionInitialDispatch } from "./session-create-initial-dispatch.js";
 import {
   resolveSessionCreateInitialTurn,
   shouldAttachPendingMessageSeq,
 } from "./session-create-initial-turn.js";
 import { prepareSessionCreateFilesystemRoot } from "./session-create-root.js";
 import { resolveOperatorSessionCreation } from "./session-creation-provenance.js";
+import {
+  buildInitializingWorktreeStartup,
+  startSessionWorktreeStartup,
+  type SessionWorktreeStartupRuntime,
+} from "./session-worktree-startup.js";
 import { sessionLog } from "./sessions-shared.js";
+import { sessionsStartupResolveHandler } from "./sessions-startup-resolve.js";
 import type { GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
 import { resolveWorkspacePathContainment } from "./workspace-path-containment.js";
@@ -282,7 +286,12 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     let sessionWorktree: Awaited<ReturnType<typeof managedWorktrees.create>> | undefined;
     const sessionExecCwd = requestedExecNode ? requestedCwd : undefined;
     let sessionCwd = requestedExecNode ? undefined : (projectRoot ?? requestedCwd);
+    let startupSourceCwd: string | undefined;
+    let startupSourceRoot: string | undefined;
     let prepareLifecycle: Parameters<typeof createGatewaySession>[0]["prepareLifecycle"];
+    const startupRuntime: SessionWorktreeStartupRuntime = { commitGuard };
+    let startupOperationId: string | undefined;
+    const startupStartedAt = Date.now();
     const preparedRoot = prepareSessionCreateFilesystemRoot({
       cfg,
       enforceSandboxContainment: Boolean(
@@ -335,6 +344,13 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       const target = resolveGatewaySessionStoreTarget({ cfg, key: targetKey, agentId });
       sessionKey = preservesUnspecifiedKey ? undefined : targetKey;
       sessionAgentId = target.agentId;
+      if (
+        hasInitialTurn &&
+        !sessionMutationAuthorization &&
+        !loadGatewaySessionEntryReadOnly(target.canonicalKey, { agentId: target.agentId }).entry
+      ) {
+        startupOperationId = randomUUID();
+      }
       const workspace =
         projectRoot ?? requestedCwd ?? resolveAgentWorkspaceDir(cfg, target.agentId);
       // Subdirectory workspaces are valid: the worktree service resolves the repo root
@@ -350,6 +366,8 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       let requestedRepository: Awaited<ReturnType<typeof managedWorktrees.resolveRepositoryPaths>>;
       try {
         requestedRepository = await managedWorktrees.resolveRepositoryPaths(workspace);
+        startupSourceCwd = fs.realpathSync(workspace);
+        startupSourceRoot = requestedRepository.canonicalRoot;
       } catch (error) {
         if (error instanceof WorktreeRepositoryError) {
           respond(
@@ -365,6 +383,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
 
       const scopes = Array.isArray(client?.connect.scopes) ? client.connect.scopes : [];
       prepareLifecycle = async (lifecycleTarget) => {
+        let provisionedWorktree: Awaited<ReturnType<typeof managedWorktrees.create>> | undefined;
         try {
           if (deferWorktreeTitle && worktreeTitleParams) {
             worktreeTitle = prepareWorktreeSessionTitle({
@@ -391,7 +410,6 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
               // Missing registry targets are replaced by create() under its owner lease.
             }
           }
-          let provisioned = false;
           if (existing && existingDirectory) {
             if (existing.repoRoot !== requestedRepository.canonicalRoot) {
               return err(
@@ -427,9 +445,14 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
               // Checkout hooks and .openclaw/worktree-setup.sh run repo code; keep them
               // admin-only so this write-scoped path cannot execute gated repo scripts.
               runSetupScript: scopes.includes(ADMIN_SCOPE),
-              ...(commitGuard ? { commitGuard } : {}),
+              onStage: async (stage) => {
+                await startupRuntime.reportStage?.(stage);
+              },
+              onOutput: (chunk) => startupRuntime.reportOutput?.(chunk),
+              ...(startupRuntime.control?.signal ? { signal: startupRuntime.control.signal } : {}),
+              ...(startupRuntime.commitGuard ? { commitGuard: startupRuntime.commitGuard } : {}),
             });
-            provisioned = true;
+            provisionedWorktree = sessionWorktree;
           }
           // Nested workspaces run from the matching subdirectory inside the worktree.
           sessionCwd = sessionWorktree.path;
@@ -447,6 +470,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
           }
           const preparedWorktree = sessionWorktree;
           const preparedSessionRoot = fs.realpathSync(preparedWorktree.path);
+          startupRuntime.commitGuard?.();
           return resultOk({
             spawnedCwd: sessionCwd,
             sessionRoot: preparedSessionRoot,
@@ -456,7 +480,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
               repoRoot: preparedWorktree.repoRoot,
               canonicalWorkspaceDir: workspace,
             },
-            ...(provisioned
+            ...(provisionedWorktree
               ? {
                   rollback: async () => {
                     await managedWorktrees.remove({
@@ -469,6 +493,13 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
               : {}),
           });
         } catch (error) {
+          if (provisionedWorktree) {
+            await managedWorktrees.remove({
+              id: provisionedWorktree.id,
+              reason: "session-create-failed",
+              allowSnapshotLoss: true,
+            });
+          }
           if (error instanceof TypeError && !authority.hasActive()) {
             throw error;
           }
@@ -481,10 +512,17 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
         }
       };
     }
-    let runPayload: Record<string, unknown> | undefined;
-    let runError: unknown;
-    let runMeta: Record<string, unknown> | undefined;
-    let messageSeq: number | undefined;
+    const initialDispatch = createSessionInitialDispatch({
+      active: authority.hasActive,
+      attachments: initialAttachments,
+      client,
+      context,
+      enabled: hasInitialTurn,
+      isWebchatConnect,
+      message: initialMessage,
+      req,
+      worktreeTitle: () => worktreeTitle,
+    });
     const sessionCreation = resolveOperatorSessionCreation(client, { allowTrustedHint: true });
     const spawnRequesterSessionKey =
       sessionCreation.via === "spawn"
@@ -506,6 +544,12 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     if (!authority.ensureActive()) {
       return;
     }
+    const sessionStartupState = buildInitializingWorktreeStartup({
+      attachments: initialAttachments,
+      message: initialMessage,
+      operationId: startupOperationId,
+      startedAt: startupStartedAt,
+    });
     const created = await createGatewaySession({
       cfg,
       key: sessionKey,
@@ -534,7 +578,8 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       spawnedCwd: p.worktree === true ? undefined : sessionCwd,
       sessionRoot: p.worktree === true ? undefined : sessionRoot,
       permissionMode: p.permissionMode ?? (p.worktree === true ? "workspace" : undefined),
-      prepareLifecycle,
+      prepareLifecycle: startupOperationId ? undefined : prepareLifecycle,
+      ...(sessionStartupState ? { startupState: sessionStartupState } : {}),
       onLifecycleCleanupError: (error) => {
         sessionLog.warn(
           `failed to finalize session worktree lifecycle: ${formatErrorMessage(error)}`,
@@ -557,51 +602,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       loadGatewayModelCatalog: () =>
         context.loadGatewayModelCatalog({ agentId: modelCatalogAgentId }),
       ...(commitGuard ? { commitGuard } : {}),
-      afterCreate: async ({ key, agentId, entry, storePath }) => {
-        if (!authority.hasActive()) {
-          return;
-        }
-        if (await worktreeTitle?.persist(agentId, entry, key, storePath)) {
-          emitSessionsChanged(context, { sessionKey: key, agentId, reason: "chat.title" });
-        }
-        if (hasInitialTurn) {
-          if (!authority.hasActive()) {
-            return;
-          }
-          messageSeq =
-            (await readSessionMessageCountAsync({
-              agentId,
-              sessionEntry: entry,
-              sessionId: entry.sessionId,
-              sessionKey: key,
-              storePath,
-            })) + 1;
-          await expectDefined(
-            chatHandlers["chat.send"],
-            "chat.send handler",
-          )({
-            req,
-            params: {
-              sessionKey: key,
-              agentId,
-              message: initialMessage ?? "",
-              idempotencyKey: randomUUID(),
-              ...(initialAttachments ? { attachments: initialAttachments } : {}),
-            },
-            respond: (ok, payload, error, meta) => {
-              if (ok && payload && typeof payload === "object") {
-                runPayload = payload as Record<string, unknown>;
-              } else {
-                runError = error;
-              }
-              runMeta = meta;
-            },
-            context,
-            client,
-            isWebchatConnect,
-          });
-        }
-      },
+      afterCreate: startupOperationId ? undefined : initialDispatch.afterCreate,
     }).catch((error: unknown) => authority.handleClosedError(error));
     if (!created) {
       return;
@@ -610,10 +611,37 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       respond(false, undefined, created.error);
       return;
     }
-    if (created.postCommit.status === "failed") {
-      runError = errorShape(ErrorCodes.UNAVAILABLE, formatErrorMessage(created.postCommit.error));
-    }
     registerCreatedSessionCategory(normalizeOptionalString(p.category), context);
+    if (startupOperationId && prepareLifecycle) {
+      await startSessionWorktreeStartup({
+        cfg,
+        client,
+        commitGuard,
+        context,
+        created,
+        hasInitialTurn,
+        initialAttachments,
+        initialMessage,
+        isWebchatConnect,
+        prepareLifecycle,
+        req,
+        respond,
+        runtime: startupRuntime,
+        sourceCwd: startupSourceCwd,
+        sourceRoot: startupSourceRoot,
+        startedAt: startupStartedAt,
+        startupOperationId,
+        titleModelTarget: catalogTarget?.target ?? requestedModel,
+        worktreeTitle: () => worktreeTitle,
+      });
+      return;
+    }
+    if (created.postCommit.status === "failed") {
+      initialDispatch.result.runError = errorShape(
+        ErrorCodes.UNAVAILABLE,
+        formatErrorMessage(created.postCommit.error),
+      );
+    }
     const createdWorktree = sessionWorktree
       ? {
           id: sessionWorktree.id,
@@ -646,6 +674,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       return;
     }
 
+    const { messageSeq, runError, runMeta, runPayload } = initialDispatch.result;
     const runStarted =
       runPayload !== undefined &&
       shouldAttachPendingMessageSeq({
@@ -682,4 +711,5 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       });
     }
   },
+  "sessions.startup.resolve": sessionsStartupResolveHandler,
 };
