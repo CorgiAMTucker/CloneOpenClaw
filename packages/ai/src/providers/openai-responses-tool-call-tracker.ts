@@ -138,6 +138,14 @@ export function createResponsesToolCallTracker<TState extends ResponsesToolCallS
       }
     },
 
+    hasExactlyActive(expected: Iterable<TState>): boolean {
+      const active = new Set([...indexedCalls.values(), ...unindexedCalls]);
+      const candidates = [...expected];
+      return (
+        active.size === candidates.length && candidates.every((candidate) => active.has(candidate))
+      );
+    },
+
     hasActive(): boolean {
       return indexedCalls.size > 0 || unindexedCalls.size > 0;
     },

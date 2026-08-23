@@ -43,12 +43,12 @@ import {
 } from "./openai-responses-stream-slots-internal.js";
 import {
   createResponsesTerminalController,
-  resolveCompletedResponsesToolCall,
   resolveResponsesToolCallId,
   type ResponsesEventSink,
   type ResponsesThinkingBlock,
   type TextBlockReference,
 } from "./openai-responses-stream-terminal-internal.js";
+import { createResponsesToolCallFinalizer } from "./openai-responses-tool-call-recovery-internal.js";
 import { transportAbortError } from "./transport-stream-shared.js";
 
 type ResponsesConsumedEventType =
@@ -272,6 +272,28 @@ export async function processResponsesStream<TApi extends Api>(
       },
       markFinalized: () => undefined,
     });
+
+  const toolCallFinalizer = createResponsesToolCallFinalizer({
+    tracker: streamingToolCalls,
+    output,
+    stream,
+    forgetOutputSlot: (toolCall) => {
+      for (const slot of outputSlots.values()) {
+        if (slot.type === "toolCall" && slot.toolCall === toolCall) {
+          outputSlots.forget(slot);
+        }
+      }
+    },
+    isFinalized: (item, outputIndex) =>
+      outputItemContentIndexes.get(item) !== undefined &&
+      !streamingToolCalls.resolve(
+        { output_index: outputIndex },
+        readResponsesToolCallItemIdentity(item),
+      ),
+    setContentIndex: (item, contentIndex) => {
+      outputItemContentIndexes.set(item, contentIndex);
+    },
+  });
 
   const guardedStream = adaptResponsesStream(
     withFirstStreamEventTimeout(openaiStream, {
@@ -611,83 +633,14 @@ export async function processResponsesStream<TApi extends Api>(
           outputSlots.forget(outputSlot);
           startedTextBlocksByItemId.delete(item.id);
         } else if (item.type === "function_call") {
-          const streamingToolCall = streamingToolCalls.resolve(
-            event,
-            readResponsesToolCallItemIdentity(item),
-          );
-          // Do not turn an unresolved completion into a second public call while
-          // an indexed call is still open. Its identity or index must match.
-          if (!streamingToolCall && streamingToolCalls.hasActive()) {
-            continue;
-          }
-          const streamedArguments = streamingToolCall?.block.partialJson ?? "";
-          const completedArguments =
-            typeof item.arguments === "string" ? item.arguments : undefined;
-          if (
-            streamingToolCall &&
-            !streamingToolCall.argumentStreamReliable &&
-            !completedArguments
-          ) {
-            continue;
-          }
-          const finalArguments =
-            completedArguments !== undefined &&
-            (completedArguments.length > 0 || !streamedArguments)
-              ? completedArguments
-              : streamedArguments;
-          const validated = resolveCompletedResponsesToolCall(item, {
-            name: streamingToolCall?.block.name,
-            arguments: finalArguments,
-          });
-
-          let toolCall: ToolCall;
-          let contentIndex: number;
-          if (streamingToolCall) {
-            const block = streamingToolCall.block;
-            // The SDK permits the added item to omit its item id, then supplies
-            // the canonical id on completion. Upgrade the same public block so
-            // replay and its function_call_output retain both identities.
-            block.id = resolveResponsesToolCallId(item, block.id);
-            block.name = validated.name;
-            // Finalize in-place and strip the scratch buffer so replay only
-            // carries parsed arguments.
-            block.arguments = validated.arguments;
-            delete (block as { partialJson?: string }).partialJson;
-            toolCall = block;
-            contentIndex = streamingToolCall.contentIndex;
-          } else {
-            toolCall = {
-              type: "toolCall",
-              id: resolveResponsesToolCallId(item),
-              name: validated.name,
-              arguments: validated.arguments,
-            };
-            // Some compatible streams only send the completed item. Preserve
-            // the normal balanced lifecycle and persist the call for replay.
-            blocks.push(toolCall);
-            contentIndex = blocks.length - 1;
-            stream.push({ type: "toolcall_start", contentIndex, partial: output });
-          }
-
-          if (streamingToolCall) {
-            streamingToolCalls.forget(streamingToolCall);
-            for (const slot of outputSlots.values()) {
-              if (slot.type === "toolCall" && slot.toolCall === streamingToolCall) {
-                outputSlots.forget(slot);
-              }
-            }
-          }
-          stream.push({
-            type: "toolcall_end",
-            contentIndex,
-            toolCall,
-            partial: output,
-          });
-          outputItemContentIndexes.set(item, contentIndex);
+          toolCallFinalizer.finalizeEvent(event, item);
         }
       } else if (event.type === "response.completed" || event.type === "response.incomplete") {
         if (streamingToolCalls.hasActive()) {
-          throw new Error("Responses stream completed with unresolved tool calls");
+          if (event.type === "response.incomplete") {
+            throw new Error("Responses stream completed with unresolved tool calls");
+          }
+          toolCallFinalizer.recoverTerminal(event.response.output ?? []);
         }
         finalizeResponse(event.response, event.type);
         if (event.type === "response.completed" || output.stopReason === "length") {
@@ -725,7 +678,9 @@ export async function processResponsesStream<TApi extends Api>(
     return terminalResponse ?? undefined;
   } finally {
     for (const block of output.content) {
-      delete (block as { partialJson?: string }).partialJson;
+      if (block.type === "toolCall") {
+        delete (block as ToolCall & { partialJson?: string }).partialJson;
+      }
     }
   }
 }

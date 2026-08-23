@@ -489,6 +489,310 @@ const fixtures: ParityFixture[] = [
   }),
   unsafeIntegerToolFixture("streamed"),
   unsafeIntegerToolFixture("terminal"),
+  {
+    name: "terminal snapshot completes an active tool call and preserves unsafe integers",
+    events: [
+      {
+        type: "response.output_item.added",
+        output_index: 0,
+        item: {
+          id: "fc_active_terminal_unsafe",
+          call_id: "call_active_terminal_unsafe",
+          type: "function_call",
+          name: "send_message",
+          arguments: "",
+          status: "in_progress",
+        },
+      },
+      {
+        type: "response.function_call_arguments.delta",
+        output_index: 0,
+        item_id: "fc_active_terminal_unsafe",
+        delta: '{"to":',
+      },
+      completed("resp_active_terminal_unsafe", [
+        {
+          id: "fc_active_terminal_unsafe",
+          call_id: "call_active_terminal_unsafe",
+          type: "function_call",
+          name: "send_message",
+          arguments: '{"to":1481220477346119781,"safe":42}',
+          status: "completed",
+        },
+      ]),
+    ],
+    canonical: {
+      events: [
+        { type: "toolcall_start", contentIndex: 0 },
+        { type: "toolcall_delta", contentIndex: 0, delta: '{"to":' },
+        { type: "toolcall_end", contentIndex: 0 },
+      ],
+      content: [
+        {
+          type: "toolCall",
+          id: "call_active_terminal_unsafe|fc_active_terminal_unsafe",
+          name: "send_message",
+          arguments: { to: "1481220477346119781", safe: 42 },
+          partialJson: false,
+        },
+      ],
+      responseId: "resp_active_terminal_unsafe",
+      stopReason: "toolUse",
+      error: null,
+    },
+  },
+  {
+    name: "terminal recovery skips a finalized call before an active call",
+    events: [
+      {
+        type: "response.output_item.done",
+        output_index: 0,
+        item: {
+          id: "fc_already_finalized",
+          call_id: "call_already_finalized",
+          type: "function_call",
+          name: "lookup",
+          arguments: '{"slot":0}',
+          status: "completed",
+        },
+      },
+      {
+        type: "response.output_item.added",
+        output_index: 1,
+        item: {
+          id: "fc_active_after_finalized",
+          call_id: "call_active_after_finalized",
+          type: "function_call",
+          name: "lookup",
+          arguments: "",
+          status: "in_progress",
+        },
+      },
+      completed("resp_finalized_then_active", [
+        {
+          id: "fc_already_finalized",
+          call_id: "call_already_finalized",
+          type: "function_call",
+          name: "lookup",
+          arguments: '{"slot":0}',
+          status: "completed",
+        },
+        {
+          id: "fc_active_after_finalized",
+          call_id: "call_active_after_finalized",
+          type: "function_call",
+          name: "lookup",
+          arguments: '{"slot":1}',
+          status: "completed",
+        },
+      ]),
+    ],
+    canonical: {
+      events: [
+        { type: "toolcall_start", contentIndex: 0 },
+        { type: "toolcall_end", contentIndex: 0 },
+        { type: "toolcall_start", contentIndex: 1 },
+        { type: "toolcall_end", contentIndex: 1 },
+      ],
+      content: [
+        {
+          type: "toolCall",
+          id: "call_already_finalized|fc_already_finalized",
+          name: "lookup",
+          arguments: { slot: 0 },
+          partialJson: false,
+        },
+        {
+          type: "toolCall",
+          id: "call_active_after_finalized|fc_active_after_finalized",
+          name: "lookup",
+          arguments: { slot: 1 },
+          partialJson: false,
+        },
+      ],
+      responseId: "resp_finalized_then_active",
+      stopReason: "toolUse",
+      error: null,
+    },
+  },
+  {
+    name: "terminal snapshot reconciles parallel active tool calls by output index",
+    events: [
+      {
+        type: "response.output_item.added",
+        output_index: 0,
+        item: {
+          id: "fc_active_first",
+          call_id: "call_active_first",
+          type: "function_call",
+          name: "lookup",
+          arguments: "",
+          status: "in_progress",
+        },
+      },
+      {
+        type: "response.output_item.added",
+        output_index: 1,
+        item: {
+          id: "fc_active_second",
+          call_id: "call_active_second",
+          type: "function_call",
+          name: "lookup",
+          arguments: "",
+          status: "in_progress",
+        },
+      },
+      completed("resp_active_parallel", [
+        {
+          id: "fc_active_first_rotated",
+          call_id: "call_active_first",
+          type: "function_call",
+          name: "lookup",
+          arguments: '{"slot":1}',
+          status: "completed",
+        },
+        {
+          id: "fc_active_second_rotated",
+          call_id: "call_active_second",
+          type: "function_call",
+          name: "lookup",
+          arguments: '{"slot":2}',
+          status: "completed",
+        },
+      ]),
+    ],
+    canonical: {
+      events: [
+        { type: "toolcall_start", contentIndex: 0 },
+        { type: "toolcall_start", contentIndex: 1 },
+        { type: "toolcall_end", contentIndex: 0 },
+        { type: "toolcall_end", contentIndex: 1 },
+      ],
+      content: [
+        {
+          type: "toolCall",
+          id: "call_active_first|fc_active_first_rotated",
+          name: "lookup",
+          arguments: { slot: 1 },
+          partialJson: false,
+        },
+        {
+          type: "toolCall",
+          id: "call_active_second|fc_active_second_rotated",
+          name: "lookup",
+          arguments: { slot: 2 },
+          partialJson: false,
+        },
+      ],
+      responseId: "resp_active_parallel",
+      stopReason: "toolUse",
+      error: null,
+    },
+  },
+  {
+    name: "terminal snapshot keeps an incomplete active tool call unresolved",
+    events: [
+      {
+        type: "response.output_item.added",
+        output_index: 0,
+        item: {
+          id: "fc_active_terminal_incomplete",
+          call_id: "call_active_terminal_incomplete",
+          type: "function_call",
+          name: "lookup",
+          arguments: "",
+          status: "in_progress",
+        },
+      },
+      completed("resp_active_terminal_incomplete", [
+        {
+          id: "fc_active_terminal_incomplete",
+          call_id: "call_active_terminal_incomplete",
+          type: "function_call",
+          name: "lookup",
+          arguments: '{"q":"x"}',
+          status: "incomplete",
+        },
+      ]),
+    ],
+    canonical: {
+      events: [{ type: "toolcall_start", contentIndex: 0 }],
+      content: [
+        {
+          type: "toolCall",
+          id: "call_active_terminal_incomplete|fc_active_terminal_incomplete",
+          name: "lookup",
+          arguments: {},
+          partialJson: false,
+        },
+      ],
+      responseId: null,
+      stopReason: "stop",
+      error: "Responses stream completed with an incomplete terminal tool call",
+    },
+  },
+  {
+    name: "terminal snapshot fails closed for parallel anonymous active tool calls",
+    events: [
+      {
+        type: "response.output_item.added",
+        item: {
+          type: "function_call",
+          name: "lookup",
+          arguments: "",
+          status: "in_progress",
+        },
+      },
+      {
+        type: "response.output_item.added",
+        item: {
+          type: "function_call",
+          name: "lookup",
+          arguments: "",
+          status: "in_progress",
+        },
+      },
+      completed("resp_active_anonymous_parallel", [
+        {
+          type: "function_call",
+          name: "lookup",
+          arguments: '{"slot":1}',
+          status: "completed",
+        },
+        {
+          type: "function_call",
+          name: "lookup",
+          arguments: '{"slot":2}',
+          status: "completed",
+        },
+      ]),
+    ],
+    canonical: {
+      events: [
+        { type: "toolcall_start", contentIndex: 0 },
+        { type: "toolcall_start", contentIndex: 1 },
+      ],
+      content: [
+        {
+          type: "toolCall",
+          id: "call_<generated>",
+          name: "lookup",
+          arguments: {},
+          partialJson: false,
+        },
+        {
+          type: "toolCall",
+          id: "call_<generated>",
+          name: "lookup",
+          arguments: {},
+          partialJson: false,
+        },
+      ],
+      responseId: null,
+      stopReason: "stop",
+      error: "Responses stream completed with unresolved tool calls",
+    },
+  },
   rejectedTerminalToolBatchFixture({
     name: "terminal tool batch rejects a later incomplete call before executing earlier calls",
     status: "incomplete",
