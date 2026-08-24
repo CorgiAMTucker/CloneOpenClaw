@@ -12,7 +12,10 @@ import {
 import { isSessionArchiveArtifactName } from "../config/sessions/artifacts.js";
 import type { TranscriptEvent } from "../config/sessions/session-accessor.sqlite-contract.js";
 import { resolveSqliteTranscriptArchiveDirectory } from "../config/sessions/session-accessor.sqlite-scope.js";
-import { rewriteSqliteTranscriptEventRowsInTransaction } from "../config/sessions/session-accessor.sqlite-transcript-store.js";
+import {
+  finalizeSqliteTranscriptEventRewriteInTransaction,
+  rewriteSqliteTranscriptEventRowsInTransaction,
+} from "../config/sessions/session-accessor.sqlite-transcript-store.js";
 import {
   canonicalizePersistedUserMessageMedia,
   hasMeaningfulRetiredMediaCarrier,
@@ -46,12 +49,18 @@ import {
   runSqliteImmediateTransactionSync,
 } from "./sqlite-transaction.js";
 import { readSqliteUserVersion } from "./sqlite-user-version.js";
+import {
+  forEachMediaEventBatch,
+  hasMediaPersistenceMigrationReceipt,
+  mediaSourceDriftMessage,
+  readMediaSourceVersion,
+  recordMediaPersistenceMigrationReceipt,
+} from "./state-migrations.media-persistence-sqlite.js";
 import { resolveAgentDatabaseMigrationTargets } from "./state-migrations.media-persistence-targets.js";
 import type { MigrationMessages } from "./state-migrations.types.js";
 
 const PREVIOUS_MEDIA_SCHEMA_VERSION = OPENCLAW_AGENT_SCHEMA_VERSION - 1;
 const ARCHIVE_TEMP_MARKER = ".media-retirement";
-const MEDIA_MIGRATION_ROW_BATCH_SIZE = 64;
 
 type MediaMigrationDatabase = Pick<
   OpenClawAgentKyselyDatabase,
@@ -115,57 +124,33 @@ function assertEventIdentitiesUnchanged(
   }
 }
 
-function forEachMediaEventBatch(params: {
-  database: DatabaseSync;
-  table: "trajectory_runtime_events" | "transcript_events";
-  visit: (sessionId: string, rows: Array<{ event_json: string; seq: number }>) => void;
-}): void {
-  const db = getNodeSqliteKysely<MediaMigrationDatabase>(params.database);
-  const sessionIds = executeSqliteQuerySync(
-    params.database,
-    db.selectFrom(params.table).select("session_id").distinct().orderBy("session_id", "asc"),
-  ).rows.map((row) => row.session_id);
-  for (const sessionId of sessionIds) {
-    let afterSeq: number | undefined;
-    while (true) {
-      let query = db
-        .selectFrom(params.table)
-        .select(["seq", "event_json"])
-        .where("session_id", "=", sessionId)
-        .orderBy("seq", "asc")
-        .limit(MEDIA_MIGRATION_ROW_BATCH_SIZE);
-      if (afterSeq !== undefined) {
-        query = query.where("seq", ">", afterSeq);
-      }
-      const rows = executeSqliteQuerySync(params.database, query).rows;
-      if (rows.length === 0) {
-        break;
-      }
-      params.visit(sessionId, rows);
-      afterSeq = rows.at(-1)?.seq;
-    }
-  }
-}
-
 function scanTranscriptRows(params: {
   database: DatabaseSync;
   pathname: string;
   writer?: OpenClawAgentDatabase;
 }): number {
   const { database, pathname, writer } = params;
-  const db = getNodeSqliteKysely<MediaMigrationDatabase>(database);
-  const sessionRows = executeSqliteQuerySync(
-    database,
-    db.selectFrom("session_windows").select(["session_id", "session_key"]),
-  ).rows;
-  const sessionKeys = new Map(sessionRows.map((row) => [row.session_id, row.session_key]));
-  const changedSessionIds = new Set<string>();
+  const readSessionKey = database.prepare(
+    "SELECT session_key FROM session_windows WHERE session_id = ?",
+  );
+  let activeSessionId: string | undefined;
+  let activeSessionKey: string | undefined;
+  let activeSessionChanged = false;
+  let changedSessions = 0;
   forEachMediaEventBatch({
     database,
     table: "transcript_events",
-    visit: (sessionId, rows) => {
-      const sessionKey = sessionKeys.get(sessionId);
-      if (!sessionKey) {
+    visit: (sessionId, rows, { lastBatch }) => {
+      if (activeSessionId !== sessionId) {
+        const session = readSessionKey.get(sessionId);
+        if (!isRecord(session) || typeof session.session_key !== "string") {
+          throw new Error(`${pathname}:${sessionId} has transcript rows without a session window`);
+        }
+        activeSessionId = sessionId;
+        activeSessionKey = session.session_key;
+        activeSessionChanged = false;
+      }
+      if (!activeSessionKey) {
         throw new Error(`${pathname}:${sessionId} has transcript rows without a session window`);
       }
       const rewrites = rows.flatMap((row) => {
@@ -178,19 +163,31 @@ function scanTranscriptRows(params: {
         if (eventIdentity(event) !== eventIdentity(transformed.event)) {
           throw new Error(`${owner} event identity changed during media migration`);
         }
-        changedSessionIds.add(sessionId);
+        if (!activeSessionChanged) {
+          activeSessionChanged = true;
+          changedSessions += 1;
+        }
         return [{ event: transformed.event, expectedEventJson: row.event_json, seq: row.seq }];
       });
       if (writer && rewrites.length > 0) {
         rewriteSqliteTranscriptEventRowsInTransaction(
           writer,
-          { agentId: writer.agentId, path: pathname, sessionId, sessionKey },
+          { agentId: writer.agentId, path: pathname, sessionId, sessionKey: activeSessionKey },
           rewrites,
+          { finalize: false },
         );
+      }
+      if (writer && lastBatch && activeSessionChanged) {
+        finalizeSqliteTranscriptEventRewriteInTransaction(writer, {
+          agentId: writer.agentId,
+          path: pathname,
+          sessionId,
+          sessionKey: activeSessionKey,
+        });
       }
     },
   });
-  return changedSessionIds.size;
+  return changedSessions;
 }
 
 function rewriteTrajectoryEventJson(eventJson: string, owner: string): string {
@@ -254,61 +251,6 @@ function scanTrajectoryRows(params: {
     },
   });
   return changedRows;
-}
-
-type MediaSourceVersion = {
-  dataVersion: number;
-  trajectoryBytes: number;
-  trajectoryRows: number;
-  transcriptBytes: number;
-  transcriptCreatedAt: number;
-  transcriptRows: number;
-};
-
-function readMediaSourceVersion(database: DatabaseSync): MediaSourceVersion {
-  const dataVersionRow = database.prepare("PRAGMA data_version").get();
-  const counts = database
-    .prepare(
-      `SELECT
-        (SELECT COUNT(*) FROM transcript_events) AS transcript_rows,
-        (SELECT COALESCE(SUM(LENGTH(event_json)), 0) FROM transcript_events) AS transcript_bytes,
-        (SELECT COALESCE(SUM(created_at), 0) FROM transcript_events) AS transcript_created_at,
-        (SELECT COUNT(*) FROM trajectory_runtime_events) AS trajectory_rows,
-        (SELECT COALESCE(SUM(LENGTH(event_json)), 0) FROM trajectory_runtime_events) AS trajectory_bytes`,
-    )
-    .get();
-  const number = (value: unknown): number =>
-    typeof value === "bigint" ? Number(value) : typeof value === "number" ? value : 0;
-  const count = (key: string): number => number(isRecord(counts) ? counts[key] : undefined);
-  return {
-    dataVersion: number(isRecord(dataVersionRow) ? dataVersionRow.data_version : undefined),
-    trajectoryBytes: count("trajectory_bytes"),
-    trajectoryRows: count("trajectory_rows"),
-    transcriptBytes: count("transcript_bytes"),
-    transcriptCreatedAt: count("transcript_created_at"),
-    transcriptRows: count("transcript_rows"),
-  };
-}
-
-function mediaSourceDriftMessage(
-  pathname: string,
-  expected: MediaSourceVersion,
-  current: MediaSourceVersion,
-): string {
-  if (
-    expected.transcriptRows !== current.transcriptRows ||
-    expected.transcriptBytes !== current.transcriptBytes ||
-    expected.transcriptCreatedAt !== current.transcriptCreatedAt
-  ) {
-    return `${pathname} transcript source changed before migration commit`;
-  }
-  if (
-    expected.trajectoryRows !== current.trajectoryRows ||
-    expected.trajectoryBytes !== current.trajectoryBytes
-  ) {
-    return `${pathname} trajectory source changed before migration commit`;
-  }
-  return `${pathname} source changed before migration transaction`;
 }
 
 function createMigrationDatabaseHandle(
@@ -377,22 +319,63 @@ function migrateAgentDatabase(params: {
       });
     }
     assertOpenClawAgentSchemaContains(database, params.pathname, OPENCLAW_AGENT_SCHEMA_SQL);
+    const db = getNodeSqliteKysely<MediaMigrationDatabase>(database);
     const versionAdvanced = userVersion === PREVIOUS_MEDIA_SCHEMA_VERSION;
+    if (!versionAdvanced && hasMediaPersistenceMigrationReceipt(database)) {
+      return { rewrittenSessions: 0, rewrittenTrajectoryRows: 0, versionAdvanced: false };
+    }
     if (!versionAdvanced) {
       const detected = runSqliteDeferredTransactionSync(
         database,
-        () => ({
-          rewrittenSessions: scanTranscriptRows({ database, pathname: params.pathname }),
-          rewrittenTrajectoryRows: scanTrajectoryRows({
+        () => {
+          const rewrittenSessions = scanTranscriptRows({
+            database,
+            pathname: params.pathname,
+          });
+          const rewrittenTrajectoryRows = scanTrajectoryRows({
             database,
             pathname: params.pathname,
             rewrite: false,
-          }),
-        }),
+          });
+          return {
+            rewrittenSessions,
+            rewrittenTrajectoryRows,
+            sourceVersion: readMediaSourceVersion(database),
+          };
+        },
         { databaseLabel: params.pathname, operationLabel: "media-persistence-detection" },
       );
       if (detected.rewrittenSessions === 0 && detected.rewrittenTrajectoryRows === 0) {
-        return { ...detected, versionAdvanced: false };
+        params.beforeTransaction?.();
+        runSqliteImmediateTransactionSync(
+          database,
+          () => {
+            const currentSourceVersion = readMediaSourceVersion(database);
+            if (currentSourceVersion.dataVersion !== detected.sourceVersion.dataVersion) {
+              throw new Error(
+                mediaSourceDriftMessage(
+                  params.pathname,
+                  detected.sourceVersion,
+                  currentSourceVersion,
+                ),
+              );
+            }
+            recordMediaPersistenceMigrationReceipt({
+              agentId: params.agentId,
+              database,
+            });
+          },
+          {
+            busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+            databaseLabel: params.pathname,
+            operationLabel: "media-persistence-receipt",
+          },
+        );
+        return {
+          rewrittenSessions: 0,
+          rewrittenTrajectoryRows: 0,
+          versionAdvanced: false,
+        };
       }
     }
 
@@ -419,7 +402,6 @@ function migrateAgentDatabase(params: {
           rewrite: true,
         });
         if (versionAdvanced) {
-          const db = getNodeSqliteKysely<MediaMigrationDatabase>(database);
           database.exec(`PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION};`);
           executeSqliteQuerySync(
             database,
@@ -433,6 +415,7 @@ function migrateAgentDatabase(params: {
               .where("meta_key", "=", "primary"),
           );
         }
+        recordMediaPersistenceMigrationReceipt({ agentId: params.agentId, database });
         return { rewrittenSessions, rewrittenTrajectoryRows };
       },
       {

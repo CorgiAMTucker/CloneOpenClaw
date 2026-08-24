@@ -403,6 +403,7 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
     expectedEventJson: string;
     seq: number;
   }[],
+  options: { finalize?: boolean } = {},
 ): void {
   if (rows.length === 0) {
     return;
@@ -425,6 +426,17 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
       );
     }
   }
+  if (options.finalize === false) {
+    return;
+  }
+  finalizeSqliteTranscriptEventRewriteInTransaction(database, resolved);
+}
+
+/** Finalize a paged exact-row rewrite after every page has been applied. */
+export function finalizeSqliteTranscriptEventRewriteInTransaction(
+  database: OpenClawAgentDatabase,
+  resolved: ResolvedTranscriptScope,
+): void {
   rotateTranscriptGenerationInTransaction(database, resolved.sessionId);
   touchTranscriptMutationInTransaction(database, resolved.sessionId);
   reconcileSessionTranscriptIndexInTransaction(database.db, resolved.sessionId);

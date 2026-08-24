@@ -148,6 +148,11 @@ function readDatabaseSnapshot(databasePath: string) {
         "SELECT session_id,generation FROM transcript_rewrite_watermarks ORDER BY session_id",
       )
       .all();
+    const mediaMigrationReceipt = database
+      .prepare(
+        "SELECT meta_key,role,schema_version,agent_id FROM schema_meta WHERE meta_key = 'media-persistence-v1'",
+      )
+      .get();
     const trajectoryCount = database
       .prepare("SELECT count(*) AS count FROM trajectory_runtime_events")
       .get() as { count: number };
@@ -166,6 +171,7 @@ function readDatabaseSnapshot(databasePath: string) {
       activeBranch,
       generations,
       identities,
+      mediaMigrationReceipt,
       rows,
       trajectoryCount: trajectoryCount.count,
       trajectoryRows,
@@ -413,6 +419,12 @@ describe("legacy media persistence doctor migration", () => {
     expect(after.activeBranch).toEqual(before.activeBranch);
     expect(after.windows).toEqual(before.windows);
     expect(after.generations).not.toEqual(before.generations);
+    expect(after.mediaMigrationReceipt).toEqual({
+      agent_id: "main",
+      meta_key: "media-persistence-v1",
+      role: "agent",
+      schema_version: 1,
+    });
     const messages = after.rows.map((row) => (JSON.parse(row.event_json) as FixtureEvent).message);
     expect(messages).toEqual([
       expect.objectContaining({
