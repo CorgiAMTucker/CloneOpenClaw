@@ -2,12 +2,17 @@
 // runtime's user-mcp-server projection so the bundled Codex app-server harness
 // can attach the same user `mcp.servers` entries to its thread config without
 // deep-importing core helpers.
+import {
+  captureCronScheduledToolAuthority,
+  pinExecToolTarget,
+} from "../agents/exec-tool-target-pinning.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import type {
   CronCreatorToolAllowlistEntry,
   CronToolsAllowCaptureRef,
 } from "../agents/tools/cron-tool.types.js";
 
+export { pinExecToolTarget };
 export {
   buildCodexUserMcpServersThreadConfigPatch,
   buildCodexUserMcpServersThreadConfigPatchForRuntime,
@@ -37,5 +42,11 @@ export async function captureFinalCodexCronCreatorToolAllowlist(
 ) {
   const [{ captureFinalEffectiveCronCreatorToolAllowlist: capture }, { getPluginToolMeta }] =
     await Promise.all([import("../agents/tools/cron-tool.js"), import("../plugins/tools.js")]);
-  return capture(target, captureRef, tools, (tool) => getPluginToolMeta(tool));
+  capture(target, captureRef, tools, (tool) => getPluginToolMeta(tool));
+  return captureCronScheduledToolAuthority(tools, {
+    version: 1,
+    runtimeId: "codex",
+    namespace: "scheduled-tools",
+    payload: { version: 1 },
+  });
 }

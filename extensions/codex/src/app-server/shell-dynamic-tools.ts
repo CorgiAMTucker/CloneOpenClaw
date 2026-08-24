@@ -1,9 +1,14 @@
+import type { EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { pinExecToolTarget } from "openclaw/plugin-sdk/codex-mcp-projection";
 import type { CodexPluginConfig } from "./config.js";
 import { normalizeCodexDynamicToolName } from "./dynamic-tool-profile.js";
 
 type OpenClawCodingToolsFactory =
   (typeof import("openclaw/plugin-sdk/agent-harness"))["createOpenClawCodingTools"];
 type OpenClawDynamicTool = ReturnType<OpenClawCodingToolsFactory>[number];
+type SealScheduledToolProjection = NonNullable<
+  EmbeddedRunAttemptParams["hostCapabilities"]["sealScheduledToolProjection"]
+>;
 type ExecAliasParams =
   | { host: "gateway"; processAliasAvailable: boolean; ask?: "always" }
   | { host: "node"; node?: string };
@@ -11,14 +16,6 @@ type ExecAliasParams =
 export const CODEX_NODE_EXEC_DYNAMIC_TOOL_NAME = "node_exec";
 export const CODEX_GATEWAY_EXEC_DYNAMIC_TOOL_NAME = "gateway_exec";
 export const CODEX_GATEWAY_PROCESS_DYNAMIC_TOOL_NAME = "gateway_process";
-const CODEX_EXEC_POLICY_PARAMETER_NAMES = new Set(["host", "security", "ask"]);
-const CODEX_NODE_EXEC_PARAMETER_NAMES = new Set([
-  "command",
-  "workdir",
-  "env",
-  "timeoutSeconds",
-  "node",
-]);
 const PROCESS_FOLLOWUP_TEXT =
   "Use process (list/poll/log/write/send-keys/submit/paste/kill/clear/remove) for follow-up.";
 
@@ -36,6 +33,7 @@ export function isCodexDynamicToolExcluded(
 export function createExecAliasDynamicTool(
   execTool: OpenClawDynamicTool,
   params: ExecAliasParams,
+  sealScheduledToolProjection?: SealScheduledToolProjection,
 ): OpenClawDynamicTool {
   const pinnedNode = params.host === "node" ? params.node?.trim() : undefined;
   const nodeAlias = params.host === "node";
@@ -51,102 +49,45 @@ export function createExecAliasDynamicTool(
     : gatewayProcessAliasAvailable
       ? "Use gateway_process (list/poll/log/write/send-keys/submit/paste/kill/clear/remove) for follow-up."
       : "Background session follow-up is unavailable because gateway_process is not exposed. Rerun without background=true and set yieldMs high enough to wait for completion.";
-  return {
-    ...execTool,
+  const pinnedTool = pinExecToolTarget(
+    execTool,
+    nodeAlias
+      ? { host: "node", ...(pinnedNode ? { node: pinnedNode } : {}) }
+      : { host: "gateway", ...(params.ask ? { ask: params.ask } : {}) },
+  );
+  const execute: OpenClawDynamicTool["execute"] = async (toolCallId, args, signal, onUpdate) => {
+    const result = await pinnedTool.execute(toolCallId, args, signal, onUpdate);
+    return {
+      ...result,
+      content: result.content.map((item) =>
+        item.type === "text"
+          ? Object.assign({}, item, {
+              text: item.text.replace(PROCESS_FOLLOWUP_TEXT, followupText),
+            })
+          : item,
+      ),
+    };
+  };
+  const alias = {
+    ...pinnedTool,
     name,
     description,
-    parameters: hideExecDynamicToolParameters(
-      execTool.parameters,
-      !nodeAlias || Boolean(pinnedNode),
-      nodeAlias,
-    ),
-    execute: async (toolCallId, args, signal, onUpdate) => {
-      const result = await execTool.execute(
-        toolCallId,
-        pinExecDynamicToolArgs(args, params, pinnedNode),
-        signal,
-        onUpdate,
-      );
-      return {
-        ...result,
-        content: result.content.map((item) =>
-          item.type === "text"
-            ? Object.assign({}, item, {
-                text: item.text.replace(PROCESS_FOLLOWUP_TEXT, followupText),
-              })
-            : item,
-        ),
-      };
-    },
+    execute,
   };
+  return nodeAlias || !sealScheduledToolProjection
+    ? alias
+    : sealScheduledToolProjection(execTool, alias);
 }
 
 export function createGatewayProcessAliasDynamicTool(
   processTool: OpenClawDynamicTool,
+  sealScheduledToolProjection?: SealScheduledToolProjection,
 ): OpenClawDynamicTool {
-  return {
+  const alias = {
     ...processTool,
     name: CODEX_GATEWAY_PROCESS_DYNAMIC_TOOL_NAME,
     description:
       "Manage background shell sessions in the existing per-session OpenClaw process scope: list, poll, log, write, send-keys, submit, paste, kill, clear, or remove. Use for gateway_exec follow-up; use native Codex shell session handling for ordinary local work.",
   };
-}
-
-function pinExecDynamicToolArgs(
-  args: unknown,
-  params: ExecAliasParams,
-  configuredNode?: string,
-): unknown {
-  const source = normalizeExecDynamicToolArgs(args);
-  const { host: _host, security: _security, ask: _ask, node: requestedNode, ...rest } = source;
-  if (params.host === "gateway") {
-    return { ...rest, host: params.host, ...(params.ask ? { ask: params.ask } : {}) };
-  }
-  const nodeArgs = Object.fromEntries(
-    Object.entries(rest).filter(([name]) => CODEX_NODE_EXEC_PARAMETER_NAMES.has(name)),
-  );
-  const node = configuredNode ?? (typeof requestedNode === "string" ? requestedNode.trim() : "");
-  return {
-    ...nodeArgs,
-    host: params.host,
-    ...(node ? { node } : {}),
-  };
-}
-
-function normalizeExecDynamicToolArgs(args: unknown): Record<string, unknown> {
-  return args && typeof args === "object" && !Array.isArray(args)
-    ? (args as Record<string, unknown>)
-    : {};
-}
-
-function hideExecDynamicToolParameters(
-  parameters: OpenClawDynamicTool["parameters"],
-  hideNode: boolean,
-  nodeOnly: boolean,
-) {
-  if (!parameters || typeof parameters !== "object" || Array.isArray(parameters)) {
-    return parameters;
-  }
-  const schema = parameters as Record<string, unknown>;
-  const rawProperties = schema.properties;
-  if (!rawProperties || typeof rawProperties !== "object" || Array.isArray(rawProperties)) {
-    return parameters;
-  }
-  const includeParameter = (name: string) =>
-    nodeOnly
-      ? CODEX_NODE_EXEC_PARAMETER_NAMES.has(name) && !(hideNode && name === "node")
-      : !CODEX_EXEC_POLICY_PARAMETER_NAMES.has(normalizeCodexDynamicToolName(name)) &&
-        !(hideNode && normalizeCodexDynamicToolName(name) === "node");
-  const nextProperties = Object.fromEntries(
-    Object.entries(rawProperties).filter(([name]) => includeParameter(name)),
-  );
-  const rawRequired = schema.required;
-  const nextRequired = Array.isArray(rawRequired)
-    ? rawRequired.filter((name) => typeof name !== "string" || includeParameter(name))
-    : rawRequired;
-  return {
-    ...schema,
-    properties: nextProperties,
-    ...(Array.isArray(rawRequired) ? { required: nextRequired } : {}),
-  };
+  return sealScheduledToolProjection ? sealScheduledToolProjection(processTool, alias) : alias;
 }
