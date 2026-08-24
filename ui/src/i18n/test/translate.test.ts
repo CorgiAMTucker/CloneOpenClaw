@@ -28,4 +28,10 @@ describe("i18n", () => {
     // but let's assume it falls back to English for now.
     expect(t("common.health")).toBeDefined();
   });
+
+  it("should detect and load Swedish", async () => {
+    await i18n.setLocale("sv");
+    expect(i18n.getLocale()).toBe("sv");
+    expect(t("common.health")).toBe("Status");
+  });
 });
