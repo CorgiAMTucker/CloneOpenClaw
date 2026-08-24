@@ -1,9 +1,24 @@
 /** Regression coverage for ACP background-task summary truncation boundaries. */
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import type { AdmittedRunContext } from "../../agents/admitted-run-context.js";
+import { createExecutionIdentityAdmissionToken } from "../../audit/execution-identity-admission.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
+import {
+  closeOpenClawStateDatabaseForTest,
+  openOpenClawStateDatabase,
+} from "../../state/openclaw-state-db.js";
+import { findTaskByRunId } from "../../tasks/task-registry.js";
+import {
+  resetTaskRegistryForTests,
+  resetTaskFlowRegistryForTests,
+} from "../../tasks/task-runtime.test-helpers.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { AcpRuntimeError } from "../runtime/errors.js";
 import {
   appendBackgroundTaskProgressSummary,
+  bindBackgroundTaskExecution,
+  createBackgroundTaskRecord,
   resolveBackgroundTaskContext,
   resolveBackgroundTaskFailureStatus,
 } from "./manager.background-task.js";
@@ -12,6 +27,12 @@ import type { AcpSessionManagerDeps } from "./manager.types.js";
 
 // U+1F99E (🦞) is a surrogate pair in UTF-16; a raw .slice() boundary can split it.
 const LOBSTER = "🦞";
+
+afterEach(() => {
+  closeOpenClawStateDatabaseForTest();
+  resetTaskRegistryForTests({ persist: false });
+  resetTaskFlowRegistryForTests({ persist: false });
+});
 
 const HIGH_SURROGATE_WITHOUT_LOW = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/;
 
@@ -83,5 +104,64 @@ describe("resolveBackgroundTaskFailureStatus", () => {
         new AcpRuntimeError("ACP_TURN_FAILED", "backend said the request timed out"),
       ),
     ).toBe("failed");
+  });
+});
+
+describe("ACP background task execution binding", () => {
+  it("binds the exact admitted execution only at prompt submission", async () => {
+    await withOpenClawTestState(
+      { layout: "state-only", prefix: "openclaw-acp-execution-binding-" },
+      async () => {
+        resetTaskRegistryForTests();
+        resetTaskFlowRegistryForTests();
+        const admitted: AdmittedRunContext = {
+          operationalRunInstance: { instanceId: "instance-acp", runId: "run-acp" },
+          executionIdentityToken: createExecutionIdentityAdmissionToken("run-acp", {
+            contextId: "context-acp",
+            executionId: "execution-acp",
+          }),
+        };
+        const record = createBackgroundTaskRecord(
+          {
+            requesterSessionKey: "agent:main:main",
+            childSessionKey: "agent:qa:child",
+            runId: "run-acp",
+            task: "private",
+          },
+          100,
+        );
+        const task = findTaskByRunId("run-acp");
+        if (!record || !task?.parentFlowId) {
+          throw new Error("expected ACP task and owner flow");
+        }
+        const db = openOpenClawStateDatabase().db;
+        expect(tableExists(db, "execution_owner_lifecycle_bindings")).toBe(false);
+
+        bindBackgroundTaskExecution(record, admitted);
+
+        expect(
+          db
+            .prepare(
+              `SELECT owner_kind, owner_id, context_id, execution_id
+               FROM execution_owner_lifecycle_bindings
+               ORDER BY owner_kind`,
+            )
+            .all(),
+        ).toEqual([
+          {
+            owner_kind: "flow",
+            owner_id: task.parentFlowId,
+            context_id: "context-acp",
+            execution_id: "execution-acp",
+          },
+          {
+            owner_kind: "task",
+            owner_id: task.taskId,
+            context_id: "context-acp",
+            execution_id: "execution-acp",
+          },
+        ]);
+      },
+    );
   });
 });
