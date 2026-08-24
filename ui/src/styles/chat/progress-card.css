@@ -391,15 +391,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-.session-progress-card--composer {
-  flex: 1 1 100%;
-  overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--border));
-  border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--accent-subtle) 42%, var(--panel-strong));
-  animation: fade-in 0.2s var(--ease-out);
-}
-
 .session-progress-card--rail {
   flex: 0 0 auto;
   margin: 10px 14px 0;
@@ -430,48 +421,6 @@
   gap: var(--space-2);
 }
 
-.session-progress-card__summary {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto auto auto;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-  padding: 7px 9px;
-  color: var(--text);
-  cursor: var(--cursor-action);
-  list-style: none;
-  user-select: none;
-}
-
-.session-progress-card__summary::-webkit-details-marker {
-  display: none;
-}
-
-.session-progress-card__chevron {
-  display: inline-flex;
-  width: 14px;
-  height: 14px;
-  align-items: center;
-  justify-content: center;
-  color: var(--muted);
-  transition: transform 0.16s var(--ease-out);
-}
-
-.session-progress-card__chevron svg {
-  width: 14px;
-  height: 14px;
-}
-
-.session-progress-card--composer:not([open]) .session-progress-card__chevron {
-  transform: rotate(-90deg);
-}
-
-.session-progress-card__summary:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--accent) 65%, transparent);
-  outline-offset: -2px;
-}
-
-.session-progress-card__current-marker,
 .session-progress-card__step-marker {
   display: inline-flex;
   box-sizing: border-box;
@@ -479,44 +428,13 @@
   height: var(--session-progress-marker-size);
   align-items: center;
   justify-content: center;
-  align-self: start;
-  flex: none;
-  padding: 0;
-  margin: 0;
-  font-size: 0;
-  line-height: 0;
+  flex-shrink: 0;
+  transform: translateX(-5px);
 }
 
-.session-progress-card__current-marker svg,
 .session-progress-card__step-marker svg {
-  width: var(--session-progress-marker-size);
-  height: var(--session-progress-marker-size);
-  margin: 0;
-  stroke-width: 1.5px;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
-.session-progress-card__current-marker {
-  color: var(--session-progress-neutral);
-}
-
-.session-progress-card__current-marker > .session-run-spinner,
-.session-progress-card__step-marker > .session-run-spinner {
-  width: var(--session-progress-marker-size);
-  height: var(--session-progress-marker-size);
-  border-color: color-mix(in srgb, var(--session-progress-neutral) 28%, transparent);
-  border-top-color: var(--session-progress-neutral);
-}
-
-.session-progress-card__current {
-  min-width: 0;
-  overflow: hidden;
-  font-size: var(--control-ui-text-sm);
-  font-weight: 500;
-  line-height: 1.35;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  width: 13px;
+  height: 13px;
 }
 
 .session-progress-card__count {
@@ -531,11 +449,6 @@
   min-width: 22px;
   height: 22px;
   min-height: 22px;
-}
-
-.session-progress-card--composer .session-progress-card__body {
-  padding: 7px 9px 8px;
-  border-top: 1px solid color-mix(in srgb, var(--accent) 16%, var(--border));
 }
 
 .session-progress-card__markdown.sidebar-markdown {
@@ -577,7 +490,7 @@
 
 .session-progress-card__steps {
   display: grid;
-  row-gap: var(--space-2);
+  gap: 7px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -585,9 +498,9 @@
 
 .session-progress-card__step {
   display: grid;
-  grid-template-columns: var(--session-progress-marker-size) minmax(0, 1fr);
-  align-items: start;
-  gap: var(--space-2);
+  grid-template-columns: 14px minmax(0, 1fr);
+  align-items: center;
+  gap: 7px;
   color: var(--muted);
   font-size: var(--control-ui-text-sm);
   line-height: 1.4;
@@ -607,15 +520,23 @@
 }
 
 .session-progress-card__step--in_progress .session-progress-card__step-marker {
-  color: var(--session-progress-neutral);
+  color: var(--muted);
 }
 
 .session-progress-card__step--pending .session-progress-card__step-marker {
   color: var(--session-progress-neutral);
 }
 
+.session-progress-card__step--in_progress .session-run-spinner {
+  width: 13px;
+  height: 13px;
+  border-color: color-mix(in srgb, var(--muted) 24%, transparent);
+  border-top-color: var(--muted);
+  animation-duration: 1.8s;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .session-progress-card--composer {
+  .session-progress-card__step--in_progress .session-run-spinner {
     animation: none;
     transition: none;
   }
