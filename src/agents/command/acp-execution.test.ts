@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { AgentCommandOpts } from "./types.js";
 
 const { resolveAcpApprovalRouting } = await import("./acp-execution.routing.js");

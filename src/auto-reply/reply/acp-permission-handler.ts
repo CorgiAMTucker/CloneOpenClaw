@@ -4,7 +4,6 @@ import type {
   AcpPermissionRequest,
 } from "@openclaw/acp-core/runtime/types";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { AgentHarnessHostCapabilities } from "../../agents/harness/host-capability-types.js";
 import {
   sanitizeExecApprovalDisplayText,
@@ -13,17 +12,11 @@ import {
 
 const ACP_PERMISSION_TIMEOUT_MS = 600_000;
 const ACP_PERMISSION_TRANSPORT_TIMEOUT_MS = ACP_PERMISSION_TIMEOUT_MS + 5_000;
-const APPROVAL_TITLE_MAX_LENGTH = 80;
-const APPROVAL_DESCRIPTION_MAX_LENGTH = 256;
 
 type AcpApprovalHost = Pick<
   AgentHarnessHostCapabilities,
   "assertActive" | "requestApproval" | "waitForApproval"
 >;
-
-function truncate(value: string, maxLength: number): string {
-  return value.length <= maxLength ? value : `${truncateUtf16Safe(value, maxLength - 3)}...`;
-}
 
 function readCommand(request: AcpPermissionRequest): string | undefined {
   const input = asNullableRecord(request.toolCall.rawInput);
@@ -53,11 +46,8 @@ function approvalDisplay(request: AcpPermissionRequest, cwd: string | undefined)
   ].filter((value): value is string => Boolean(value));
   return {
     kind,
-    title: truncate(sanitizeExecApprovalDisplayText(rawTitle), APPROVAL_TITLE_MAX_LENGTH),
-    description: truncate(
-      sanitizeExecApprovalWarningText(details.join(" ")),
-      APPROVAL_DESCRIPTION_MAX_LENGTH,
-    ),
+    title: sanitizeExecApprovalDisplayText(rawTitle),
+    description: sanitizeExecApprovalWarningText(details.join(" ")),
   };
 }
 

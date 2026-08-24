@@ -194,6 +194,14 @@ function readRecordCwd(record: unknown): string | undefined {
   return typeof cwd === "string" ? cwd.trim() || undefined : undefined;
 }
 
+function readRecordAcpSessionId(record: unknown): string | undefined {
+  if (typeof record !== "object" || record === null) {
+    return undefined;
+  }
+  const { acpSessionId } = record as { acpSessionId?: unknown };
+  return typeof acpSessionId === "string" ? acpSessionId.trim() || undefined : undefined;
+}
+
 function readRecordResetOnNextEnsure(record: unknown): boolean {
   if (typeof record !== "object" || record === null) {
     return false;
@@ -919,13 +927,8 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     handle: AcpRuntimeHandle,
     record: AcpLoadedSessionRecord | null | undefined,
   ): string | undefined {
-    const recordSessionId =
-      record && typeof record === "object"
-        ? (record as { acpSessionId?: unknown }).acpSessionId
-        : undefined;
-    return typeof recordSessionId === "string" && recordSessionId.trim()
-      ? recordSessionId
-      : handle.backendSessionId;
+    const recordSessionId = readRecordAcpSessionId(record);
+    return recordSessionId ?? handle.backendSessionId;
   }
 
   private bindPermissionHandler(
@@ -1077,10 +1080,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     if (recordCommand !== stableRecordCommand) {
       return undefined;
     }
-    const existingSessionId =
-      typeof existing === "object" && existing !== null
-        ? (existing as { acpSessionId?: unknown }).acpSessionId
-        : undefined;
+    const existingSessionId = readRecordAcpSessionId(existing);
     return !params.resumeSessionId || existingSessionId === params.resumeSessionId
       ? recordCommand
       : undefined;

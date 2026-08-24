@@ -122,7 +122,7 @@ describe("createAcpPermissionHandler", () => {
     );
   });
 
-  it("redacts secrets and bounds approval display text", async () => {
+  it("redacts secrets without pre-truncating titles before gateway display caps", async () => {
     const host = createHost();
     host.requestApproval.mockResolvedValue({ decision: "deny" });
     const secret = `ghp_${"a".repeat(36)}`;
@@ -135,7 +135,24 @@ describe("createAcpPermissionHandler", () => {
     const request = host.requestApproval.mock.calls[0]?.[0];
     expect(request.title).not.toContain(secret);
     expect(request.description).not.toContain(secret);
-    expect(request.title.length).toBeLessThanOrEqual(80);
-    expect(request.description.length).toBeLessThanOrEqual(256);
+    expect(request.title).toContain("echo");
+    expect(request.description.length).toBeGreaterThan(256);
+  });
+
+  it("forwards ampersand-heavy commands without ACP-side title truncation", async () => {
+    const host = createHost();
+    host.requestApproval.mockResolvedValue({ decision: "deny" });
+    const handler = createAcpPermissionHandler({ host, cwd: "/workspace" });
+    const command = `true ${"&".repeat(40)}`;
+
+    await handler(executeRequest("tool-ampersands", command), {
+      signal: new AbortController().signal,
+    });
+
+    expect(host.requestApproval).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: command,
+      }),
+    );
   });
 });
