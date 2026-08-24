@@ -2,6 +2,7 @@ import type { TerminalUploadFile, TerminalUploadResult } from "../../infra/termi
 import type { LocalTerminalBackendSpawner, TerminalBackend } from "./backend.js";
 import type { TerminalOutputController } from "./output-flow-control.js";
 import type { TerminalOutputRing } from "./output-ring.js";
+import type { TerminalShellReadinessProbe } from "./shell-readiness.js";
 
 export type TerminalEventSink = (connId: string, event: string, payload: unknown) => void;
 
@@ -46,6 +47,12 @@ export type TerminalSession = {
   lastActivityAtMs: number;
   /** Claimed by an in-flight open; killed only after its replacement spawns. */
   evictionClaimed?: boolean;
+  /**
+   * Active login-shell readiness probe, set while `awaitShellReady` waits for
+   * the sentinel echo. The onData handler scans incoming chunks against it and
+   * strips the sentinel echo so it never reaches `terminal.read` or viewers.
+   */
+  readinessProbe?: TerminalShellReadinessProbe;
 };
 
 export type TerminalSessionManagerOptions = {

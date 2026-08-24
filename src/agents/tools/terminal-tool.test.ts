@@ -40,7 +40,17 @@ function makeBackend() {
     writes: [],
     resizes: [],
     killed: false,
-    write: (data) => backend.writes.push(data),
+    write: (data) => {
+      backend.writes.push(data);
+      // Simulate a login shell echoing the readiness sentinel back, proving it
+      // is ready to accept input (see #128696). The sentinel is stripped from
+      // the visible buffer by the readiness probe, so it never reaches reads.
+      const match = data.match(/printf '%s\\n' '(__OC_SHELL_READY_[0-9a-f]+__)'\r$/);
+      if (match) {
+        // Defer to the next tick so the onData handler is wired first.
+        queueMicrotask(() => onData?.(`${match[1]}\n`));
+      }
+    },
     resize: (cols, rows) => backend.resizes.push([cols, rows]),
     pause: vi.fn(),
     resume: vi.fn(),
@@ -295,7 +305,9 @@ describe("terminal tool", () => {
     const opened = await tool.execute("open", { action: "open", command: "echo ready" });
     expect(Value.Check(tool.outputSchema!, opened.details)).toBe(true);
     const sessionId = (opened.details as { sessionId: string }).sessionId;
-    expect(backend.writes).toEqual(["echo ready\r"]);
+    // The readiness sentinel is written first, then the real initial command.
+    expect(backend.writes[backend.writes.length - 1]).toBe("echo ready\r");
+    expect(backend.writes[0]).toMatch(/^printf '%s\\n' '__OC_SHELL_READY_[0-9a-f]+__'\r$/);
     expect(callInProcessGatewayTool).not.toHaveBeenCalled();
 
     backend.emitData("\u001b[31mready\u001b[0m\r\n");
@@ -306,7 +318,12 @@ describe("terminal tool", () => {
     const input = await tool.execute("input", { action: "input", sessionId, data: "yes\r" });
     expect(input.details).toEqual({ ok: true });
     expect(Value.Check(tool.outputSchema!, input.details)).toBe(true);
-    expect(backend.writes).toEqual(["echo ready\r", "yes\r"]);
+    // Sentinel write + initial command + later input. The sentinel echo was
+    // stripped, so reads never saw it.
+    expect(backend.writes).toHaveLength(3);
+    expect(backend.writes[0]).toMatch(/^printf '%s\\n' '__OC_SHELL_READY_[0-9a-f]+__'\r$/);
+    expect(backend.writes[1]).toBe("echo ready\r");
+    expect(backend.writes[2]).toBe("yes\r");
     const resize = await tool.execute("resize", {
       action: "resize",
       sessionId,

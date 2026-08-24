@@ -313,6 +313,20 @@ export function createTerminalTool(opts: TerminalToolOptions = {}): AnyAgentTool
           }
         }
         if (command !== undefined) {
+          // Wait for the login shell to be ready before delivering the initial
+          // command, so a long command is not truncated by being written while
+          // the shell is still loading its profile (#128696). A backend failure
+          // while probing is reported as an initial-command failure; a timeout
+          // or cancellation falls back to direct delivery.
+          const ready = await openManager.awaitShellReady(
+            owner,
+            outcome.sessionId,
+            deadline.controller.signal,
+          );
+          if (!ready.ok && ready.code === "backend_failed") {
+            openManager.closeAgent(owner, outcome.sessionId);
+            terminalActionResult("initial command", ready);
+          }
           const commandOutcome = openManager.writeAgent(owner, outcome.sessionId, `${command}\r`);
           if (!commandOutcome.ok) {
             openManager.closeAgent(owner, outcome.sessionId);

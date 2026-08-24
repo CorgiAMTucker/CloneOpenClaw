@@ -46,6 +46,12 @@ import {
   terminalSessionSummary,
 } from "./session-projection.js";
 import type { TerminalAttachSummary, TerminalSessionSummary } from "./session-types.js";
+import {
+  composeShellReadinessProbe,
+  findShellReadinessMarker,
+  TERMINAL_SHELL_READY_TIMEOUT_MS,
+  type TerminalShellReadinessProbe,
+} from "./shell-readiness.js";
 export { DEFAULT_TERMINAL_DETACH_SECONDS } from "./session-limits.js";
 
 const log = createSubsystemLogger("gateway/terminal");
@@ -290,9 +296,13 @@ export class TerminalSessionManager {
     }
 
     backend.onData((chunk) => {
-      if (!session.closed) {
-        session.lastActivityAtMs = Date.now();
-        session.output.push(chunk);
+      if (session.closed) {
+        return;
+      }
+      session.lastActivityAtMs = Date.now();
+      const forwarded = this.applyReadinessProbe(session, chunk);
+      if (forwarded !== null) {
+        session.output.push(forwarded);
       }
     });
     backend.onExit((event) => {
@@ -343,6 +353,103 @@ export class TerminalSessionManager {
       return { ok: false, code: "session_unavailable" };
     }
     return this.writeSession(session, data) ? { ok: true } : { ok: false, code: "backend_failed" };
+  }
+
+  /**
+   * Waits for the login shell to be ready to accept input, then the caller
+   * delivers the initial command. Sends a unique sentinel and resolves once the
+   * shell echoes it back; the sentinel echo is stripped from the output stream
+   * so it never reaches `terminal.read` or live viewers. On timeout the probe
+   * resolves as failed and the caller falls back to direct delivery rather than
+   * failing the open — a slow shell must not block terminal availability.
+   */
+  async awaitShellReady(
+    owner: AgentTerminalOwner,
+    sessionId: string,
+    signal: AbortSignal,
+  ): Promise<TerminalAgentActionOutcome> {
+    const session = this.agentOwnedSession(owner, sessionId);
+    if (!session) {
+      return { ok: false, code: "session_unavailable" };
+    }
+    const { marker, probeCommand } = composeShellReadinessProbe();
+    let resolveProbe!: TerminalShellReadinessProbe["resolve"];
+    const probe: TerminalShellReadinessProbe = {
+      marker,
+      resolve: (result) => resolveProbe(result),
+      buffered: "",
+      done: false,
+    };
+    const settled = new Promise<
+      { ok: true; consumedBytes: number } | { ok: false; code: "timeout" | "aborted" }
+    >((resolve) => {
+      resolveProbe = resolve;
+    });
+    session.readinessProbe = probe;
+    // Drive the probe by sending the sentinel; the onData handler scans echoes.
+    if (!this.writeSession(session, probeCommand)) {
+      session.readinessProbe = undefined;
+      return { ok: false, code: "backend_failed" };
+    }
+    const timer = setTimeout(() => {
+      if (!probe.done) {
+        probe.resolve({ ok: false, code: "timeout" });
+      }
+    }, TERMINAL_SHELL_READY_TIMEOUT_MS);
+    const onAbort = () => {
+      if (!probe.done) {
+        probe.resolve({ ok: false, code: "aborted" });
+      }
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    try {
+      const result = await settled;
+      probe.done = true;
+      if (result.ok && result.consumedBytes < probe.buffered.length) {
+        // Forward any output that arrived after the marker before teardown.
+        const trailing = probe.buffered.slice(result.consumedBytes);
+        if (trailing.length > 0 && !session.closed) {
+          session.output.push(trailing);
+        }
+      }
+      if (result.ok) {
+        return { ok: true };
+      }
+      return { ok: false, code: "backend_failed" };
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+      if (session.readinessProbe === probe) {
+        session.readinessProbe = undefined;
+      }
+    }
+  }
+
+  /**
+   * Strips the readiness sentinel echo from incoming output while a probe is
+   * active. Returns the chunk to forward to viewers/buffer, or null to drop it
+   * entirely (still accumulating into the probe buffer until the marker lands).
+   */
+  private applyReadinessProbe(session: TerminalSession, chunk: string): string | null {
+    const probe = session.readinessProbe;
+    if (!probe) {
+      return chunk;
+    }
+    probe.buffered += chunk;
+    if (probe.done) {
+      // Probe already settled but a late chunk raced in before teardown; the
+      // awaitShellReady trailing-forward path handles anything buffered, so drop
+      // here to avoid double-push.
+      return null;
+    }
+    const end = findShellReadinessMarker(probe.buffered, probe.marker);
+    if (end < 0) {
+      // Marker not seen yet. Withhold output until it lands so the sentinel
+      // echo (which may span multiple chunks) is fully stripped.
+      return null;
+    }
+    probe.resolve({ ok: true, consumedBytes: end });
+    return probe.buffered.slice(end);
   }
 
   private writeSession(session: TerminalSession, data: string): boolean {

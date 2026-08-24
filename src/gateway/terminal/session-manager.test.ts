@@ -1051,4 +1051,69 @@ describe("TerminalSessionManager detach/reattach", () => {
       vi.useRealTimers();
     }
   });
+
+  it("awaits login-shell readiness before resolving, stripping the sentinel echo from reads", async () => {
+    // Simulate a login shell: when the readiness sentinel is written, echo the
+    // marker back. The probe must resolve and the echo must never reach reads.
+    const fake = makeFakePty();
+    const originalWrite = fake.write;
+    fake.write = (data) => {
+      originalWrite(data);
+      const match = data.match(/printf '%s\\n' '(__OC_SHELL_READY_[0-9a-f]+__)'\r$/);
+      if (match) {
+        queueMicrotask(() => fake.emitData(`${match[1]}\n`));
+      }
+    };
+    const emit = vi.fn();
+    const manager = new TerminalSessionManager({ emit, spawn: async () => fake });
+    const owner = agentTerminalOwner("agent:main:main");
+    const opened = await manager.open(baseRequest({ owner, createBackend: undefined }));
+    expectTerminalOpen(opened);
+    if (!opened.ok) {
+      throw new Error("expected open ok");
+    }
+
+    const controller = new AbortController();
+    const ready = await manager.awaitShellReady(owner, opened.sessionId, controller.signal);
+    expect(ready.ok).toBe(true);
+
+    // The sentinel write happened, and its echo was withheld from the buffer.
+    expect(fake.writes[0]).toMatch(/^printf '%s\\n' '__OC_SHELL_READY_[0-9a-f]+__'\r$/);
+    const snapshot = manager.snapshotAgent(owner, opened.sessionId) ?? "";
+    expect(snapshot).not.toMatch(/__OC_SHELL_READY_/);
+
+    // A subsequent real command lands after readiness; its output reaches reads.
+    manager.writeAgent(owner, opened.sessionId, "echo hi\r");
+    fake.emitData("hi\n");
+    await vi.waitFor(() =>
+      expect(manager.snapshotAgent(owner, opened.sessionId) ?? "").toContain("hi"),
+    );
+  });
+
+  it("falls back when the readiness probe times out without an echo", async () => {
+    vi.useFakeTimers();
+    try {
+      // Shell that never echoes the sentinel back.
+      const fake = makeFakePty();
+      const emit = vi.fn();
+      const manager = new TerminalSessionManager({ emit, spawn: async () => fake });
+      const owner = agentTerminalOwner("agent:main:main");
+      const opened = await manager.open(baseRequest({ owner }));
+      expectTerminalOpen(opened);
+      if (!opened.ok) {
+        throw new Error("expected open ok");
+      }
+
+      const controller = new AbortController();
+      const readyPromise = manager.awaitShellReady(owner, opened.sessionId, controller.signal);
+      // Advance past the readiness timeout.
+      await vi.advanceTimersByTimeAsync(6_000);
+      const ready = await readyPromise;
+      expect(ready.ok).toBe(false);
+      // The session is still usable after fallback: a real command still writes.
+      expect(manager.writeAgent(owner, opened.sessionId, "echo late\r").ok).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
