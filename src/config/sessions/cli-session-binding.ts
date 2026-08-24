@@ -100,10 +100,21 @@ export function getCliSessionBinding(
     return { sessionId: normalizedFromMap };
   }
   // A binding record with no session id is the auth-boundary tombstone
-  // `clearCliSession` leaves behind. It resumes nothing — every caller gates on
-  // `sessionId` — but it must still reach reuse resolution, which is the only
-  // thing that can tell "never bound" apart from "bound under a different auth
-  // identity". Checked after the legacy maps so a real id always wins.
+  // `clearCliSession` leaves behind. It must still reach reuse resolution, which
+  // is the only thing that can tell "never bound" apart from "bound under a
+  // different auth identity". Checked after the legacy maps so a real id always
+  // wins.
+  //
+  // Because it resumes nothing, any caller that reads the result as "a native
+  // transcript exists" MUST gate on `sessionId` — a truthiness test admits the
+  // tombstone. This is not something the return type enforces, and it has been
+  // gotten wrong repeatedly; the gates live in `hasProviderOwnedSession`
+  // (`entry-freshness.ts`), its reply-lane twin (`auto-reply/reply/session.ts`),
+  // `resolveManualCompactionCliTarget` (`agents/session-runtime-compat.ts`),
+  // `resolveEligibleCliSessionBinding` (`gateway/cli-session-history.ts`), and
+  // `agent-handler-helpers.ts`. Reuse resolution and auth-provenance readers are
+  // the deliberate exceptions: they want the tombstone precisely because it has
+  // no id. Any new caller has to pick a side explicitly.
   const clearedAuthProfileId = normalizeOptionalString(fromBindings?.authProfileId);
   const clearedAuthEpoch = normalizeOptionalString(fromBindings?.authEpoch);
   // The epoch version alone still identifies a tombstone: an install with
