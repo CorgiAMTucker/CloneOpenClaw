@@ -25,6 +25,7 @@ import {
   listConfiguredExternalCliProfileMetadataIds,
   normalizeExternalCliProfileMetadata,
 } from "../../agents/auth-profiles/external-cli-profile-metadata.js";
+import { listLiveExternalCliOwnedProfileIds } from "../../agents/auth-profiles/external-cli-sync.js";
 import { getRuntimeExternalCliProfileIds } from "../../agents/auth-profiles/runtime-external-profile-references.js";
 import {
   isNonSecretApiKeyMarker,
@@ -287,7 +288,7 @@ function mapProvider(
   apiKeys: ReadonlyMap<string, ModelAuthStatusProvider["apiKey"]>,
   logoutProfileIds: ReadonlySet<string>,
   configBoundProfileIds: ReadonlySet<string>,
-  externalCliProfileIds: ReadonlySet<string>,
+  externalCliOwnedProfileIds: ReadonlySet<string>,
 ): ModelAuthStatusProvider {
   const usageProfile =
     prov.profiles.find((profile) => profile.type === "oauth" || profile.type === "token") ??
@@ -310,7 +311,7 @@ function mapProvider(
   const externalCliOwnsOAuthRefresh =
     refreshableProfiles.length > 0 &&
     refreshableProfiles.every(
-      (profile) => profile.type === "oauth" && externalCliProfileIds.has(profile.profileId),
+      (profile) => profile.type === "oauth" && externalCliOwnedProfileIds.has(profile.profileId),
     );
   const rollup: ModelAuthStatusRollup =
     externalCliOwnsOAuthRefresh &&
@@ -675,7 +676,17 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
       });
 
       const externalProfileIds = new Set(store.runtimeExternalProfileIds ?? []);
+      // Runtime provenance covers only profiles this process overlaid. An idle
+      // Claude CLI access token expires while its refresh token stays valid, and
+      // that profile carries no runtime marker, so confirm CLI refresh ownership
+      // against the live CLI store before reporting an operator re-login.
       const externalCliProfileIds = new Set(getRuntimeExternalCliProfileIds(store));
+      const externalCliOwnedProfileIds = new Set([
+        ...externalCliProfileIds,
+        ...(await listLiveExternalCliOwnedProfileIds(store, {
+          skipProfileIds: externalCliProfileIds,
+        })),
+      ]);
       const logoutProfileIds = new Set(
         Object.entries(store.profiles)
           .filter(
@@ -699,7 +710,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
             apiKeys,
             logoutProfileIds,
             configBoundProfileIds,
-            externalCliProfileIds,
+            externalCliOwnedProfileIds,
           ),
         ),
         externalCliProfileIds,

@@ -6,6 +6,7 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   readClaudeCliCredentialsCached,
+  readClaudeCliCredentialsUncachedAsync,
   readCodexCliCredentialsCached,
   readMiniMaxCliCredentialsCached,
 } from "../cli-credentials.js";
@@ -17,13 +18,15 @@ import {
   authProfilesLog,
 } from "./constants.js";
 import { hasUsableOAuthCredential } from "./credential-state.js";
+import { listExternalCliProfileMetadataIds } from "./external-cli-profile-metadata.js";
 import { isSafeToCopyOAuthIdentity } from "./oauth-identity.js";
 import {
   areOAuthCredentialsEquivalent,
+  hasMatchingOAuthIdentity,
   isSafeToAdoptBootstrapOAuthIdentity,
   shouldBootstrapFromExternalCliCredential,
 } from "./oauth-shared.js";
-import type { AuthProfileStore, OAuthCredential } from "./types.js";
+import type { AuthProfileCredential, AuthProfileStore, OAuthCredential } from "./types.js";
 
 type ExternalCliResolvedProfile = {
   profileId: string;
@@ -45,6 +48,13 @@ type ExternalCliSyncProvider = {
   readCredentials: (
     options?: Pick<ExternalCliAuthProfileOptions, "allowKeychainPrompt">,
   ) => OAuthCredential | null;
+  // Uncached, non-prompting read used to prove refresh ownership. It must reach
+  // every backend the CLI can store credentials in, including the macOS
+  // Keychain, and must not reuse a cached value whose freshness is tracked by
+  // file mtime alone. It is asynchronous because status callers run inside a
+  // request and a Keychain lookup can block for seconds when the Keychain is
+  // locked. Only providers that define it can own a persisted slot.
+  readCurrentCredentials?: () => Promise<OAuthCredential | null>;
   // bootstrapOnly providers adopt the external CLI credential only to
   // seed an empty slot; once a local OAuth credential exists for the
   // profile, the local refresh token is treated as canonical and the
@@ -91,6 +101,16 @@ const EXTERNAL_CLI_SYNC_PROVIDERS: ExternalCliSyncProvider[] = [
       const credential = readClaudeCliCredentialsCached({
         ttlMs: EXTERNAL_CLI_SYNC_TTL_MS,
         allowKeychainPrompt: options?.allowKeychainPrompt,
+      });
+      if (credential?.type !== "oauth") {
+        return null;
+      }
+      return { ...credential, provider: "claude-cli" };
+    },
+    readCurrentCredentials: async () => {
+      const credential = await readClaudeCliCredentialsUncachedAsync({
+        allowKeychainPrompt: false,
+        tryKeychainWithoutPrompt: true,
       });
       if (credential?.type !== "oauth") {
         return null;
@@ -321,6 +341,124 @@ function listScopedExternalCliProfileIds(params: {
   }
 
   return options?.providerIds ? [providerConfig.profileId] : [];
+}
+
+/**
+ * True when the live external CLI still owns refresh for a persisted profile.
+ *
+ * An idle Claude CLI access token expires long before its refresh token does.
+ * The CLI refreshes on its own schedule, so OpenClaw must not report that
+ * credential as needing an operator re-login. Ownership is asserted only
+ * against the current CLI read, so a logged-out, cleared, or re-logged-in CLI
+ * still surfaces normally:
+ *
+ * - a current, uncached read of the CLI store, across every backend it may use,
+ *   must still return an OAuth credential (a `claude logout` removes it, and
+ *   ownership is refused),
+ * - that credential must still carry refresh material, and
+ * - its refresh material must match the persisted slot, which is the only proof
+ *   that the stored profile IS this CLI login and that this refresh token is
+ *   the one the CLI still rotates.
+ *
+ * A refresh token revoked server-side while the local file is untouched cannot
+ * be detected without a network call; that matches existing behavior for a CLI
+ * credential inside its validity window.
+ */
+// Auth health is rebuilt per request, so concurrent status calls land on the
+// same expired profile and would each spawn their own credential-store read.
+// Share the read already in flight and drop the entry the moment it settles.
+// This deduplicates concurrent work without caching a result, so a logout that
+// lands between two requests is still seen by the second one.
+const inFlightExternalCliCredentialReads = new Map<string, Promise<OAuthCredential | null>>();
+
+function readCurrentExternalCliCredentialOnce(
+  profileId: string,
+  read: () => Promise<OAuthCredential | null>,
+): Promise<OAuthCredential | null> {
+  const inFlight = inFlightExternalCliCredentialReads.get(profileId);
+  if (inFlight) {
+    return inFlight;
+  }
+  // Deferred through Promise.resolve so a synchronous throw still clears the
+  // entry rather than wedging every later read behind a rejected promise.
+  const pending = Promise.resolve()
+    .then(read)
+    .finally(() => {
+      inFlightExternalCliCredentialReads.delete(profileId);
+    });
+  inFlightExternalCliCredentialReads.set(profileId, pending);
+  return pending;
+}
+
+async function isLiveExternalCliRefreshOwner(params: {
+  profileId: string;
+  credential: AuthProfileCredential | undefined;
+}): Promise<boolean> {
+  const { credential } = params;
+  if (credential?.type !== "oauth") {
+    return false;
+  }
+  const providerConfig = resolveExternalCliSyncProvider({
+    profileId: params.profileId,
+    credential,
+  });
+  if (!providerConfig?.readCurrentCredentials || providerConfig.bootstrapOnly) {
+    return false;
+  }
+  // A usable credential raises no re-login warning, so there is nothing to
+  // suppress and no reason to pay for a credential read.
+  if (hasUsableOAuthCredential(credential)) {
+    return false;
+  }
+  const live = await readCurrentExternalCliCredentialOnce(
+    params.profileId,
+    providerConfig.readCurrentCredentials,
+  );
+  if (live?.type !== "oauth" || !live.refresh?.trim()) {
+    return false;
+  }
+  // Refresh tokens rotate, so token equality alone expires as proof: once the
+  // CLI rotates, a still-owned slot would start warning again. Identity is the
+  // durable signal, and it is the same rule the sync layer already trusts to
+  // decide a CLI credential may be imported over an existing profile.
+  if (hasMatchingOAuthIdentity(credential, live)) {
+    return true;
+  }
+  // With identity absent on either side, matching refresh material is the only
+  // remaining proof. Access-token equality is deliberately not accepted: it
+  // would leave the persisted refresh token unproven while suppressing an
+  // expired-credential warning.
+  return live.refresh === credential.refresh;
+}
+
+/**
+ * Profile ids whose OAuth refresh the live external CLI still owns.
+ *
+ * Scoped to the canonical built-in CLI slot registry, so a user-owned profile
+ * or another CLI provider keeps its expiry visible.
+ *
+ * `skipProfileIds` names profiles whose ownership is already established, and
+ * they are filtered out before any credential read. A caller that already holds
+ * runtime provenance must not pay for a credential-store lookup to learn what
+ * it knows, and on macOS that lookup can wait on a locked Keychain.
+ */
+export async function listLiveExternalCliOwnedProfileIds(
+  store: AuthProfileStore,
+  options?: { skipProfileIds?: ReadonlySet<string> },
+): Promise<string[]> {
+  const owned = await Promise.all(
+    listExternalCliProfileMetadataIds()
+      .filter((profileId) => !options?.skipProfileIds?.has(profileId))
+      .map(async (profileId) =>
+        (await isLiveExternalCliRefreshOwner({
+          profileId,
+          credential: store.profiles[profileId],
+        }))
+          ? profileId
+          : null,
+      ),
+  );
+  return owned.filter((profileId) => profileId !== null).toSorted();
 }
 
 function backfillExternalCliIdentity(params: {

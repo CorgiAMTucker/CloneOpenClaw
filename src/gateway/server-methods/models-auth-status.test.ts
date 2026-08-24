@@ -57,6 +57,12 @@ const mocks = vi.hoisted(() => ({
     (): AuthHealthSummary => ({ now: 0, warnAfterMs: 0, profiles: [], providers: [] }),
   ),
   loadProviderUsageSummary: vi.fn(async (): Promise<UsageSummary> => emptyUsageSummary()),
+  readClaudeCliCredentialsCached: vi.fn((): Record<string, unknown> | null => null),
+  readClaudeCliCredentialsUncachedAsync: vi.fn(
+    async (): Promise<Record<string, unknown> | null> => null,
+  ),
+  readCodexCliCredentialsCached: vi.fn((): Record<string, unknown> | null => null),
+  readMiniMaxCliCredentialsCached: vi.fn((): Record<string, unknown> | null => null),
   listProviderUsagePluginDescriptors: vi.fn(() => [
     { provider: "anthropic", displayName: "Claude" },
     { provider: "deepseek", displayName: "DeepSeek" },
@@ -114,6 +120,15 @@ vi.mock("../../secrets/runtime.js", () => ({
 vi.mock("../../agents/model-provider-auth.js", () => ({
   clearCurrentProviderAuthState: mocks.clearCurrentProviderAuthState,
   warmCurrentProviderAuthStateOffMainThread: mocks.warmCurrentProviderAuthStateOffMainThread,
+}));
+
+// The live CLI credential read decides external CLI refresh ownership; keep it
+// hermetic so tests never consult a real developer or CI credential store.
+vi.mock("../../agents/cli-credentials.js", () => ({
+  readClaudeCliCredentialsCached: mocks.readClaudeCliCredentialsCached,
+  readClaudeCliCredentialsUncachedAsync: mocks.readClaudeCliCredentialsUncachedAsync,
+  readCodexCliCredentialsCached: mocks.readCodexCliCredentialsCached,
+  readMiniMaxCliCredentialsCached: mocks.readMiniMaxCliCredentialsCached,
 }));
 
 vi.mock("../server-model-catalog-auth.js", () => ({
@@ -284,6 +299,10 @@ function resetAuthStatusMocks(): void {
     agentId === "main" ? "/tmp/agent" : `/tmp/agent-${agentId}`,
   );
   mocks.resolveDefaultAgentId.mockReturnValue("main");
+  mocks.readClaudeCliCredentialsCached.mockReturnValue(null);
+  mocks.readClaudeCliCredentialsUncachedAsync.mockResolvedValue(null);
+  mocks.readCodexCliCredentialsCached.mockReturnValue(null);
+  mocks.readMiniMaxCliCredentialsCached.mockReturnValue(null);
   setPreparedAuthStore({ version: 1, profiles: {} });
   setPreparedMetadataSnapshot({
     index: { plugins: [] },
@@ -702,6 +721,217 @@ describe("models.authStatus", () => {
       profiles: [{ profileId, status: "expired" }],
     });
     expect(provider?.expiry).toBeUndefined();
+  });
+
+  describe("persisted Claude CLI OAuth without a runtime marker", () => {
+    const profileId = "anthropic:claude-cli";
+    const profile = {
+      profileId,
+      provider: "claude-cli",
+      type: "oauth",
+      status: "expired",
+      expiresAt: 1,
+      remainingMs: -1,
+      source: "store",
+      label: profileId,
+    } satisfies AuthHealthSummary["profiles"][number];
+
+    function setPersistedClaudeCliStore(identity: { email?: string } = {}): void {
+      // No runtimeExternalCliProfileIds: after a gateway restart the profile is
+      // loaded from the durable store with no runtime provenance attached.
+      setPreparedAuthStore({
+        version: 1,
+        profiles: {
+          [profileId]: {
+            type: "oauth",
+            provider: "claude-cli",
+            access: "idle-access",
+            refresh: "cli-owned-refresh",
+            expires: 1,
+            ...identity,
+          } satisfies AuthProfileStore["profiles"][string],
+        },
+      });
+      mocks.buildAuthHealthSummary.mockReturnValue({
+        now: 2,
+        warnAfterMs: 0,
+        profiles: [profile],
+        providers: [
+          {
+            provider: "claude-cli",
+            status: "expired",
+            expiresAt: 1,
+            remainingMs: -1,
+            profiles: [profile],
+          },
+        ],
+      });
+    }
+
+    it("reports signed in when the live CLI still holds the same login", async () => {
+      // An idle Claude CLI access token expires long before its refresh token;
+      // the CLI store still holds that same, not-yet-rotated login.
+      mocks.readClaudeCliCredentialsUncachedAsync.mockResolvedValue({
+        type: "oauth",
+        provider: "anthropic",
+        access: "idle-access",
+        refresh: "cli-owned-refresh",
+        expires: 1,
+      });
+      setPersistedClaudeCliStore();
+
+      const provider = await firstAuthStatusProvider();
+
+      expect(provider).toMatchObject({ provider: "claude-cli", status: "ok" });
+      // The per-profile expiry stays diagnostic even when the rollup is healthy.
+      expect(provider?.profiles[0]).toMatchObject({ profileId, status: "expired" });
+    });
+
+    it("reads the CLI credential fresh, everywhere it is stored, without blocking", async () => {
+      // macOS keeps the Claude CLI login in the Keychain rather than a file, and
+      // the cached reader tracks freshness by file mtime only. Skipping the
+      // Keychain leaves those logins false-expired, and reusing a cached value
+      // can report a logged-out CLI as healthy for the length of the TTL. The
+      // read must also stay off the synchronous path: this runs inside a
+      // request, and a locked Keychain blocks `security` for its full timeout.
+      mocks.readClaudeCliCredentialsUncachedAsync.mockResolvedValue({
+        type: "oauth",
+        provider: "anthropic",
+        access: "idle-access",
+        refresh: "cli-owned-refresh",
+        expires: 1,
+      });
+      setPersistedClaudeCliStore();
+
+      await firstAuthStatusProvider();
+
+      expect(mocks.readClaudeCliCredentialsUncachedAsync).toHaveBeenCalledWith(
+        expect.objectContaining({ allowKeychainPrompt: false, tryKeychainWithoutPrompt: true }),
+      );
+      expect(mocks.readClaudeCliCredentialsCached).not.toHaveBeenCalled();
+    });
+
+    it("keeps the re-login warning when the CLI is logged out", async () => {
+      mocks.readClaudeCliCredentialsUncachedAsync.mockResolvedValue(null);
+      setPersistedClaudeCliStore();
+
+      const provider = await firstAuthStatusProvider();
+
+      expect(provider).toMatchObject({ provider: "claude-cli", status: "expired" });
+    });
+
+    it("keeps the re-login warning when the CLI holds another account", async () => {
+      mocks.readClaudeCliCredentialsUncachedAsync.mockResolvedValue({
+        type: "oauth",
+        provider: "anthropic",
+        access: "other-account-access",
+        refresh: "other-account-refresh",
+        expires: 1,
+      });
+      setPersistedClaudeCliStore();
+
+      const provider = await firstAuthStatusProvider();
+
+      expect(provider).toMatchObject({ provider: "claude-cli", status: "expired" });
+    });
+
+    it("keeps the re-login warning when only the access token matches", async () => {
+      // A matching access token does not prove the persisted refresh token is
+      // still the one the CLI rotates, so it cannot establish refresh ownership.
+      mocks.readClaudeCliCredentialsUncachedAsync.mockResolvedValue({
+        type: "oauth",
+        provider: "anthropic",
+        access: "idle-access",
+        refresh: "rotated-away-refresh",
+        expires: 1,
+      });
+      setPersistedClaudeCliStore();
+
+      const provider = await firstAuthStatusProvider();
+
+      expect(provider).toMatchObject({ provider: "claude-cli", status: "expired" });
+    });
+
+    it("does not read the CLI store when a runtime marker already proves ownership", async () => {
+      // The runtime marker is this process's own proof of refresh ownership.
+      // Re-deriving it from the credential store buys nothing and, on macOS,
+      // can wait on a locked Keychain for the length of the reader timeout.
+      setPersistedClaudeCliStore();
+      setPreparedAuthStore(
+        Object.assign(
+          {
+            version: 1,
+            profiles: {
+              [profileId]: {
+                type: "oauth",
+                provider: "claude-cli",
+                access: "idle-access",
+                refresh: "cli-owned-refresh",
+                expires: 1,
+              } satisfies AuthProfileStore["profiles"][string],
+            },
+          },
+          { runtimeExternalCliProfileIds: [profileId] },
+        ),
+      );
+
+      const provider = await firstAuthStatusProvider();
+
+      expect(provider).toMatchObject({ provider: "claude-cli", status: "ok" });
+      expect(mocks.readClaudeCliCredentialsUncachedAsync).not.toHaveBeenCalled();
+    });
+
+    it("stays signed in after the CLI rotates its refresh token", async () => {
+      // Refresh tokens rotate on the CLI's own schedule. Account identity still
+      // proves the persisted slot and the live CLI store describe one login, so
+      // a rotation must not resurrect the re-login warning a rotation later.
+      mocks.readClaudeCliCredentialsUncachedAsync.mockResolvedValue({
+        type: "oauth",
+        provider: "anthropic",
+        access: "rotated-access",
+        refresh: "rotated-refresh",
+        email: "Operator@Example.com",
+        expires: 1,
+      });
+      setPersistedClaudeCliStore({ email: "operator@example.com" });
+
+      const provider = await firstAuthStatusProvider();
+
+      expect(provider).toMatchObject({ provider: "claude-cli", status: "ok" });
+    });
+
+    it("keeps the re-login warning when a rotated CLI login is another account", async () => {
+      // Identity is what makes rotation survivable, so it has to be the thing
+      // that fails when the account changes underneath a rotated token.
+      mocks.readClaudeCliCredentialsUncachedAsync.mockResolvedValue({
+        type: "oauth",
+        provider: "anthropic",
+        access: "rotated-access",
+        refresh: "rotated-refresh",
+        email: "someone-else@example.com",
+        expires: 1,
+      });
+      setPersistedClaudeCliStore({ email: "operator@example.com" });
+
+      const provider = await firstAuthStatusProvider();
+
+      expect(provider).toMatchObject({ provider: "claude-cli", status: "expired" });
+    });
+
+    it("keeps the re-login warning when the CLI has no refresh material", async () => {
+      mocks.readClaudeCliCredentialsUncachedAsync.mockResolvedValue({
+        type: "oauth",
+        provider: "anthropic",
+        access: "idle-access",
+        refresh: "",
+        expires: 1,
+      });
+      setPersistedClaudeCliStore();
+
+      const provider = await firstAuthStatusProvider();
+
+      expect(provider).toMatchObject({ provider: "claude-cli", status: "expired" });
+    });
   });
 
   it("keeps an unrelated effective token expiry visible beside owned CLI OAuth", async () => {
