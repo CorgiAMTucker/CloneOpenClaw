@@ -227,8 +227,10 @@ export type NativeHookRelayPermissionApprovalRequester = (
 ) => Promise<NativeHookRelayPermissionApprovalResult>;
 
 export type NativeHookRelayPreToolUseApproval = {
+  owner: symbol;
   deferredApproval: DeferredPluginToolApproval;
   originalParamsFingerprint: string;
+  assertActive?: () => void;
   resolutionPromise?: Promise<NativeHookRelayDeferredApprovalOutcome>;
 };
 
@@ -255,7 +257,11 @@ export type NativeHookRelaySharedState = {
   relays: Map<string, ActiveNativeHookRelayRegistration>;
   relayBridges: Map<string, NativeHookRelayBridgeRegistration>;
   invocations: NativeHookRelayInvocation[];
-  pendingPermissionApprovals: Map<string, Promise<NativeHookRelayPermissionApprovalResult>>;
+  approvalOwners: WeakMap<NativeHookRelayRegistration, symbol>;
+  pendingPermissionApprovals: Map<
+    string,
+    { promise: Promise<NativeHookRelayPermissionApprovalResult>; owner: symbol }
+  >;
   pendingPreToolUseApprovals: Map<string, NativeHookRelayPreToolUseApproval>;
   permissionApprovalWindows: Map<string, number[]>;
   permissionAllowAlwaysApprovals: Map<string, { expiresAtMs: number }>;
