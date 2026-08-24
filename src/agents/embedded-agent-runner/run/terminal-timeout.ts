@@ -11,27 +11,34 @@ import { copyAttemptDeliveryState } from "./terminal-resolution.js";
 import { isReplyPayloadSynthesizedTimeoutError } from "./timeout-payload-provenance.js";
 import type { EmbeddedRunAttemptResult } from "./types.js";
 
-export function resolveEmbeddedRunTerminalTimeout(input: {
+// Carries the prepared terminal facts forward as one bundle instead of
+// re-enumerating them at every caller (see run-loop's terminalPrepared).
+type EmbeddedRunTerminalPreparedFacts = {
   timedOutDuringPrompt: boolean;
   hasSuccessfulFinalAssistantAfterPromptTimeout: boolean;
-  shouldSurfaceCodexCompletionTimeout: boolean;
-  attempt: EmbeddedRunAttemptResult;
   hasPartialAssistantTextAfterPromptTimeout: boolean;
   payloads: EmbeddedAgentRunResult["payloads"];
   payloadsWithToolMedia: EmbeddedAgentRunResult["payloads"];
+  agentMeta: EmbeddedAgentMeta;
+  finalAssistantVisibleText?: string | undefined;
+  finalAssistantRawText?: string | undefined;
+  attemptToolSummary: EmbeddedAgentRunResult["meta"]["toolSummary"];
+  failureSignal: EmbeddedAgentRunResult["meta"]["failureSignal"];
+  terminalToolFailure?: EmbeddedAgentRunResult["meta"]["terminalToolFailure"];
+};
+
+export function resolveEmbeddedRunTerminalTimeout(input: {
+  terminalPrepared: EmbeddedRunTerminalPreparedFacts;
+  shouldSurfaceCodexCompletionTimeout: boolean;
+  attempt: EmbeddedRunAttemptResult;
   terminalState: EmbeddedRunTerminalState;
   resolveReplayInvalid: (incompleteTurnText?: string | null) => boolean;
   setTerminalLifecycleMeta: NonNullable<EmbeddedRunAttemptResult["setTerminalLifecycleMeta"]>;
   startedAtMs: number;
-  agentMeta: EmbeddedAgentMeta;
-  finalAssistantVisibleText?: string;
-  finalAssistantRawText?: string;
-  attemptToolSummary: EmbeddedAgentRunResult["meta"]["toolSummary"];
-  failureSignal: EmbeddedAgentRunResult["meta"]["failureSignal"];
 }): EmbeddedAgentRunResult | undefined {
   if (
-    !input.timedOutDuringPrompt ||
-    input.hasSuccessfulFinalAssistantAfterPromptTimeout ||
+    !input.terminalPrepared.timedOutDuringPrompt ||
+    input.terminalPrepared.hasSuccessfulFinalAssistantAfterPromptTimeout ||
     (!input.shouldSurfaceCodexCompletionTimeout && hasMessagingToolDeliveryEvidence(input.attempt))
   ) {
     return undefined;
@@ -51,9 +58,9 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
   const livenessState =
     input.attempt.promptTimeoutOutcome?.livenessState ??
     resolveRunLivenessState({
-      payloadCount: input.hasPartialAssistantTextAfterPromptTimeout
+      payloadCount: input.terminalPrepared.hasPartialAssistantTextAfterPromptTimeout
         ? 0
-        : (input.payloads?.length ?? 0),
+        : (input.terminalPrepared.payloads?.length ?? 0),
       aborted: terminalAborted,
       timedOut: terminalTimedOut,
       attempt: input.attempt,
@@ -69,22 +76,22 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
     ...(typeof providerStarted === "boolean" ? { providerStarted } : {}),
   };
   input.setTerminalLifecycleMeta({ replayInvalid, livenessState, ...timeoutAttribution });
-  const retainedPayloads = (input.payloadsWithToolMedia ?? []).filter(
+  const retainedPayloads = (input.terminalPrepared.payloadsWithToolMedia ?? []).filter(
     (payload) => !isReplyPayloadSynthesizedTimeoutError(payload),
   );
   return {
     payloads: [
-      ...(input.hasPartialAssistantTextAfterPromptTimeout ? [] : retainedPayloads),
+      ...(input.terminalPrepared.hasPartialAssistantTextAfterPromptTimeout ? [] : retainedPayloads),
       { text: timeoutText, isError: true },
     ],
     meta: {
       durationMs: Date.now() - input.startedAtMs,
-      agentMeta: input.agentMeta,
+      agentMeta: input.terminalPrepared.agentMeta,
       aborted: terminalAborted,
       systemPromptReport: input.attempt.systemPromptReport,
       finalPromptText: input.attempt.finalPromptText,
-      finalAssistantVisibleText: input.finalAssistantVisibleText,
-      finalAssistantRawText: input.finalAssistantRawText,
+      finalAssistantVisibleText: input.terminalPrepared.finalAssistantVisibleText,
+      finalAssistantRawText: input.terminalPrepared.finalAssistantRawText,
       replayInvalid,
       livenessState,
       ...timeoutAttribution,
@@ -97,8 +104,13 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
             },
           }
         : {}),
-      toolSummary: input.attemptToolSummary,
-      ...(input.failureSignal ? { failureSignal: input.failureSignal } : {}),
+      toolSummary: input.terminalPrepared.attemptToolSummary,
+      ...(input.terminalPrepared.failureSignal
+        ? { failureSignal: input.terminalPrepared.failureSignal }
+        : {}),
+      ...(input.terminalPrepared.terminalToolFailure
+        ? { terminalToolFailure: input.terminalPrepared.terminalToolFailure }
+        : {}),
       agentHarnessResultClassification: input.attempt.agentHarnessResultClassification,
     },
     ...copyAttemptDeliveryState(input.attempt),
