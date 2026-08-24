@@ -3494,7 +3494,7 @@ describe("update-cli", () => {
   });
 
   it("assesses companions from the matching managed profile during a dry run", async () => {
-    const tempDir = await createTrackedTempDir("openclaw-update-managed-companion-");
+    const tempDir = tempDirs.make("openclaw-update-managed-companion-");
     const { nodeModules, pkgRoot, entryPath } = await setupInstalledPackageRoot(tempDir);
     mockNpmGlobalRoot(nodeModules);
     primeServiceCommand(["node", entryPath, "gateway", "run"], {
@@ -3518,7 +3518,7 @@ describe("update-cli", () => {
   });
 
   it("does not fall back to the caller profile when the managed profile cannot be read", async () => {
-    const tempDir = await createTrackedTempDir("openclaw-update-managed-companion-failure-");
+    const tempDir = tempDirs.make("openclaw-update-managed-companion-failure-");
     const { nodeModules, entryPath } = await setupInstalledPackageRoot(tempDir);
     mockNpmGlobalRoot(nodeModules);
     primeServiceCommand(["node", entryPath, "gateway", "run"], { OPENCLAW_PROFILE: "work" });
