@@ -440,7 +440,6 @@ export function createSessionsListTool(opts?: {
             }
           : undefined;
         const projectId = readStringValue(entry.projectId);
-        const hasWorktree = entry.worktree ? true : undefined;
         const agentStatus = entry.agentStatus;
         const displayName = readStringValue(entry.displayName);
         const derivedTitle = readStringValue(entry.derivedTitle);
@@ -498,7 +497,7 @@ export function createSessionsListTool(opts?: {
           ...(entry.unread !== undefined ? { unread: entry.unread } : {}),
           ...(owner ? { owner } : {}),
           ...(projectId ? { projectId } : {}),
-          ...(hasWorktree ? { hasWorktree } : {}),
+          ...(entry.worktree ? { hasWorktree: true } : {}),
           ...(agentStatus ? { agentStatus } : {}),
           ...(displayName ? { displayName } : {}),
           ...(derivedTitle ? { derivedTitle } : {}),
