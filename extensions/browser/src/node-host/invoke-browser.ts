@@ -26,6 +26,12 @@ import {
   ensureBrowserProxyUploadCleanup,
   stageBrowserProxyUploadRequest,
 } from "../browser-proxy-upload.js";
+import { consumeBrowserStewardGatewayApproval } from "../browser/browser-steward-approval.js";
+import {
+  assertBrowserStewardRuntimeAllowed,
+  resolveBrowserStewardProxyAction,
+  shouldApplyBrowserStewardRuntimeGuard,
+} from "../browser/browser-steward-runtime-guard.js";
 import { resolveCdpControlPolicy } from "../browser/cdp-reachability-policy.js";
 import { closeTrackedCdpTarget, redactCdpUrl } from "../browser/cdp.helpers.js";
 import { loadBrowserConfigForRuntimeRefresh } from "../browser/config-refresh-source.js";
@@ -54,6 +60,15 @@ type BrowserProxyParams = {
   profile?: string;
   errorEnvelope?: unknown;
   upload?: BrowserProxyUploadV1;
+  agentSessionKey?: string;
+  agentId?: string;
+  browserStewardApproval?: unknown;
+};
+
+type BrowserStewardNodeInvocationContext = {
+  nodeId: string;
+  invocationId: string;
+  pairingGeneration: string;
 };
 
 function readOwnedTabCloseRequest(value: unknown) {
@@ -278,6 +293,7 @@ export async function runBrowserProxyCommand(
   paramsJSON?: string | null,
   command = BROWSER_PROXY_COMMAND,
   invocationSignal?: AbortSignal,
+  invocationContext?: BrowserStewardNodeInvocationContext,
 ): Promise<string> {
   invocationSignal?.throwIfAborted();
   void ensureBrowserProxyUploadCleanup();
@@ -300,8 +316,6 @@ export async function runBrowserProxyCommand(
     throw new Error("UNAVAILABLE: node browser proxy disabled");
   }
 
-  await ensureBrowserControlService();
-  invocationSignal?.throwIfAborted();
   const cfg = loadBrowserConfigForRuntimeRefresh();
   const resolved = resolveBrowserConfig(cfg.browser, cfg);
   const method = typeof params.method === "string" ? params.method.toUpperCase() : "GET";
@@ -314,6 +328,38 @@ export async function runBrowserProxyCommand(
       profile: params.profile,
     }) ?? "";
   const effectiveProfile = path === "/profiles" ? "" : requestedProfile || resolved.defaultProfile;
+  if (
+    shouldApplyBrowserStewardRuntimeGuard({
+      sessionKey: params.agentSessionKey,
+      agentId: params.agentId,
+    })
+  ) {
+    const gatewayApprovalValid = consumeBrowserStewardGatewayApproval({
+      approval: params.browserStewardApproval,
+      command,
+      method,
+      path,
+      query: params.query,
+      body,
+      upload: params.upload,
+      profile: effectiveProfile,
+      agentSessionKey: params.agentSessionKey,
+      agentId: params.agentId,
+      ...(invocationContext ? { nodeId: invocationContext.nodeId } : {}),
+      ...(invocationContext ? { pairingGeneration: invocationContext.pairingGeneration } : {}),
+      ...(invocationContext ? { invocationId: invocationContext.invocationId } : {}),
+    });
+    assertBrowserStewardRuntimeAllowed({
+      action: resolveBrowserStewardProxyAction({ method, path, body }),
+      profile: effectiveProfile,
+      agentSessionKey: params.agentSessionKey,
+      agentId: params.agentId,
+      approved: gatewayApprovalValid,
+      request: body,
+    });
+  }
+  await ensureBrowserControlService();
+  invocationSignal?.throwIfAborted();
   const effectiveResolvedProfile = effectiveProfile
     ? resolveProfile(resolved, effectiveProfile)
     : null;

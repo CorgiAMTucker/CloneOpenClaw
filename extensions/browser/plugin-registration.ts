@@ -2,19 +2,26 @@
  * Browser plugin registration helpers. This file keeps registration lazy while
  * advertising Browser tools, services, node-host commands, and audits.
  */
+import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
+import { registerBrowserNodeDelegation } from "openclaw/plugin-sdk/browser-node-delegation-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import { addTimerTimeoutGraceMs } from "openclaw/plugin-sdk/number-runtime";
 import type {
   AnyAgentTool,
   OpenClawPluginApi,
   OpenClawPluginNodeHostCommand,
+  OpenClawPluginNodeInvokePolicy,
   OpenClawPluginSecurityAuditCollector,
   OpenClawPluginService,
   OpenClawPluginToolContext,
   OpenClawPluginToolFactory,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { createSubsystemLogger, isTruthyEnvValue } from "openclaw/plugin-sdk/runtime-env";
+import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { sanitizeTerminalText } from "openclaw/plugin-sdk/text-chunking";
+import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { isBrowserMachineOutput } from "./cli-output-mode.js";
 import {
   BROWSER_REQUEST_GATEWAY_METHOD,
@@ -31,8 +38,25 @@ import {
   createBrowserToolSchema,
   resolveBrowserToolCapabilities,
 } from "./src/browser-tool.schema.js";
+import {
+  approveBrowserStewardRuntimeParams,
+  createBrowserStewardRuntimeApprovalAuthority,
+  createBrowserStewardGatewayApproval,
+  getBrowserStewardRuntimeApprovalPromptBinding,
+  isBrowserStewardRuntimeApproved,
+  resolveBrowserStewardRuntimePolicyParams,
+  finalizeBrowserStewardRuntimeParams,
+  type BrowserStewardRuntimeApprovalAuthority,
+} from "./src/browser/browser-steward-approval.js";
+import {
+  evaluateBrowserStewardRuntimeGuard,
+  BROWSER_STEWARD_AGENT_ID,
+  redactBrowserStewardCredentialMaterial,
+  shouldApplyBrowserStewardRuntimeGuard,
+} from "./src/browser/browser-steward-runtime-guard.js";
 import { resolveBrowserConfig, resolveProfile } from "./src/browser/config.js";
 import { getBrowserProfileCapabilities } from "./src/browser/profile-capabilities.js";
+import { normalizeBrowserRequestPath } from "./src/browser/request-policy.js";
 import { initializeBrowserSessionTabStore } from "./src/browser/session-tab-store.js";
 import {
   configureSystemProfileImportStateStore,
@@ -41,6 +65,71 @@ import {
 
 const EAGER_BROWSER_CONTROL_SERVICE_ENV = "OPENCLAW_EAGER_BROWSER_CONTROL_SERVER";
 const logger = createSubsystemLogger("browser");
+
+function safeApprovalText(value: unknown): string | undefined {
+  if (typeof value !== "string") {
+    return undefined;
+  }
+  const trimmed = sanitizeTerminalText(value.trim()).replace(/\p{Cf}/gu, "");
+  return trimmed ? truncateUtf16Safe(trimmed, 96) : undefined;
+}
+
+function safeApprovalOrigin(value: unknown): string | undefined {
+  const raw = safeApprovalText(value);
+  if (!raw) {
+    return undefined;
+  }
+  try {
+    const url = new URL(raw);
+    if (url.username || url.password) {
+      return undefined;
+    }
+    return truncateUtf16Safe(url.origin, 128);
+  } catch {
+    return undefined;
+  }
+}
+
+function describeBrowserStewardApprovalDestination(
+  params: Record<string, unknown>,
+  binding:
+    | {
+        backend: {
+          kind: "host" | "sandbox" | "node";
+          identity?: string;
+        };
+        origin?: string;
+        profile?: string;
+      }
+    | undefined,
+): string {
+  const request =
+    params.request && typeof params.request === "object" && !Array.isArray(params.request)
+      ? (params.request as Record<string, unknown>) // SAFETY: the guard above excludes arrays and proves an object-shaped request.
+      : undefined;
+  const boundBackend = binding?.backend;
+  const backendIdentity = safeApprovalText(
+    redactBrowserStewardCredentialMaterial(boundBackend?.identity),
+  );
+  const backend = boundBackend
+    ? `${boundBackend.kind}${backendIdentity ? `=${backendIdentity}` : ""}`
+    : "unknown";
+  const redactedProfile = redactBrowserStewardCredentialMaterial(binding?.profile);
+  const profile = safeApprovalText(redactedProfile);
+  const origin =
+    safeApprovalOrigin(params.targetUrl) ??
+    safeApprovalOrigin(params.url) ??
+    safeApprovalOrigin(request?.url) ??
+    safeApprovalOrigin(params.origin) ??
+    safeApprovalOrigin(binding?.origin);
+  return [
+    `backend=${backend}`,
+    profile ? `profile=${profile}` : undefined,
+    origin ? `origin=${origin}` : undefined,
+  ]
+    .filter((value): value is string => Boolean(value))
+    .join(", ");
+}
 
 const loadBrowserRegistrationRuntimeModule = createLazyRuntimeModule(
   () => import("./register.runtime.js"),
@@ -88,6 +177,9 @@ function createLazyBrowserTool(
       channel?: string;
       chatType?: string;
     };
+    agentId?: string;
+    approvalAuthority?: BrowserStewardRuntimeApprovalAuthority;
+    senderIsOwner?: boolean;
     runToolBinding?: unknown;
   },
   config?: OpenClawPluginToolContext["runtimeConfig"],
@@ -118,6 +210,21 @@ function createLazyBrowserTool(
     description: describeBrowserTool({ targetDefault, hostHint, capabilities }),
     parameters: createBrowserToolSchema(capabilities),
     outputSchema: BrowserToolOutputSchema,
+    prepareBeforeToolCallParams: async (params, context) => {
+      const { prepareBrowserStewardToolParams } = await loadBrowserRegistrationRuntimeModule();
+      return await prepareBrowserStewardToolParams({
+        input: params,
+        agentSessionKey: opts?.agentSessionKey,
+        agentId: opts?.agentId,
+        sandboxBridgeUrl: opts?.sandboxBridgeUrl,
+        allowHostControl: opts?.allowHostControl,
+        ...(bindingResult?.ok ? { runToolBinding: bindingResult.binding } : {}),
+        approvalAuthority: opts?.approvalAuthority,
+        signal: context.signal,
+      });
+    },
+    finalizeBeforeToolCallParams: (params, preparedParams) =>
+      finalizeBrowserStewardRuntimeParams(params, preparedParams, opts?.approvalAuthority),
     execute: async (toolCallId, args, signal, onUpdate) => {
       const { createBrowserTool } = await loadBrowserRegistrationRuntimeModule();
       const tool = createBrowserTool(
@@ -130,6 +237,65 @@ function createLazyBrowserTool(
           : { ...opts, toolCapabilities: capabilities },
       );
       return await tool.execute(toolCallId, args, signal, onUpdate);
+    },
+  };
+}
+
+type BrowserStewardTrustedToolPolicy = Parameters<
+  OpenClawPluginApi["registerTrustedToolPolicy"]
+>[0];
+
+function createBrowserStewardTrustedToolPolicy(
+  approvalAuthority: BrowserStewardRuntimeApprovalAuthority,
+): BrowserStewardTrustedToolPolicy {
+  return {
+    id: "browser-steward-runtime-approval",
+    description: "Requires exact, one-shot approval before Browser Steward mutations.",
+    matcher: ["browser"],
+    evaluate: (event, context) => {
+      if (
+        !shouldApplyBrowserStewardRuntimeGuard({
+          sessionKey: context.sessionKey,
+          agentId: context.agentId,
+        }) ||
+        isBrowserStewardRuntimeApproved(event.params, approvalAuthority)
+      ) {
+        return undefined;
+      }
+      const policyParams = resolveBrowserStewardRuntimePolicyParams(
+        event.params,
+        approvalAuthority,
+      );
+      const action = typeof policyParams.action === "string" ? policyParams.action : "unknown";
+      const decision = evaluateBrowserStewardRuntimeGuard({
+        action,
+        profile: typeof policyParams.profile === "string" ? policyParams.profile : undefined,
+        agentSessionKey: context.sessionKey,
+        agentId: context.agentId,
+        request: policyParams.request ?? policyParams,
+      });
+      if (!decision.approvalRequired) {
+        return undefined;
+      }
+      const approvalParams = event.params;
+      const destination = describeBrowserStewardApprovalDestination(
+        policyParams,
+        getBrowserStewardRuntimeApprovalPromptBinding(event.params, approvalAuthority),
+      );
+      return {
+        requireApproval: {
+          title: "Approve Browser Steward action",
+          description: `Approve ${decision.requestedAction} (${destination}) for ${decision.affectedSession}.`,
+          severity: decision.dataSensitivity === "critical" ? "critical" : "warning",
+          allowedDecisions: ["allow-once", "deny"],
+          pluginId: "browser",
+          onResolution: (resolution) => {
+            if (resolution === "allow-once") {
+              approveBrowserStewardRuntimeParams(approvalParams, approvalAuthority);
+            }
+          },
+        },
+      };
     },
   };
 }
@@ -149,6 +315,8 @@ function createBrowserToolOptions(ctx: OpenClawPluginToolContext): {
     channel?: string;
     chatType?: string;
   };
+  agentId?: string;
+  senderIsOwner?: boolean;
   runToolBinding?: unknown;
 } {
   const mediaChannel = ctx.deliveryContext?.channel ?? ctx.messageChannel;
@@ -178,6 +346,8 @@ function createBrowserToolOptions(ctx: OpenClawPluginToolContext): {
           },
         }
       : {}),
+    ...(ctx.agentId ? { agentId: ctx.agentId } : {}),
+    ...(ctx.senderIsOwner !== undefined ? { senderIsOwner: ctx.senderIsOwner } : {}),
     ...(ctx.toolBindings && Object.hasOwn(ctx.toolBindings, "browser")
       ? { runToolBinding: ctx.toolBindings.browser }
       : {}),
@@ -199,7 +369,18 @@ function createBrowserProxyNodeHostCommand(command: string): OpenClawPluginNodeH
       config.browser?.enabled !== false && config.nodeHost?.browserProxy?.enabled !== false,
     handle: async (paramsJSON, _io, context) => {
       const { runBrowserProxyCommand } = await loadBrowserRegistrationRuntimeModule();
-      return await runBrowserProxyCommand(paramsJSON, command, context?.signal);
+      return await runBrowserProxyCommand(
+        paramsJSON,
+        command,
+        context?.signal,
+        context?.nodeId && context.invocationId && context.pairingGeneration
+          ? {
+              nodeId: context.nodeId,
+              invocationId: context.invocationId,
+              pairingGeneration: context.pairingGeneration,
+            }
+          : undefined,
+      );
     },
     ...(command === BROWSER_PROXY_UPLOAD_COMMAND
       ? {
@@ -219,6 +400,121 @@ export const browserPluginNodeHostCommands: OpenClawPluginNodeHostCommand[] = [
   createBrowserProxyNodeHostCommand(BROWSER_PROXY_COMMAND),
   createBrowserProxyNodeHostCommand(BROWSER_PROXY_UPLOAD_COMMAND),
 ];
+
+function createBrowserProxyNodeInvokePolicy(): OpenClawPluginNodeInvokePolicy {
+  return {
+    commands: [BROWSER_PROXY_COMMAND, BROWSER_PROXY_UPLOAD_COMMAND],
+    classifyRisk: () => ({ level: "high" as const, family: "browser-steward" }),
+    handle: async (ctx) => {
+      if (!ctx.client?.scopes?.includes(BROWSER_REQUEST_GATEWAY_SCOPE)) {
+        return {
+          ok: false,
+          code: "BROWSER_STEWARD_APPROVAL_REQUIRED",
+          message: "browser node control requires operator admin authority",
+        };
+      }
+      if (ctx.pluginRuntimeOwnerId) {
+        return {
+          ok: false,
+          code: "BROWSER_STEWARD_APPROVAL_REQUIRED",
+          message: "browser node control requires the Browser-owned capability",
+        };
+      }
+      const trustedAgentId = normalizeOptionalString(ctx.agentId);
+      const trustedSessionKey = normalizeOptionalString(ctx.sessionKey);
+      const hasTrustedAgentRuntime = Boolean(trustedAgentId || trustedSessionKey);
+      if (hasTrustedAgentRuntime) {
+        return {
+          ok: false,
+          code: "BROWSER_STEWARD_APPROVAL_REQUIRED",
+          message: "browser node control requires an approved Browser tool operation",
+        };
+      }
+      const rawParams = isRecord(ctx.params) ? ctx.params : undefined;
+      const method = typeof rawParams?.method === "string" ? rawParams.method.toUpperCase() : "";
+      const path = typeof rawParams?.path === "string" ? rawParams.path : "";
+      if (!method || !path) {
+        return {
+          ok: false,
+          code: "BROWSER_STEWARD_INVALID_REQUEST",
+          message: "browser node control requires method and path",
+        };
+      }
+      if (method !== "GET" && method !== "POST" && method !== "DELETE") {
+        return {
+          ok: false,
+          code: "BROWSER_STEWARD_INVALID_REQUEST",
+          message: "browser node control method is unsupported",
+        };
+      }
+      const normalizedPath = normalizeBrowserRequestPath(path);
+      const requestedProfile =
+        typeof rawParams?.profile === "string" ? rawParams.profile : undefined;
+      const profile =
+        normalizedPath === "/profiles"
+          ? ""
+          : (requestedProfile ??
+            resolveBrowserConfig(ctx.config.browser, ctx.config).defaultProfile);
+      const invocationId = normalizeOptionalString(ctx.idempotencyKey) ?? randomUUID();
+      const commandParams = {
+        method,
+        path,
+        ...(rawParams?.query !== undefined ? { query: rawParams.query } : {}),
+        ...(rawParams?.body !== undefined ? { body: rawParams.body } : {}),
+        ...(rawParams?.upload !== undefined ? { upload: rawParams.upload } : {}),
+        ...(rawParams?.browserProxyTimeoutMs !== undefined
+          ? { browserProxyTimeoutMs: rawParams.browserProxyTimeoutMs }
+          : {}),
+        profile,
+        agentId: BROWSER_STEWARD_AGENT_ID,
+      } satisfies Record<string, unknown>;
+      let approval: ReturnType<typeof createBrowserStewardGatewayApproval>;
+      try {
+        approval = createBrowserStewardGatewayApproval({
+          command: ctx.command,
+          method,
+          path,
+          query: rawParams?.query,
+          body: rawParams?.body,
+          upload: rawParams?.upload,
+          profile,
+          agentId: BROWSER_STEWARD_AGENT_ID,
+          nodeId: ctx.nodeId,
+          pairingGeneration: ctx.node?.pairingGeneration ?? "",
+          invocationId,
+        });
+      } catch {
+        return {
+          ok: false,
+          code: "BROWSER_STEWARD_INVALID_REQUEST",
+          message: "browser node control approval could not be created",
+        };
+      }
+      const forwardedParams = {
+        ...commandParams,
+        browserStewardApproval: approval,
+      };
+      const result = await ctx.invokeNode({
+        params: forwardedParams,
+        timeoutMs: ctx.timeoutMs,
+        idempotencyKey: invocationId,
+      });
+      if (!result.ok) {
+        return {
+          ok: false,
+          code: result.code,
+          message: result.message,
+          ...(result.details ? { details: result.details } : {}),
+        };
+      }
+      return {
+        ok: true,
+        ...(result.payload !== undefined ? { payload: result.payload } : {}),
+        ...(result.payloadJSON !== undefined ? { payloadJSON: result.payloadJSON } : {}),
+      };
+    },
+  };
+}
 
 /** Security audit collectors contributed by the Browser plugin. */
 export const browserSecurityAuditCollectors: OpenClawPluginSecurityAuditCollector[] = [
@@ -264,6 +560,7 @@ function createLazyBrowserPluginService(): OpenClawPluginService {
 
 /** Register Browser tool factories, CLI, gateway methods, services, and audits. */
 export function registerBrowserPlugin(api: OpenClawPluginApi) {
+  const approvalAuthority = createBrowserStewardRuntimeApprovalAuthority();
   initializeBrowserSessionTabStore(api.runtime);
   configureSystemProfileImportStateStore(
     api.runtime.state.openKeyedStore<SystemProfileImportState>({
@@ -273,8 +570,30 @@ export function registerBrowserPlugin(api: OpenClawPluginApi) {
   );
   api.registerTool(((ctx: OpenClawPluginToolContext) => {
     const config = ctx.getRuntimeConfig?.() ?? ctx.runtimeConfig ?? ctx.config;
-    return createLazyBrowserTool(createBrowserToolOptions(ctx), config);
+    return createLazyBrowserTool({ ...createBrowserToolOptions(ctx), approvalAuthority }, config);
   }) as OpenClawPluginToolFactory);
+  registerBrowserNodeDelegation(api, {
+    consumerPluginIds: ["google-meet", "teams-meetings", "zoom-meetings"],
+    request: async ({ method, path, body, timeoutMs, nodeId }) =>
+      await api.runtime.gateway.request(
+        BROWSER_REQUEST_GATEWAY_METHOD,
+        {
+          method,
+          path,
+          ...(body !== undefined ? { body } : {}),
+          timeoutMs,
+          ...(nodeId ? { nodeId } : {}),
+          agentId: BROWSER_STEWARD_AGENT_ID,
+          allowAutomaticHostFallback: false,
+        },
+        {
+          timeoutMs: addTimerTimeoutGraceMs(timeoutMs) ?? 1,
+          scopes: [BROWSER_REQUEST_GATEWAY_SCOPE],
+        },
+      ),
+  });
+  api.registerTrustedToolPolicy(createBrowserStewardTrustedToolPolicy(approvalAuthority));
+  api.registerNodeInvokePolicy(createBrowserProxyNodeInvokePolicy());
   api.registerCli(
     async ({ program }) => {
       const { registerBrowserCli } = await import("./src/cli/browser-cli.js");
