@@ -77,6 +77,7 @@ import {
   isAgentSessionModelPatchOrigin,
   snapshotAgentModelFallback,
 } from "./session-model-patch-origin.js";
+import { SESSION_PERMISSION_MODE_ROOT_POLICY } from "./session-permission-policy.js";
 import { applySessionContextWindowPatch } from "./sessions-patch-context-window.js";
 import { applySessionsPatchSubagentPolicy } from "./sessions-patch-subagent-policy.js";
 
@@ -171,7 +172,7 @@ export async function projectSessionsPatchEntry(params: {
   isLabelInUse: (label: string) => boolean;
   storeKey: string;
   agentId?: string;
-  patch: SessionsPatchParams;
+  patch: SessionsPatchParams & { preparedSessionRoot?: string };
   archivedBy?: SessionCreatedActor;
   loadGatewayModelCatalog?: () => Promise<ModelCatalogEntry[]>;
   providerAuthMetadataSnapshot?: Pick<PluginMetadataSnapshot, "plugins">;
@@ -234,14 +235,10 @@ export async function projectSessionsPatchEntry(params: {
   };
   let loadedModelCatalog: ModelCatalogEntry[] | undefined;
   const loadPreparedModelCatalogForPatch = async () => {
-    if (loadedModelCatalog) {
-      return loadedModelCatalog;
+    if (!loadedModelCatalog && params.loadGatewayModelCatalog) {
+      const catalog = await params.loadGatewayModelCatalog();
+      loadedModelCatalog = Array.isArray(catalog) ? catalog : [];
     }
-    if (!params.loadGatewayModelCatalog) {
-      return undefined;
-    }
-    const catalog = await params.loadGatewayModelCatalog();
-    loadedModelCatalog = Array.isArray(catalog) ? catalog : [];
     return loadedModelCatalog;
   };
 
@@ -259,6 +256,7 @@ export async function projectSessionsPatchEntry(params: {
         sessionId: randomUUID(),
         updatedAt: Math.max(existing?.updatedAt ?? 0, now),
       };
+  Object.assign(next, patch.preparedSessionRoot ? { sessionRoot: patch.preparedSessionRoot } : {});
   if (existing && !existing.sessionId) {
     delete next.label;
     delete next.category;
@@ -569,12 +567,12 @@ export async function projectSessionsPatchEntry(params: {
       next.execNode = trimmed;
     }
   }
-  if ("permissionMode" in patch) {
-    if (patch.permissionMode === null) {
-      delete next.permissionMode;
-    } else if (patch.permissionMode !== undefined) {
-      next.permissionMode = patch.permissionMode;
-    }
+  if (patch.permissionMode === null) {
+    delete next.permissionMode;
+  } else if (SESSION_PERMISSION_MODE_ROOT_POLICY.rejects(patch.permissionMode, next.sessionRoot)) {
+    return invalid(SESSION_PERMISSION_MODE_ROOT_POLICY.message);
+  } else if (patch.permissionMode) {
+    next.permissionMode = patch.permissionMode;
   }
   if ("model" in patch) {
     const agentModelFallback = isAgentSessionModelPatchOrigin()

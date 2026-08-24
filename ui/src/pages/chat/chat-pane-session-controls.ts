@@ -163,7 +163,7 @@ export function renderChatPaneComposerControls(params: {
           Boolean(state.chatRunId) ||
           Boolean(selectedSession && isSessionRunActive(selectedSession));
         try {
-          state.chatError = null;
+          state.chatError = state.lastError = null;
           await state.sessions.patch(
             state.sessionKey,
             { permissionMode },
@@ -182,7 +182,7 @@ export function renderChatPaneComposerControls(params: {
             });
           }
         } catch (error) {
-          state.chatError = t("chat.permissionControls.updateFailed", {
+          state.chatError = state.lastError = t("chat.permissionControls.updateFailed", {
             error: String(error),
           });
           state.requestUpdate?.();
