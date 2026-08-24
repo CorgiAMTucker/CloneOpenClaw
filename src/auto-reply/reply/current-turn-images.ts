@@ -1,5 +1,6 @@
 // Tracks image attachments that belong to the current reply turn.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import type { MediaImageLayout } from "../../agents/embedded-agent-runner/run/prompt-image-metadata.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -27,6 +28,15 @@ type OrderedTurnImage = {
   imageOrder: PromptImageOrderEntry;
   sourceIndex?: number;
   sequence: number;
+};
+
+export type CurrentTurnImages = {
+  images?: ImageContent[];
+  imageOrder?: PromptImageOrderEntry[];
+  imageSourceIndexes?: Array<number | undefined>;
+  unresolvedSourceIndexes?: number[];
+  /** Admission-owned slot-to-media identity used by later runtime adapters. */
+  mediaImageLayout?: MediaImageLayout;
 };
 
 function collectCurrentImageAttachments(ctx: MsgContext): CurrentImageAttachment[] {
@@ -109,11 +119,7 @@ export async function resolveCurrentTurnImages(params: {
   images?: ImageContent[];
   imageOrder?: PromptImageOrderEntry[];
   extractedFileImages?: ExtractedFileImage[];
-}): Promise<{
-  images?: ImageContent[];
-  imageOrder?: PromptImageOrderEntry[];
-  imageSourceIndexes?: Array<number | undefined>;
-}> {
+}): Promise<CurrentTurnImages> {
   const entries: OrderedTurnImage[] = [];
   appendOrderedImages({
     entries,
@@ -146,6 +152,7 @@ export async function resolveCurrentTurnImages(params: {
       ctx: params.ctx,
       cfg: params.cfg,
       includeRecentHistoryImages: false,
+      includeAttachmentIndexes: true,
     });
     const images = resolved.attachments.map(
       (attachment): ImageContent => ({
@@ -154,24 +161,43 @@ export async function resolveCurrentTurnImages(params: {
         mimeType: attachment.mediaType,
       }),
     );
+    const resolvedIndexes = resolved.attachmentIndexes ?? [];
     if (images.length < undescribedImageAttachments.length) {
       logVerbose(
-        `agent-runner: native OpenClaw media resolution produced ${images.length}/${undescribedImageAttachments.length} current image attachment(s); falling back to prompt image refs`,
+        `agent-runner: native OpenClaw media resolution produced ${images.length}/${undescribedImageAttachments.length} current image attachment(s); retaining resolved images`,
       );
-      return resolveMergedTurnImages(entries);
     }
-    for (const [index, image] of images.entries()) {
-      appendOrderedImages({
-        entries,
-        images: [image],
-        sourceIndex: undescribedImageAttachments[index]?.index,
-      });
+    const imageByResolvedIndex = new Map(
+      resolvedIndexes.map((resolvedIndex, imageIndex) => [resolvedIndex, images[imageIndex]]),
+    );
+    const unresolvedSourceIndexes: number[] = [];
+    for (const attachment of undescribedImageAttachments) {
+      const image = imageByResolvedIndex.get(attachment.index);
+      if (image) {
+        appendOrderedImages({
+          entries,
+          images: [image],
+          sourceIndex: attachment.index,
+        });
+      } else {
+        unresolvedSourceIndexes.push(attachment.index);
+      }
     }
-    return resolveMergedTurnImages(entries);
+    const merged = resolveMergedTurnImages(entries);
+    return unresolvedSourceIndexes.length > 0
+      ? Object.assign(merged, { unresolvedSourceIndexes })
+      : merged;
   } catch (error) {
     logVerbose(
       `agent-runner: media attachment image resolution failed, proceeding without native images: ${formatErrorMessage(error)}`,
     );
-    return resolveMergedTurnImages(entries);
+    const merged = resolveMergedTurnImages(entries);
+    return undescribedImageAttachments.length > 0
+      ? Object.assign(merged, {
+          unresolvedSourceIndexes: undescribedImageAttachments.map(
+            (attachment) => attachment.index,
+          ),
+        })
+      : merged;
   }
 }
