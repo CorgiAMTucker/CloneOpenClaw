@@ -78,13 +78,14 @@ function lifecycleLease(leaseId = LEASE_ID, profile: WorkerProfile = PROFILE) {
 function providerWithRawRunner(
   runCommand: CrabboxCommandRunner,
   warn?: (message: string) => void,
+  sleep: (milliseconds: number) => Promise<void> = async () => {},
 ): WorkerProvider {
   const provider = createCrabboxWorkerProvider({
     runCommand,
     openclawRoot: OPENCLAW_ROOT,
     pathEnv: "",
     isExecutable: (candidate) => candidate === SIBLING_BINARY,
-    sleep: async () => {},
+    sleep,
     wallpaperPath: WORKER_WALLPAPER_PATH,
     ...(warn ? { warn } : {}),
   });
@@ -108,13 +109,21 @@ function providerWithRawRunner(
   };
 }
 
-function providerWithRunner(runCommand: CrabboxCommandRunner, warn?: (message: string) => void) {
-  return providerWithRawRunner(async (argv, options) => {
-    if (argv[1] === "config" && argv[2] === "show") {
-      return commandResult({ stdout: JSON.stringify({ aws: { instanceProfile: "" } }) });
-    }
-    return runCommand(argv, options);
-  }, warn);
+function providerWithRunner(
+  runCommand: CrabboxCommandRunner,
+  warn?: (message: string) => void,
+  sleep?: (milliseconds: number) => Promise<void>,
+) {
+  return providerWithRawRunner(
+    async (argv, options) => {
+      if (argv[1] === "config" && argv[2] === "show") {
+        return commandResult({ stdout: JSON.stringify({ aws: { instanceProfile: "" } }) });
+      }
+      return runCommand(argv, options);
+    },
+    warn,
+    sleep,
+  );
 }
 
 function failedNodeEnrollment(
@@ -765,7 +774,7 @@ describe("Crabbox worker provider", () => {
   it("preserves the allocated lease and both failures when setup cleanup times out", async () => {
     let releaseCommitted = false;
     const provider = providerWithRunner(async (argv) => {
-      if (argv[1] === "inspect") {
+      if (argv[1] === "inspect" || argv[1] === "status") {
         return commandResult({ stdout: inspectJson({ sshHostKey: HOST_KEY }) });
       }
       if (argv[1] === "run") {
@@ -888,7 +897,7 @@ describe("Crabbox worker provider", () => {
   it("cleans a committed fixed lease before making an AWS profile rejection permanent", async () => {
     const calls: string[][] = [];
     let creates = 0;
-    let inspectTimeout = true;
+    let loseWarmupReply = true;
     let profileRejected = false;
     let live = false;
     const runCommand: CrabboxCommandRunner = async (argv) => {
@@ -905,13 +914,13 @@ describe("Crabbox worker provider", () => {
           creates += 1;
           live = true;
         }
-        return commandResult();
-      }
-      if (argv[1] === "inspect") {
-        if (inspectTimeout) {
-          inspectTimeout = false;
+        if (loseWarmupReply) {
+          loseWarmupReply = false;
           return commandResult({ code: null, killed: true, termination: "timeout" });
         }
+        return commandResult();
+      }
+      if (argv[1] === "inspect" || argv[1] === "status") {
         return commandResult({ stdout: inspectJson({ sshHostKey: HOST_KEY }) });
       }
       if (argv[1] === "stop") {
@@ -923,7 +932,7 @@ describe("Crabbox worker provider", () => {
 
     await expect(
       providerWithRawRunner(runCommand).provision(PROFILE, OPERATION_ID),
-    ).rejects.toThrow("inspect did not exit normally (timeout)");
+    ).rejects.toThrow("warmup did not exit normally (timeout)");
     expect(live).toBe(true);
     profileRejected = true;
 
@@ -935,14 +944,7 @@ describe("Crabbox worker provider", () => {
     });
     expect(creates).toBe(1);
     expect(live).toBe(false);
-    expect(calls.map((argv) => argv[1])).toEqual([
-      "config",
-      "warmup",
-      "inspect",
-      "config",
-      "inspect",
-      "stop",
-    ]);
+    expect(calls.map((argv) => argv[1])).toEqual(["config", "warmup", "config", "inspect", "stop"]);
     expect(calls.at(-1)).toEqual([SIBLING_BINARY, "stop", "--provider", "aws", "--id", LEASE_ID]);
   });
 
@@ -1302,7 +1304,7 @@ describe("Crabbox worker provider", () => {
       if (argv[1] === "config" && argv[2] === "show") {
         return commandResult({ stdout: JSON.stringify(config) });
       }
-      if (argv[1] === "inspect") {
+      if (argv[1] === "inspect" || argv[1] === "status") {
         return commandResult({ stdout: inspectJson({ sshHostKey: HOST_KEY }) });
       }
       if (argv[1] === "run" && String(options.input).includes("openclaw-worker-browser")) {
@@ -1418,7 +1420,7 @@ describe("Crabbox worker provider", () => {
     const pairingSecret = "pairing-secret-value-0123456789";
     const provider = providerWithRunner(async (argv, options) => {
       calls.push({ argv, options });
-      if (argv[1] === "inspect") {
+      if (argv[1] === "inspect" || argv[1] === "status") {
         return commandResult({ stdout: inspectJson({ sshHostKey: HOST_KEY }) });
       }
       if (argv[1] === "run" && String(options.input).includes("node.log tail:")) {
@@ -1491,7 +1493,7 @@ describe("Crabbox worker provider", () => {
     const calls: string[][] = [];
     const provider = providerWithRunner(async (argv, options) => {
       calls.push(argv);
-      if (argv[1] === "inspect") {
+      if (argv[1] === "inspect" || argv[1] === "status") {
         return commandResult({ stdout: inspectJson({ sshHostKey: HOST_KEY }) });
       }
       if (argv[1] === "run" && String(options.input).includes("node.log tail:")) {
@@ -1526,7 +1528,7 @@ describe("Crabbox worker provider", () => {
     },
   ])("bounds enrollment evidence for $name", async ({ output, expected }) => {
     const provider = providerWithRunner(async (argv, options) => {
-      if (argv[1] === "inspect") {
+      if (argv[1] === "inspect" || argv[1] === "status") {
         return commandResult({ stdout: inspectJson({ sshHostKey: HOST_KEY }) });
       }
       if (argv[1] === "run" && String(options.input).includes("node.log tail:")) {
@@ -1598,79 +1600,234 @@ describe("Crabbox worker provider", () => {
     },
   );
 
-  it("runs one fixed warmup, ignores its output, and inspects only the canonical id", async () => {
-    const calls: Array<{ argv: string[]; options: Parameters<CrabboxCommandRunner>[1] }> = [];
+  it.each([
+    {
+      providerId: "aws",
+      warmupTimeoutMs: 240_000,
+      lifecycleTimeoutMs: 60_000,
+      provisionTimeoutMs: 1_250_000,
+    },
+    {
+      providerId: "hetzner",
+      warmupTimeoutMs: 240_000,
+      lifecycleTimeoutMs: 60_000,
+      provisionTimeoutMs: 1_250_000,
+    },
+    {
+      providerId: "machine0",
+      warmupTimeoutMs: 30 * 60_000,
+      lifecycleTimeoutMs: 5 * 60_000,
+      provisionTimeoutMs: 60 * 60_000,
+    },
+  ])(
+    "runs one fixed $providerId warmup, ignores its output, and inspects only the canonical id",
+    async ({ providerId, warmupTimeoutMs, lifecycleTimeoutMs, provisionTimeoutMs }) => {
+      const calls: Array<{ argv: string[]; options: Parameters<CrabboxCommandRunner>[1] }> = [];
+      const provider = providerWithRunner(async (argv, options) => {
+        calls.push({ argv, options });
+        return argv[1] === "warmup"
+          ? commandResult({ stdout: "warmup completed without a lease token\n" })
+          : commandResult({ stdout: inspectJson({ sshHostKey: HOST_KEY }) });
+      });
+      const profile = { ...PROFILE, provider: providerId };
+      const readinessAction = providerId === "machine0" ? "status" : "inspect";
+
+      await expect(provider.provision(profile, OPERATION_ID)).resolves.toMatchObject({
+        leaseId: LEASE_ID,
+      });
+      expect(calls).toHaveLength(4);
+      expect(calls[0]?.argv).toEqual([
+        SIBLING_BINARY,
+        "warmup",
+        "--provider",
+        providerId,
+        "--network",
+        "public",
+        "--tailscale=false",
+        "--class",
+        "standard",
+        "--ttl",
+        "24h",
+        "--idle-timeout",
+        "60m",
+        "--lease-id",
+        LEASE_ID,
+        "--slug",
+        expect.stringMatching(/^openclaw-[a-f0-9]{32}$/u),
+        "--keep=true",
+      ]);
+      expect({
+        warmupOptions: calls[0]?.options,
+        provisionTimeoutMs: provider.resolveProvisionTimeoutMs?.(profile),
+        provisionTimeoutWithSetupMs: provider.resolveProvisionTimeoutMs?.({
+          ...profile,
+          setup: "install-node",
+        }),
+      }).toEqual({
+        warmupOptions: {
+          timeoutMs: warmupTimeoutMs,
+          maxOutputBytes: 65_536,
+          killProcessTree: true,
+        },
+        provisionTimeoutMs,
+        provisionTimeoutWithSetupMs: provisionTimeoutMs + 5 * 60_000,
+      });
+      expect(calls[1]?.argv).toEqual([
+        SIBLING_BINARY,
+        readinessAction,
+        "--provider",
+        providerId,
+        "--network",
+        "public",
+        "--id",
+        LEASE_ID,
+        ...(providerId === "machine0" ? ["--wait", "--wait-timeout", "4m"] : []),
+        "--json",
+      ]);
+      expect(calls[1]?.options.timeoutMs).toBe(lifecycleTimeoutMs);
+      expect(calls[2]?.argv[1]).toBe("run");
+      expect(String(calls[2]?.options.input)).toContain("openclaw@2026.8.1");
+      expect(String(calls[2]?.options.input)).toContain(
+        "'OpenClaw 2026.8.1'|'OpenClaw 2026.8.1 '*",
+      );
+      expect(String(calls[2]?.options.input)).toContain(
+        'npx --yes --package "$package_spec" -- openclaw',
+      );
+      expect(String(calls[2]?.options.input)).toContain(
+        "OpenClaw worker bootstrap could not install Gateway version 2026.8.1",
+      );
+      expect(String(calls[2]?.options.input)).toContain(
+        'connect --target-file "$setup_code_file" --ephemeral',
+      );
+      expect(String(calls[2]?.options.input)).toContain("setsid -f sh -c");
+      expect(String(calls[2]?.options.input)).not.toContain(
+        "config set nodeHost.workerRuns.enabled",
+      );
+      expect(String(calls[2]?.options.input)).not.toContain("nohup");
+      expect(String(calls[2]?.options.input)).not.toContain("secret-setup-value");
+      expect(calls[2]?.options.env).toMatchObject({
+        CRABBOX_WORKER_SETUP_CODE: "secret-setup-value",
+      });
+      expect(calls[2]?.argv).toEqual(
+        expect.arrayContaining(["--allow-env", "CRABBOX_WORKER_SETUP_CODE"]),
+      );
+      expect(calls[2]?.argv.join(" ")).not.toContain("setup-code");
+      expect(calls[3]?.argv[1]).toBe(readinessAction);
+      expect(calls[3]?.options.timeoutMs).toBe(lifecycleTimeoutMs);
+
+      const lease = lifecycleLease(LEASE_ID, profile);
+      await expect(provider.inspect(lease)).resolves.toEqual({ status: "active" });
+      await expect(provider.destroy(lease)).resolves.toBeUndefined();
+      expect(calls.slice(4).map(({ argv, options }) => [argv[1], options.timeoutMs])).toEqual([
+        ["inspect", lifecycleTimeoutMs],
+        ["stop", lifecycleTimeoutMs],
+      ]);
+    },
+  );
+
+  it.each([
+    { providerId: "aws", expectedIntervalMs: 2_000 },
+    { providerId: "hetzner", expectedIntervalMs: 2_000 },
+    { providerId: "machine0", expectedIntervalMs: 60_000 },
+  ])(
+    "paces $providerId readiness re-inspection at $expectedIntervalMs ms",
+    async ({ providerId, expectedIntervalMs }) => {
+      let inspections = 0;
+      const delays: number[] = [];
+      const provider = providerWithRunner(
+        async (argv) => {
+          if (argv[1] === "inspect" || argv[1] === "status") {
+            inspections += 1;
+            return commandResult({
+              stdout: inspectJson({ ready: inspections > 1, sshHostKey: HOST_KEY }),
+            });
+          }
+          return commandResult();
+        },
+        undefined,
+        async (milliseconds) => {
+          delays.push(milliseconds);
+        },
+      );
+
+      await expect(
+        provider.provision({ ...PROFILE, provider: providerId }, OPERATION_ID),
+      ).resolves.toMatchObject({ leaseId: LEASE_ID });
+      expect(delays).toEqual([expectedIntervalMs]);
+    },
+  );
+
+  it("reserves separate Machine0 inspection and readiness windows after a near-max warmup", async () => {
+    const profile = { ...PROFILE, provider: "machine0" };
+    let elapsedMs = 0;
+    const inspectTimeouts: number[] = [];
+    const now = vi.spyOn(Date, "now").mockImplementation(() => elapsedMs);
     const provider = providerWithRunner(async (argv, options) => {
-      calls.push({ argv, options });
-      return argv[1] === "warmup"
-        ? commandResult({ stdout: "warmup completed without a lease token\n" })
-        : commandResult({ stdout: inspectJson({ sshHostKey: HOST_KEY }) });
+      if (argv[1] === "warmup") {
+        elapsedMs = 30 * 60_000;
+        return commandResult();
+      }
+      if (argv[1] === "inspect" || argv[1] === "status") {
+        inspectTimeouts.push(options.timeoutMs);
+        if (inspectTimeouts.length <= 2) {
+          elapsedMs += 4 * 60_000;
+        }
+        return commandResult({
+          stdout: inspectJson({ ready: inspectTimeouts.length > 1, sshHostKey: HOST_KEY }),
+        });
+      }
+      return commandResult();
     });
 
-    await expect(provider.provision(PROFILE, OPERATION_ID)).resolves.toMatchObject({
-      leaseId: LEASE_ID,
+    try {
+      await expect(provider.provision(profile, OPERATION_ID)).resolves.toMatchObject({
+        leaseId: LEASE_ID,
+      });
+      expect(inspectTimeouts.slice(0, 2)).toEqual([5 * 60_000, 5 * 60_000]);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("reserves the full Machine0 cleanup budget after late node enrollment failure", async () => {
+    const profile = { ...PROFILE, provider: "machine0" };
+    let elapsedMs = 0;
+    let cleanupTimeoutMs = 0;
+    const now = vi.spyOn(Date, "now").mockImplementation(() => elapsedMs);
+    const provider = providerWithRunner(async (argv, options) => {
+      if (argv[1] === "inspect" || argv[1] === "status") {
+        return commandResult({ stdout: inspectJson({ sshHostKey: HOST_KEY }) });
+      }
+      if (argv[1] === "stop") {
+        cleanupTimeoutMs = options.timeoutMs;
+        elapsedMs += options.timeoutMs;
+        return commandResult({ code: null, killed: true, termination: "timeout" });
+      }
+      return commandResult();
     });
-    expect(calls).toHaveLength(4);
-    expect(calls[0]?.argv).toEqual([
-      SIBLING_BINARY,
-      "warmup",
-      "--provider",
-      "aws",
-      "--network",
-      "public",
-      "--tailscale=false",
-      "--class",
-      "standard",
-      "--ttl",
-      "24h",
-      "--idle-timeout",
-      "60m",
-      "--lease-id",
-      LEASE_ID,
-      "--slug",
-      expect.stringMatching(/^openclaw-[a-f0-9]{32}$/u),
-      "--keep=true",
-    ]);
-    expect(calls[0]?.options).toEqual({
-      timeoutMs: 240_000,
-      maxOutputBytes: 65_536,
-      killProcessTree: true,
-    });
-    expect(calls[1]?.argv).toEqual([
-      SIBLING_BINARY,
-      "inspect",
-      "--provider",
-      "aws",
-      "--network",
-      "public",
-      "--id",
-      LEASE_ID,
-      "--json",
-    ]);
-    expect(calls[2]?.argv[1]).toBe("run");
-    expect(String(calls[2]?.options.input)).toContain("openclaw@2026.8.1");
-    expect(String(calls[2]?.options.input)).toContain("'OpenClaw 2026.8.1'|'OpenClaw 2026.8.1 '*");
-    expect(String(calls[2]?.options.input)).toContain(
-      'npx --yes --package "$package_spec" -- openclaw',
-    );
-    expect(String(calls[2]?.options.input)).toContain(
-      "OpenClaw worker bootstrap could not install Gateway version 2026.8.1",
-    );
-    expect(String(calls[2]?.options.input)).toContain(
-      'connect --target-file "$setup_code_file" --ephemeral',
-    );
-    expect(String(calls[2]?.options.input)).toContain("setsid -f sh -c");
-    expect(String(calls[2]?.options.input)).not.toContain("config set nodeHost.workerRuns.enabled");
-    expect(String(calls[2]?.options.input)).not.toContain("nohup");
-    expect(String(calls[2]?.options.input)).not.toContain("secret-setup-value");
-    expect(calls[2]?.options.env).toMatchObject({
-      CRABBOX_WORKER_SETUP_CODE: "secret-setup-value",
-    });
-    expect(calls[2]?.argv).toEqual(
-      expect.arrayContaining(["--allow-env", "CRABBOX_WORKER_SETUP_CODE"]),
-    );
-    expect(calls[2]?.argv.join(" ")).not.toContain("setup-code");
-    expect(calls[3]?.argv[1]).toBe("inspect");
+
+    try {
+      await expect(
+        provider.provision(profile, OPERATION_ID, {
+          beginNodeEnrollment: async () => ({
+            mode: "resume" as const,
+            deviceId: "device-bound",
+            openclawVersion: "2026.8.1",
+            packageSpecs: ["openclaw@2026.8.1"],
+            displayName: "Bound worker",
+            waitForDeviceId: async () => {
+              elapsedMs = 55 * 60_000;
+              throw new Error("node enrollment expired");
+            },
+          }),
+        }),
+      ).rejects.toMatchObject({ code: "cleanup_indeterminate", leaseId: LEASE_ID });
+
+      expect(cleanupTimeoutMs).toBe(5 * 60_000);
+      expect(provider.resolveProvisionTimeoutMs?.(profile)).toBe(elapsedMs);
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it("overrides the configured class for one provision operation", async () => {
@@ -1768,63 +1925,72 @@ describe("Crabbox worker provider", () => {
     expect(calls.at(-1)).toEqual([SIBLING_BINARY, "stop", "--provider", "aws", "--id", LEASE_ID]);
   });
 
-  it("keeps a committed lease live after inspect timeout and adopts it on replay", async () => {
-    const calls: string[][] = [];
-    const live = new Set<string>();
-    let creates = 0;
-    let inspections = 0;
-    const runCommand: CrabboxCommandRunner = async (argv) => {
-      calls.push(argv);
-      const idFlag = argv.indexOf("--id");
-      const leaseIdFlag = argv.indexOf("--lease-id");
-      const id = argv[idFlag >= 0 ? idFlag + 1 : leaseIdFlag + 1] ?? "";
-      if (argv[1] === "warmup") {
-        if (!live.has(id)) {
-          creates += 1;
-          live.add(id);
+  it.each([
+    { providerId: "aws", lifecycleTimeoutMs: 60_000 },
+    { providerId: "hetzner", lifecycleTimeoutMs: 60_000 },
+    { providerId: "machine0", lifecycleTimeoutMs: 300_000 },
+  ])(
+    "stops a committed fixed $providerId lease after inspect timeout without provisioning replay",
+    async ({ providerId, lifecycleTimeoutMs }) => {
+      const calls: string[][] = [];
+      const lifecycleTimeouts: number[] = [];
+      const live = new Set<string>();
+      let creates = 0;
+      let inspections = 0;
+      const runCommand: CrabboxCommandRunner = async (argv, options) => {
+        calls.push(argv);
+        const idFlag = argv.indexOf("--id");
+        const leaseIdFlag = argv.indexOf("--lease-id");
+        const id = argv[idFlag >= 0 ? idFlag + 1 : leaseIdFlag + 1] ?? "";
+        if (argv[1] === "warmup") {
+          if (!live.has(id)) {
+            creates += 1;
+            live.add(id);
+          }
+          return commandResult();
         }
-        return commandResult();
-      }
-      if (argv[1] === "inspect") {
-        inspections += 1;
-        return inspections === 1
-          ? commandResult({ code: null, killed: true, termination: "timeout" })
-          : commandResult({ stdout: inspectJson({ id, sshHostKey: HOST_KEY }) });
-      }
-      if (argv[1] === "run") {
-        return commandResult();
-      }
-      if (argv[1] === "stop") {
-        live.delete(id);
-        return commandResult();
-      }
-      throw new Error(`unexpected Crabbox command: ${argv[1]}`);
-    };
+        if (argv[1] === "inspect" || argv[1] === "status") {
+          lifecycleTimeouts.push(options.timeoutMs);
+          inspections += 1;
+          return inspections === 1
+            ? commandResult({ code: null, killed: true, termination: "timeout" })
+            : commandResult({ stdout: inspectJson({ id, sshHostKey: HOST_KEY }) });
+        }
+        if (argv[1] === "run") {
+          return commandResult();
+        }
+        if (argv[1] === "stop") {
+          lifecycleTimeouts.push(options.timeoutMs);
+          live.delete(id);
+          return commandResult();
+        }
+        throw new Error(`unexpected Crabbox command: ${argv[1]}`);
+      };
 
-    await expect(providerWithRunner(runCommand).provision(PROFILE, OPERATION_ID)).rejects.toThrow(
-      "did not exit normally (timeout)",
-    );
-    expect(calls.map((argv) => argv[1])).toEqual(["warmup", "inspect"]);
-    expect(live).toEqual(new Set([LEASE_ID]));
-
-    const restarted = providerWithRunner(runCommand);
-    const lease = await restarted.provision(PROFILE, OPERATION_ID);
-    expect(lease.leaseId).toBe(LEASE_ID);
-    expect(creates).toBe(1);
-    expect(live).toEqual(new Set([LEASE_ID]));
-
-    await restarted.destroy({ leaseId: lease.leaseId, profile: PROFILE });
-    expect(live.size).toBe(0);
-    expect(calls.map((argv) => argv[1])).toEqual([
-      "warmup",
-      "inspect",
-      "warmup",
-      "inspect",
-      "run",
-      "inspect",
-      "stop",
-    ]);
-  });
+      await expect(
+        providerWithRunner(runCommand).provision(
+          { ...PROFILE, provider: providerId },
+          OPERATION_ID,
+        ),
+      ).rejects.toThrow("did not exit normally (timeout)");
+      expect(creates).toBe(1);
+      expect(live.size).toBe(0);
+      expect(lifecycleTimeouts).toEqual([lifecycleTimeoutMs, lifecycleTimeoutMs]);
+      expect(calls.map((argv) => argv[1])).toEqual([
+        "warmup",
+        providerId === "machine0" ? "status" : "inspect",
+        "stop",
+      ]);
+      expect(calls.at(-1)).toEqual([
+        SIBLING_BINARY,
+        "stop",
+        "--provider",
+        providerId,
+        "--id",
+        LEASE_ID,
+      ]);
+    },
+  );
 
   it.each([
     [
@@ -1839,15 +2005,12 @@ describe("Crabbox worker provider", () => {
       async (): Promise<SpawnResult> => commandResult({ code: 1, stderr: "provider unavailable" }),
       "Crabbox inspect failed with exit code 1",
     ],
-  ])("leaves the fixed lease live after transient %s", async (_name, failure, message) => {
+  ])("stops the exact fixed lease after transient %s", async (_name, failure, message) => {
     const calls: string[][] = [];
     const provider = providerWithRunner(async (argv) => {
       calls.push(argv);
       if (argv[1] === "inspect") {
         return await failure();
-      }
-      if (argv[1] === "stop") {
-        throw new Error("transient inspection must not stop the lease");
       }
       return commandResult();
     });
@@ -1856,8 +2019,54 @@ describe("Crabbox worker provider", () => {
     expect(error).toBeInstanceOf(Error);
     expect(error).toMatchObject({ message: expect.stringContaining(message) });
     expect(error).not.toMatchObject({ code: "invalid_profile" });
-    expect(calls.map((argv) => argv[1])).toEqual(["warmup", "inspect"]);
+    expect(calls.map((argv) => argv[1])).toEqual(["warmup", "inspect", "stop"]);
+    expect(calls.at(-1)).toEqual([SIBLING_BINARY, "stop", "--provider", "aws", "--id", LEASE_ID]);
   });
+
+  it.each(["initial inspection", "readiness polling"] as const)(
+    "preserves the exact lease and both failures when %s cleanup is indeterminate",
+    async (failurePoint) => {
+      const calls: string[][] = [];
+      let inspections = 0;
+      const provider = providerWithRunner(async (argv) => {
+        calls.push(argv);
+        if (argv[1] === "inspect") {
+          inspections += 1;
+          if (failurePoint === "readiness polling" && inspections === 1) {
+            return commandResult({ stdout: inspectJson({ ready: false }) });
+          }
+          return commandResult({ code: 1, stderr: `${failurePoint} failed` });
+        }
+        if (argv[1] === "stop") {
+          return commandResult({ code: null, killed: true, termination: "timeout" });
+        }
+        return commandResult();
+      });
+
+      const error = await provider
+        .provision(PROFILE, OPERATION_ID)
+        .catch((cause: unknown) => cause);
+
+      expect(WorkerProviderError.isCleanupIndeterminate(error)).toBe(true);
+      if (!WorkerProviderError.isCleanupIndeterminate(error)) {
+        throw new Error("expected indeterminate worker cleanup error");
+      }
+      expect(error).toMatchObject({
+        code: "cleanup_indeterminate",
+        leaseId: LEASE_ID,
+        provisionError: { message: expect.stringContaining(`${failurePoint} failed`) },
+        cleanupError: { message: expect.stringContaining("stop did not exit normally (timeout)") },
+      });
+      expect(error.errors).toEqual([error.provisionError, error.cleanupError]);
+      expect(calls.map((argv) => argv[1])).toEqual([
+        "warmup",
+        "inspect",
+        ...(failurePoint === "readiness polling" ? ["inspect"] : []),
+        "stop",
+      ]);
+      expect(calls.at(-1)).toEqual([SIBLING_BINARY, "stop", "--provider", "aws", "--id", LEASE_ID]);
+    },
+  );
 
   it("keeps authoritative absence after warmup retryable and un-stopped", async () => {
     const calls: string[][] = [];
@@ -1960,10 +2169,10 @@ describe("Crabbox worker provider", () => {
     } finally {
       now.mockRestore();
     }
-    expect(calls.map((argv) => argv[1])).toEqual(["config", "warmup", "inspect"]);
+    expect(calls.map((argv) => argv[1])).toEqual(["config", "warmup", "inspect", "stop"]);
   });
 
-  it("leaves the fixed lease live when readiness polling fails transiently", async () => {
+  it("stops the exact fixed lease when readiness polling fails transiently", async () => {
     const calls: string[][] = [];
     let inspections = 0;
     const provider = providerWithRunner(async (argv) => {
@@ -1980,7 +2189,8 @@ describe("Crabbox worker provider", () => {
     await expect(provider.provision(PROFILE, OPERATION_ID)).rejects.toThrow(
       "readiness probe failed",
     );
-    expect(calls.map((argv) => argv[1])).toEqual(["warmup", "inspect", "inspect"]);
+    expect(calls.map((argv) => argv[1])).toEqual(["warmup", "inspect", "inspect", "stop"]);
+    expect(calls.at(-1)).toEqual([SIBLING_BINARY, "stop", "--provider", "aws", "--id", LEASE_ID]);
   });
 
   it.each([

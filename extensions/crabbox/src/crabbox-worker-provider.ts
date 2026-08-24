@@ -7,8 +7,8 @@ import {
   type WorkerProvider,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { runCommandWithTimeout, type SpawnResult } from "openclaw/plugin-sdk/process-runtime";
-import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe, truncateUtf8Prefix } from "openclaw/plugin-sdk/text-utility-runtime";
+import { assertCrabboxCloudConfigPolicy } from "./crabbox-worker-cloud-config-policy.js";
 import {
   crabboxCommandError,
   permanentCrabboxCommandError,
@@ -44,17 +44,20 @@ import {
   countCrabboxProvisionSetupPhases,
   CRABBOX_DESKTOP_WARMUP_TIMEOUT_MS,
   CRABBOX_LIFECYCLE_TIMEOUT_MS,
+  CRABBOX_MACHINE0_READY_WAIT_TIMEOUT,
   CRABBOX_NODE_ENROLLMENT_TIMEOUT_MS,
   CRABBOX_SETUP_TIMEOUT_MS,
   CRABBOX_WARMUP_TIMEOUT_MS,
+  resolveCrabboxLifecycleTimeoutMs,
   resolveCrabboxProvisionBaseTimeoutMs,
   resolveCrabboxProvisionCallTimeoutMs,
+  resolveCrabboxReadyPollIntervalMs,
+  CRABBOX_MACHINE0_WARMUP_TIMEOUT_MS,
 } from "./crabbox-worker-timeouts.js";
 import { loadCrabboxWorkerWallpaperBase64 } from "./crabbox-worker-wallpaper.js";
 
 export { resolveOpenClawRoot } from "./crabbox-worker-profile.js";
 
-const READY_POLL_INTERVAL_MS = 2_000;
 const MAX_ERROR_DETAIL_CHARS = 512;
 const NODE_ENROLLMENT_DIAGNOSTIC_TIMEOUT_MS = 60_000;
 const MAX_NODE_ENROLLMENT_EVIDENCE_BYTES = 2_048;
@@ -100,78 +103,33 @@ type CrabboxWorkerProviderDependencies = {
   warn?: (message: string) => void;
 };
 
-async function loadCrabboxConfigShow(params: {
-  binary: string;
-  runCommand: CrabboxCommandRunner;
-}): Promise<unknown> {
-  const result = await runCrabboxCommand({
-    action: "config show",
-    args: ["config", "show", "--json"],
-    binary: params.binary,
-    runCommand: params.runCommand,
-    timeoutMs: CRABBOX_LIFECYCLE_TIMEOUT_MS,
-  });
-  if (result.termination !== "exit" || result.code !== 0) {
-    throw permanentCrabboxCommandError("config show", result);
-  }
-  try {
-    return JSON.parse(result.stdout) as unknown;
-  } catch {
-    throw new WorkerProviderError("Crabbox config show returned invalid JSON");
-  }
-}
-
-async function assertAwsWorkerHasNoInstanceProfile(params: {
-  binary: string;
-  runCommand: CrabboxCommandRunner;
-}): Promise<void> {
-  const config = await loadCrabboxConfigShow(params);
-  const instanceProfile =
-    config && typeof config === "object" && !Array.isArray(config)
-      ? (config as { aws?: { instanceProfile?: unknown } }).aws?.instanceProfile
-      : undefined;
-  if (typeof instanceProfile !== "string") {
-    throw new WorkerProviderError("Crabbox config show returned an invalid AWS instance profile");
-  }
-  if (nonEmptyString(instanceProfile)) {
-    throw new WorkerProviderError("Crabbox AWS instance profile must be empty for cloud workers");
-  }
-}
-
-async function assertHetznerDesktopHasManagedCoordinator(params: {
-  binary: string;
-  runCommand: CrabboxCommandRunner;
-}): Promise<void> {
-  const config = await loadCrabboxConfigShow(params);
-  const view = isRecord(config) ? config : undefined;
-  if (nonEmptyString(view?.coordinator) && view?.brokerMode === "managed") {
-    return;
-  }
-  throw new WorkerProviderError("Crabbox Hetzner desktop profiles require a managed coordinator");
-}
-
 async function inspectWithContext(params: {
   context: Omit<LeaseCommandContext, "id">;
   expectedLeaseId?: string;
   id: string;
   runCommand: CrabboxCommandRunner;
   timeoutMs?: number;
+  waitForReady?: boolean;
 }): Promise<InspectCommandResult> {
+  const action = params.waitForReady ? "status" : "inspect";
   const result = await runCrabboxCommand({
-    action: "inspect",
+    action,
     args: [
-      "inspect",
+      action,
       "--provider",
       params.context.provider,
       "--network",
       "public",
       "--id",
       params.id,
+      ...(params.waitForReady
+        ? ["--wait", "--wait-timeout", CRABBOX_MACHINE0_READY_WAIT_TIMEOUT]
+        : []),
       "--json",
     ],
     binary: params.context.binary,
     runCommand: params.runCommand,
-    timeoutMs: params.timeoutMs ?? CRABBOX_LIFECYCLE_TIMEOUT_MS,
+    timeoutMs: params.timeoutMs ?? resolveCrabboxLifecycleTimeoutMs(params.context.provider),
   });
   if (result.termination === "exit" && result.code === 0) {
     // A successful but malformed response cannot attest the fixed lease. Command failures and
@@ -192,7 +150,7 @@ async function inspectWithContext(params: {
   if (result.termination === "exit" && isAuthoritativeLeaseAbsence(result, params.id)) {
     return { status: "unknown" };
   }
-  throw crabboxCommandError("inspect", result);
+  throw crabboxCommandError(action, result);
 }
 
 function remainingProvisionTimeout(deadline: number, maximum: number): number {
@@ -249,15 +207,21 @@ async function waitForProvisionReady(
   },
 ): Promise<ParsedInspect> {
   let inspect = params.inspect;
+  let authoritativeAbsence = false;
   const inspectAgain = async (): Promise<ParsedInspect> => {
     const replay = await inspectWithContext({
       context: { binary: params.binary, provider: params.provider },
       expectedLeaseId: inspect.id,
       id: inspect.id,
       runCommand: params.runCommand,
-      timeoutMs: remainingProvisionTimeout(params.deadline, CRABBOX_LIFECYCLE_TIMEOUT_MS),
+      timeoutMs: remainingProvisionTimeout(
+        params.deadline,
+        resolveCrabboxLifecycleTimeoutMs(params.provider),
+      ),
+      waitForReady: params.provider === "machine0",
     });
     if (replay.status === "unknown") {
+      authoritativeAbsence = true;
       throw new Error("Crabbox operation lease disappeared while waiting for SSH readiness");
     }
     return replay.inspect;
@@ -268,7 +232,7 @@ async function waitForProvisionReady(
     assertProvisionSecurityPolicy({ inspect, provider: params.provider });
     while (inspect.ready !== true && !isUnusableProvisionState(inspect.state)) {
       const remaining = remainingProvisionTimeout(params.deadline, CRABBOX_LIFECYCLE_TIMEOUT_MS);
-      await params.sleep(Math.min(READY_POLL_INTERVAL_MS, remaining));
+      await params.sleep(Math.min(resolveCrabboxReadyPollIntervalMs(params.provider), remaining));
       inspect = await inspectAgain();
       assertProvisionSecurityPolicy({ inspect, provider: params.provider });
     }
@@ -279,10 +243,10 @@ async function waitForProvisionReady(
     }
     return inspect;
   } catch (error) {
-    if (error instanceof WorkerProviderError) {
-      return await failProvisionAfterCleanup({ ...params, id: inspect.id }, error);
+    if (authoritativeAbsence) {
+      throw error;
     }
-    throw error;
+    return await failProvisionAfterCleanup({ ...params, id: inspect.id }, error);
   }
 }
 
@@ -374,28 +338,16 @@ async function collectNodeEnrollmentEvidence(
   return `${prefix}${truncateUtf8Prefix(safeDetail, MAX_NODE_ENROLLMENT_EVIDENCE_BYTES - prefix.length)}`;
 }
 
-async function stopProvisionId(params: {
-  binary: string;
-  id: string;
-  provider: string;
-  runCommand: CrabboxCommandRunner;
-}): Promise<void> {
-  await stopCrabboxLease({
-    binary: params.binary,
-    id: params.id,
-    provider: params.provider,
-    runCommand: params.runCommand,
-    // Cleanup gets its own budget so an exhausted provision deadline cannot leak a lease.
-    timeoutMs: CRABBOX_LIFECYCLE_TIMEOUT_MS,
-  });
-}
-
 async function failProvisionAfterCleanup(
   params: LeaseCommandContext & { runCommand: CrabboxCommandRunner },
   provisionError: unknown,
 ): Promise<never> {
   try {
-    await stopProvisionId(params);
+    await stopCrabboxLease({
+      ...params,
+      // Cleanup gets its own budget so an exhausted provision deadline cannot leak a lease.
+      timeoutMs: resolveCrabboxLifecycleTimeoutMs(params.provider),
+    });
   } catch (cleanupError) {
     throw WorkerProviderError.cleanupIndeterminate(params.id, provisionError, cleanupError);
   }
@@ -546,7 +498,9 @@ export function createCrabboxWorkerProvider(
       const parsed = requestedClass ? { ...configured, class: requestedClass } : configured;
       const warmupTimeoutMs = parsed.desktop
         ? CRABBOX_DESKTOP_WARMUP_TIMEOUT_MS
-        : CRABBOX_WARMUP_TIMEOUT_MS;
+        : parsed.provider === "machine0"
+          ? CRABBOX_MACHINE0_WARMUP_TIMEOUT_MS
+          : CRABBOX_WARMUP_TIMEOUT_MS;
       const deadline = Date.now() + resolveCrabboxProvisionBaseTimeoutMs(parsed);
       const setupDeadline =
         deadline +
@@ -565,11 +519,11 @@ export function createCrabboxWorkerProvider(
       const leaseId = operationLeaseId(operationId);
       const slug = operationSlug(operationId);
       if (parsed.desktop && parsed.provider === "hetzner") {
-        await assertHetznerDesktopHasManagedCoordinator({ binary, runCommand });
+        await assertCrabboxCloudConfigPolicy({ binary, provider: "hetzner", runCommand });
       }
       if (parsed.provider === "aws") {
         try {
-          await assertAwsWorkerHasNoInstanceProfile({ binary, runCommand });
+          await assertCrabboxCloudConfigPolicy({ binary, provider: "aws", runCommand });
         } catch (error) {
           if (!(error instanceof WorkerProviderError)) {
             throw error;
@@ -603,17 +557,18 @@ export function createCrabboxWorkerProvider(
           expectedLeaseId: leaseId,
           id: leaseId,
           runCommand,
-          timeoutMs: remainingProvisionTimeout(deadline, CRABBOX_LIFECYCLE_TIMEOUT_MS),
+          timeoutMs: remainingProvisionTimeout(
+            deadline,
+            resolveCrabboxLifecycleTimeoutMs(parsed.provider),
+          ),
+          waitForReady: parsed.provider === "machine0",
         });
       } catch (error) {
-        // Transport failure after warmup is indeterminate; preserve the lease for durable replay.
-        if (error instanceof WorkerProviderError) {
-          return await failProvisionAfterCleanup(
-            { binary, id: leaseId, provider: parsed.provider, runCommand },
-            error,
-          );
-        }
-        throw error;
+        // Warmup established the exact lease; cleanup failure must hand that identity to core.
+        return await failProvisionAfterCleanup(
+          { binary, id: leaseId, provider: parsed.provider, runCommand },
+          error,
+        );
       }
       if (inspected.status === "unknown") {
         throw new Error("Crabbox warmup lease was not found during inspection");
@@ -734,7 +689,11 @@ export function createCrabboxWorkerProvider(
       const context = resolveLeaseContext(lease);
       // Fence the provider keepalive before teardown so an in-flight touch cannot reschedule.
       heartbeats.stop(context.id);
-      await stopCrabboxLease({ ...context, runCommand });
+      await stopCrabboxLease({
+        ...context,
+        runCommand,
+        timeoutMs: resolveCrabboxLifecycleTimeoutMs(context.provider),
+      });
     },
   };
 }

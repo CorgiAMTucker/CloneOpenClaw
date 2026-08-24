@@ -1,4 +1,5 @@
 type CrabboxProvisionTimeoutProfile = {
+  provider: string;
   desktop?: boolean;
   setup?: string;
 };
@@ -20,13 +21,37 @@ const CRABBOX_PROVISION_TIMEOUT_MS = 290_000;
 export const CRABBOX_DESKTOP_WARMUP_TIMEOUT_MS = 50 * 60_000;
 const CRABBOX_DESKTOP_PROVISION_TIMEOUT_MS =
   CRABBOX_DESKTOP_WARMUP_TIMEOUT_MS + CRABBOX_LIFECYCLE_TIMEOUT_MS;
+// The documented VM-create window precedes SSH readiness; observed readiness needs a bounded 30m.
+export const CRABBOX_MACHINE0_WARMUP_TIMEOUT_MS = 30 * 60_000;
+// Fixed-lease inspection can follow warmup's final read; allow four one-minute retries.
+const CRABBOX_MACHINE0_LIFECYCLE_TIMEOUT_MS = 5 * 60_000;
+// Post-warmup ownership needs one authoritative inspect and one readiness recheck.
+const CRABBOX_MACHINE0_PROVISION_TIMEOUT_MS =
+  CRABBOX_MACHINE0_WARMUP_TIMEOUT_MS + 2 * CRABBOX_MACHINE0_LIFECYCLE_TIMEOUT_MS;
 // Setup gets its own budget on top of provision so a slow warmup cannot starve it.
 export const CRABBOX_SETUP_TIMEOUT_MS = 300_000;
 export const CRABBOX_NODE_ENROLLMENT_TIMEOUT_MS = 15 * 60_000;
 
+// Leave one minute inside the lifecycle cap for process startup and cleanup handoff.
+export const CRABBOX_MACHINE0_READY_WAIT_TIMEOUT = "4m";
+
+// Match Machine0's provider-read cadence; fast re-inspection can exhaust its hourly API budget.
+export function resolveCrabboxReadyPollIntervalMs(provider: string): number {
+  return provider === "machine0" ? 60_000 : 2_000;
+}
+
+export function resolveCrabboxLifecycleTimeoutMs(provider: string): number {
+  return provider === "machine0"
+    ? CRABBOX_MACHINE0_LIFECYCLE_TIMEOUT_MS
+    : CRABBOX_LIFECYCLE_TIMEOUT_MS;
+}
+
 export function resolveCrabboxProvisionBaseTimeoutMs(
   profile: CrabboxProvisionTimeoutProfile,
 ): number {
+  if (profile.provider === "machine0") {
+    return CRABBOX_MACHINE0_PROVISION_TIMEOUT_MS;
+  }
   return profile.desktop ? CRABBOX_DESKTOP_PROVISION_TIMEOUT_MS : CRABBOX_PROVISION_TIMEOUT_MS;
 }
 
@@ -41,6 +66,6 @@ export function resolveCrabboxProvisionCallTimeoutMs(
     resolveCrabboxProvisionBaseTimeoutMs(profile) +
     countCrabboxProvisionSetupPhases(profile) * CRABBOX_SETUP_TIMEOUT_MS +
     CRABBOX_NODE_ENROLLMENT_TIMEOUT_MS +
-    CRABBOX_LIFECYCLE_TIMEOUT_MS
+    resolveCrabboxLifecycleTimeoutMs(profile.provider)
   );
 }
