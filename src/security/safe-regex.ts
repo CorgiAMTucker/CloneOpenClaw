@@ -1,6 +1,7 @@
 // Performs lightweight safe-regex checks for user-supplied patterns.
 import { expectDefined } from "@openclaw/normalization-core";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
+import { hasAdjacentUnboundedTwins } from "./safe-regex-adjacent.js";
 type QuantifierRead = {
   consumed: number;
   minRepeat: number;
@@ -343,7 +344,7 @@ export function compileSafeRegexDetailed(source: string, flags = ""): SafeRegexC
   }
 
   let result: SafeRegexCompileResult;
-  if (hasNestedRepetition(trimmed)) {
+  if (hasNestedRepetition(trimmed) || hasAdjacentUnboundedTwins(trimmed, flags)) {
     result = { regex: null, source: trimmed, flags, reason: "unsafe-nested-repetition" };
   } else {
     try {
@@ -386,7 +387,7 @@ export function compileJsonSchemaPatternRegexDetailed(
     );
   }
   let result: SafeRegexCompileResult;
-  if (hasNestedRepetition(source)) {
+  if (hasNestedRepetition(source) || hasAdjacentUnboundedTwins(source, flags)) {
     result = { regex: null, source, flags, reason: "unsafe-nested-repetition" };
   } else {
     try {
