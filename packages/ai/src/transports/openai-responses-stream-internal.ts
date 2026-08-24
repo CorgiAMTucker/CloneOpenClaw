@@ -29,6 +29,7 @@ import {
   appendResponsesPendingTextDelta,
   createResponsesOutputContentIndex,
   createResponsesOutputSlotTracker,
+  forgetResponsesTextAliases,
   readResponsesOutputIndex,
   type ResponsesStreamOutputSlot,
 } from "./openai-responses-stream-slots-internal.js";
@@ -87,10 +88,11 @@ export async function processResponsesStream<TApi extends Api>(
         item,
         block,
         contentIndex: blocks.length,
+        outputIndex: readResponsesOutputIndex(event),
       } satisfies ResponsesOutputSlot;
       blocks.push(block);
       reasoningBlocksById.set(item.id, block);
-      outputItemContentIndexes.set(item, slot.contentIndex);
+      outputItemContentIndexes.set(item, slot.contentIndex, slot.outputIndex);
       outputSlots.register(event, slot);
       stream.push({ type: "thinking_start", contentIndex: slot.contentIndex, partial: output });
       return slot;
@@ -112,12 +114,17 @@ export async function processResponsesStream<TApi extends Api>(
         item: messageItem,
         block,
         contentIndex: block ? blocks.length : undefined,
+        outputIndex: readResponsesOutputIndex(event),
         pendingText: collapseCandidate ? "" : null,
         collapseCandidate,
       } satisfies ResponsesOutputSlot;
       if (block) {
         blocks.push(block);
-        outputItemContentIndexes.set(messageItem, slot.contentIndex ?? blocks.length - 1);
+        outputItemContentIndexes.set(
+          messageItem,
+          slot.contentIndex ?? blocks.length - 1,
+          slot.outputIndex,
+        );
         startedTextBlocksByItemId.set(messageItem.id, {
           block,
           index: slot.contentIndex ?? blocks.length - 1,
@@ -135,21 +142,14 @@ export async function processResponsesStream<TApi extends Api>(
   const resolveOutputItemSlot = (
     event: object,
     item: ResponseOutputItem | ResponsesStreamOutputMessage,
-  ): ResponsesOutputSlot | undefined => {
-    if (item.type === "reasoning") {
-      return outputSlots.resolve(event, "thinking");
-    }
-    if (item.type === "message") {
-      return outputSlots.resolve(event, "text");
-    }
-    return readResponsesOutputIndex(event) === undefined ? undefined : outputSlots.get(event);
-  };
-  const getOrCreateOutputSlot = (
-    event: object,
-    item: ResponseOutputItem | ResponsesStreamOutputMessage,
-  ): ResponsesOutputSlot | undefined => {
-    return resolveOutputItemSlot(event, item) ?? createOutputSlot(event, item);
-  };
+  ) =>
+    item.type === "reasoning"
+      ? outputSlots.resolve(event, "thinking")
+      : item.type === "message"
+        ? outputSlots.resolve(event, "text")
+        : readResponsesOutputIndex(event) === undefined
+          ? undefined
+          : outputSlots.get(event);
   const materializeDeferredTextSlot = (
     slot: Extract<ResponsesOutputSlot, { type: "text" }>,
   ): void => {
@@ -166,7 +166,7 @@ export async function processResponsesStream<TApi extends Api>(
     };
     blocks.push(slot.block);
     slot.contentIndex = blocks.length - 1;
-    outputItemContentIndexes.set(slot.item, slot.contentIndex);
+    outputItemContentIndexes.set(slot.item, slot.contentIndex, slot.outputIndex);
     startedTextBlocksByItemId.set(slot.item.id, {
       block: slot.block,
       index: slot.contentIndex,
@@ -262,7 +262,7 @@ export async function processResponsesStream<TApi extends Api>(
             outputSlots.register(event, { type: "toolCall", toolCall: toolCallState });
           }
           output.content.push(toolCallBlock);
-          outputItemContentIndexes.set(item, contentIndex);
+          outputItemContentIndexes.setEvent(item, contentIndex, event);
           stream.push({ type: "toolcall_start", contentIndex, partial: output });
         }
       } else if (event.type === "response.reasoning_summary_part.added") {
@@ -455,7 +455,7 @@ export async function processResponsesStream<TApi extends Api>(
 
         const existingOutputSlot = resolveOutputItemSlot(event, item);
         materializeDeferredTextSlots(existingOutputSlot);
-        const outputSlot = existingOutputSlot ?? getOrCreateOutputSlot(event, item);
+        const outputSlot = existingOutputSlot ?? createOutputSlot(event, item);
         compactionTracker.completed(item, blocks.length);
         if (item.type === "reasoning" && outputSlot?.type === "thinking") {
           const summaryText = item.summary?.map((s) => s.text).join("\n\n") || "";
@@ -516,7 +516,7 @@ export async function processResponsesStream<TApi extends Api>(
               partial: output,
             });
             lastTextBlock = outputSlot.collapseCandidate;
-            outputItemContentIndexes.set(item, outputSlot.collapseCandidate.index);
+            outputItemContentIndexes.setEvent(item, outputSlot.collapseCandidate.index, event);
           } else {
             if (!outputSlot.block) {
               // Deferred distinct message: open its block now, balanced with the
@@ -541,7 +541,7 @@ export async function processResponsesStream<TApi extends Api>(
               throw new Error("Responses stream finalized text without a content index");
             }
             lastTextBlock = { block: outputSlot.block, index: contentIndex, phase };
-            outputItemContentIndexes.set(item, contentIndex);
+            outputItemContentIndexes.setEvent(item, contentIndex, event);
             stream.push({
               type: "text_end",
               contentIndex,
@@ -550,7 +550,7 @@ export async function processResponsesStream<TApi extends Api>(
             });
           }
           outputSlots.forget(outputSlot);
-          startedTextBlocksByItemId.delete(item.id);
+          forgetResponsesTextAliases(startedTextBlocksByItemId, outputSlot.item.id, item.id);
         } else if (item.type === "function_call") {
           const streamingToolCall = streamingToolCalls.resolve(
             event,
@@ -624,7 +624,7 @@ export async function processResponsesStream<TApi extends Api>(
             toolCall,
             partial: output,
           });
-          outputItemContentIndexes.set(item, contentIndex);
+          outputItemContentIndexes.setEvent(item, contentIndex, event);
         }
       } else if (event.type === "response.completed" || event.type === "response.incomplete") {
         if (streamingToolCalls.hasActive()) {
