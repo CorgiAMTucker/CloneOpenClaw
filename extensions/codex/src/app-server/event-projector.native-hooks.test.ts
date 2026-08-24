@@ -180,6 +180,94 @@ describe("CodexAppServerEventProjector native tool hook projection", () => {
     });
   });
 
+  it("keeps direct apply_patch file changes covered by PostToolUse relay", async () => {
+    const afterToolCall = vi.fn();
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([{ hookName: "after_tool_call", handler: afterToolCall }]),
+    );
+    const projector = await createProjector(
+      { ...(await createParams()), sessionKey: "agent:main:session-1" },
+      { nativePostToolUseRelayEnabled: true },
+    );
+    const changes = [{ path: "direct.txt", kind: { type: "add" } }];
+
+    await projector.handleNotification(
+      forCurrentTurn("rawResponseItem/completed", {
+        item: {
+          type: "custom_tool_call",
+          call_id: "patch-direct",
+          name: "apply_patch",
+          input: "*** Begin Patch\n*** Add File: direct.txt\n+ok\n*** End Patch\n",
+        },
+      }),
+    );
+
+    await projector.handleNotification(
+      forCurrentTurn("item/completed", {
+        item: {
+          type: "fileChange",
+          id: "patch-direct",
+          changes,
+          status: "completed",
+        },
+      }),
+    );
+
+    expect(afterToolCall).not.toHaveBeenCalled();
+  });
+
+  it("synthesizes apply_patch after_tool_call for a patch intercepted by exec_command", async () => {
+    const afterToolCall = vi.fn();
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([{ hookName: "after_tool_call", handler: afterToolCall }]),
+    );
+    const projector = await createProjector(
+      { ...(await createParams()), sessionKey: "agent:main:session-1" },
+      { nativePostToolUseRelayEnabled: true },
+    );
+    const changes = [{ path: "intercepted.txt", kind: { type: "add" } }];
+    const patchInput = "*** Begin Patch\n*** Add File: intercepted.txt\n+ok\n*** End Patch\n";
+
+    await projector.handleNotification(
+      forCurrentTurn("rawResponseItem/completed", {
+        item: {
+          type: "function_call",
+          call_id: "patch-intercepted",
+          name: "exec_command",
+          arguments: JSON.stringify({
+            cmd: `apply_patch <<'PATCH'\n${patchInput}PATCH\n`,
+          }),
+        },
+      }),
+    );
+
+    await projector.handleNotification(
+      forCurrentTurn("item/completed", {
+        item: {
+          type: "fileChange",
+          id: "patch-intercepted",
+          changes,
+          status: "completed",
+        },
+      }),
+    );
+
+    await vi.waitFor(() => expect(afterToolCall).toHaveBeenCalledTimes(1));
+
+    const event = requireRecord(
+      mockCallArg(afterToolCall, 0, 0, "after_tool_call event"),
+      "after_tool_call event",
+    );
+
+    expect(event.toolName).toBe("apply_patch");
+    expect(event.toolCallId).toBe("patch-intercepted");
+    expect(event.params).toEqual({ changes });
+    expect(event.result).toEqual({
+      status: "completed",
+      changes,
+    });
+  });
+
   it("uses Codex web search action metadata when the top-level query is empty", async () => {
     const afterToolCall = vi.fn();
     initializeGlobalHookRunner(
