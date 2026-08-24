@@ -1,7 +1,7 @@
 import {
   embeddedAgentLog,
   formatErrorMessage,
-  resolveActiveEmbeddedRunSessionId,
+  resolveEmbeddedAgentRunProgressState,
   resolveSandboxContext,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { resolveSessionAgentIds } from "openclaw/plugin-sdk/agent-scope-runtime";
@@ -1300,19 +1300,7 @@ async function prepareConversationBinding(
       await params.bindingStore.withLease(sourceIdentity, async () => {
         const source = await params.bindingStore.read(sourceIdentity);
         if (source && source.threadId === params.data.source?.threadId) {
-          const sourceSessionKey =
-            sourceIdentity.sessionKey ??
-            resolveTranscriptSessionKeyBySessionId({
-              agentId: sourceIdentity.agentId,
-              sessionId: sourceIdentity.sessionId,
-              storePath: resolveStorePath(params.config?.session?.store, {
-                agentId: sourceIdentity.agentId,
-              }),
-            });
-          if (
-            sourceSessionKey &&
-            resolveActiveEmbeddedRunSessionId(sourceSessionKey) === sourceIdentity.sessionId
-          ) {
+          if (resolveEmbeddedAgentRunProgressState(sourceIdentity.sessionId) === "running") {
             throw new Error(
               "Codex source session has an active run; stop it before binding this conversation.",
             );

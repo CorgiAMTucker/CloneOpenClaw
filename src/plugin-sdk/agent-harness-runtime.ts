@@ -23,6 +23,7 @@ import {
   clearActiveEmbeddedRun,
   queueEmbeddedAgentMessageWithOutcome,
   resolveActiveEmbeddedRunSessionId,
+  resolveEmbeddedAgentRunProgressState,
   setActiveEmbeddedRun,
   type AbortAndDrainEmbeddedAgentRunResult,
   type EmbeddedAgentQueueMessageOptions,
@@ -298,6 +299,7 @@ export {
   abortEmbeddedAgentRun as abortAgentHarnessRun,
   clearActiveEmbeddedRun,
   resolveActiveEmbeddedRunSessionId,
+  resolveEmbeddedAgentRunProgressState,
   setActiveEmbeddedRun,
 };
 export type { AbortAndDrainEmbeddedAgentRunResult as AbortAndDrainAgentHarnessRunResult };
