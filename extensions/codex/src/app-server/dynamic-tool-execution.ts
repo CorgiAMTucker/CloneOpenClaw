@@ -530,6 +530,23 @@ export function resolveDynamicToolCallTimeoutMs(params: {
       ),
     );
   }
+  if (params.call.tool === "view_image") {
+    // The image tool's inner request uses the same configured timeout.
+    // The outer watchdog must outlive it so the image layer can return its
+    // structured setup/request failure instead of being masked by a generic
+    // dynamic-tool timeout.
+    const requestedMs =
+      readDynamicToolCallTimeoutMs(params.call.arguments) ??
+      readConfiguredDynamicToolTimeoutMs(params.call.tool, params.config) ??
+      CODEX_DYNAMIC_IMAGE_TOOL_TIMEOUT_MS;
+    return Math.max(
+      1,
+      Math.min(
+        CODEX_DYNAMIC_TOOL_MAX_TIMEOUT_MS + CODEX_DYNAMIC_TOOL_TIMEOUT_SECONDS_GRACE_MS,
+        Math.floor(requestedMs) + CODEX_DYNAMIC_TOOL_TIMEOUT_SECONDS_GRACE_MS,
+      ),
+    );
+  }
   return clampDynamicToolTimeoutMs(
     readDynamicToolCallTimeoutMs(params.call.arguments) ??
       readConfiguredDynamicToolTimeoutMs(params.call.tool, params.config) ??
