@@ -227,6 +227,12 @@ export interface MemorySearchManager {
       sources?: MemorySource[];
       /** Optional caller cancellation; managers consume it where their runtime supports cancellation. */
       signal?: AbortSignal;
+      /**
+       * When true, a dirty-index refresh triggered by this search runs in the
+       * background instead of blocking the search. Used by the deadline-bounded
+       * gateway tool path so the refresh does not consume the tool budget.
+       */
+      nonblockingRefresh?: boolean;
     },
   ): Promise<MemorySearchResult[]>;
   listTriggerCandidates?(opts?: {

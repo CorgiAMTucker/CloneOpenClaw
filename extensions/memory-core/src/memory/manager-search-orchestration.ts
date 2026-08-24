@@ -137,6 +137,7 @@ export abstract class MemorySearchOrchestration extends MemoryKeywordRetrieval {
         enabled: this.settings.sync.onSearch,
         dirty: this.dirty,
         sessionsDirty: this.sessionsDirty,
+        nonblocking: opts?.nonblockingRefresh,
         sync: async (params) => await this.syncAdmitted(params),
         onError: (err) => {
           log.warn(`memory sync failed (search): ${String(err)}`);
