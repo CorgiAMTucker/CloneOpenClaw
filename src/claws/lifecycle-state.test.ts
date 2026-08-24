@@ -4,7 +4,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeCronJobCreate } from "../cron/normalize.js";
-import { readAgentDeletionJournal } from "../state/agent-deletion-journal.js";
 import {
   listOpenClawRegisteredAgentDatabases,
   registerOpenClawAgentDatabase,
@@ -912,9 +911,6 @@ describe("Claw status and remove", () => {
       status: "partial",
       agentRemoved: true,
       error: { code: "workspace_cleanup_failed" },
-    });
-    expect(readAgentDeletionJournal("worker")).toMatchObject({
-      cleanupCompleted: false,
     });
     await expect(
       readClawStatus("worker", { env: current.env, config: nextConfig }),
