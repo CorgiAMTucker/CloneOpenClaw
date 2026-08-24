@@ -71,7 +71,11 @@ import { type SecretRefResolveCache, resolveSecretRefString } from "../../secret
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { disposeOpenClawAgentDatabaseByPath } from "../../state/openclaw-agent-db.js";
 import { redactStatusSecrets } from "../status-all/format.js";
-import { buildProbeCandidateMap, selectProbeModel } from "./list.probe.models.js";
+import {
+  buildProbeCandidateMap,
+  describeProbeFallbackSkip,
+  selectProbeModel,
+} from "./list.probe.models.js";
 import { formatMs } from "./shared.js";
 
 const PROBE_PROMPT = "Reply with OK. Do not use tools.";
@@ -121,7 +125,8 @@ export type AuthProbeReasonCode =
   | "invalid_expires"
   | "unresolved_ref"
   | "ineligible_profile"
-  | "no_model";
+  | "no_model"
+  | "no_model_retired_catalog";
 
 /** Result for one profile/env/models.json auth probe target. */
 export type AuthProbeResult = {
@@ -233,6 +238,12 @@ function formatMissingCredentialProbeError(reasonCode: AuthProbeReasonCode): str
     return `${legacyLine}\n↳ Auth reason [unresolved_ref]: configured SecretRef could not be resolved.`;
   }
   return `${legacyLine}\n↳ Auth reason [ineligible_profile]: profile is incompatible with provider config.`;
+}
+
+function formatNoModelProbeError(fallbackSkipReason: string | null): string {
+  return fallbackSkipReason
+    ? `No model available for probe: ${fallbackSkipReason}`
+    : "No model available for probe";
 }
 
 function resolveProbeSecretRef(profile: ProfileEntry, cfg: OpenClawConfig) {
@@ -411,6 +422,16 @@ export async function buildProbeTargets(params: {
       candidates,
       catalog,
     });
+    const fallbackSkipReason = model
+      ? null
+      : describeProbeFallbackSkip({ provider: providerKey, catalog });
+    // Retired-catalog skips keep a typed reason so the Gateway whitelist can
+    // carry the specific explanation to the Control UI instead of collapsing
+    // every no-model outcome into the generic no_model message.
+    const noModelReasonCode: AuthProbeReasonCode = fallbackSkipReason
+      ? "no_model_retired_catalog"
+      : "no_model";
+    const noModelError = formatNoModelProbeError(fallbackSkipReason);
     const configuredProviderEntry = resolveMergedModelProviderEntry(cfg, providerKey);
     const configuredProvider = configuredProviderEntry?.providerConfig;
     const hasConfiguredProviderSecretRef = Boolean(
@@ -524,10 +545,8 @@ export async function buildProbeTargets(params: {
                 source: "models.json",
                 mode: configuredMode,
                 status: model ? "unknown" : "no_model",
-                reasonCode: model ? "unresolved_ref" : "no_model",
-                error: model
-                  ? "Configured auth profile could not be resolved."
-                  : "No model available for probe",
+                reasonCode: model ? "unresolved_ref" : noModelReasonCode,
+                error: model ? "Configured auth profile could not be resolved." : noModelError,
               });
             }
           }
@@ -539,10 +558,8 @@ export async function buildProbeTargets(params: {
             source: "models.json",
             mode: configuredMode,
             status: model ? "unknown" : "no_model",
-            reasonCode: model ? "unresolved_ref" : "no_model",
-            error: model
-              ? "Configured API key could not be resolved."
-              : "No model available for probe",
+            reasonCode: model ? "unresolved_ref" : noModelReasonCode,
+            error: model ? "Configured API key could not be resolved." : noModelError,
           });
         } else if (model) {
           targets.push({
@@ -565,8 +582,8 @@ export async function buildProbeTargets(params: {
             source: "models.json",
             mode: configuredMode,
             status: "no_model",
-            reasonCode: "no_model",
-            error: "No model available for probe",
+            reasonCode: noModelReasonCode,
+            error: noModelError,
           });
         }
       }
@@ -598,8 +615,8 @@ export async function buildProbeTargets(params: {
             source: "env",
             mode,
             status: "no_model",
-            reasonCode: "no_model",
-            error: "No model available for probe",
+            reasonCode: noModelReasonCode,
+            error: noModelError,
           });
         }
       }
@@ -700,8 +717,8 @@ export async function buildProbeTargets(params: {
             source: "profile",
             mode,
             status: "no_model",
-            reasonCode: "no_model",
-            error: "No model available for probe",
+            reasonCode: noModelReasonCode,
+            error: noModelError,
           });
           continue;
         }
@@ -757,8 +774,8 @@ export async function buildProbeTargets(params: {
         source,
         mode,
         status: "no_model",
-        reasonCode: "no_model",
-        error: "No model available for probe",
+        reasonCode: noModelReasonCode,
+        error: noModelError,
       });
       continue;
     }
