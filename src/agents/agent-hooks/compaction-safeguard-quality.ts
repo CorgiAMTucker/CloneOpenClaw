@@ -249,6 +249,7 @@ export function extractMessageTextForIdentifiers(message: unknown): string {
     return "";
   }
   const parts: string[] = [];
+  // SAFETY: caller already rejected non-objects; content is read optionally.
   const msg = message as { content?: unknown };
   const content = msg.content;
   if (typeof content === "string") {
@@ -258,6 +259,7 @@ export function extractMessageTextForIdentifiers(message: unknown): string {
       if (!block || typeof block !== "object") {
         continue;
       }
+      // SAFETY: block is a non-null object; we only read known optional keys.
       const rec = block as Record<string, unknown>;
       if (rec.type === "text" && typeof rec.text === "string") {
         parts.push(rec.text);
