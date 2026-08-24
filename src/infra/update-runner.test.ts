@@ -478,7 +478,7 @@ describe("runGatewayUpdate", () => {
       if (key === `git -C ${tempDir} status --porcelain -- :!dist/control-ui/`) {
         return toCommandResult();
       }
-      if (key === `git -C ${tempDir} fetch --all --prune --no-tags`) {
+      if (key === `git -C ${tempDir} fetch --all --prune --no-prune-tags --no-tags`) {
         return toCommandResult();
       }
       if (
@@ -561,7 +561,8 @@ describe("runGatewayUpdate", () => {
   async function createTrackedGitFixture(detached: boolean) {
     const sourceRoot = await fixtureRootTracker.make("tracked-source");
     const localRoot = await fixtureRootTracker.make("tracked-local");
-    await runRealGit(sourceRoot, "init", "--initial-branch=main");
+    await runRealGit(sourceRoot, "init");
+    await runRealGit(sourceRoot, "checkout", "-b", "main");
     await runRealGit(sourceRoot, "config", "user.name", "OpenClaw Test");
     await runRealGit(sourceRoot, "config", "user.email", "openclaw@example.com");
     await fs.writeFile(
@@ -592,7 +593,8 @@ describe("runGatewayUpdate", () => {
     const missingRemote = path.join(await fixtureRootTracker.make("release-missing"), "gone.git");
     const releaseTag = "v1.0.0";
     const localOnlyTag = "local-operator-tag";
-    await runRealGit(sourceRoot, "init", "--initial-branch=main");
+    await runRealGit(sourceRoot, "init");
+    await runRealGit(sourceRoot, "checkout", "-b", "main");
     await runRealGit(sourceRoot, "config", "user.name", "OpenClaw Test");
     await runRealGit(sourceRoot, "config", "user.email", "openclaw@example.com");
     await fs.writeFile(
@@ -651,27 +653,33 @@ describe("runGatewayUpdate", () => {
     };
   }
 
-  it("refreshes a recreated release tag without fetching skipped remotes or pruning local tags", async () => {
-    const { localRoot, releaseSha, releaseTag, localOnlyTag } =
-      await createRecreatedReleaseTagFixture();
-    const reachedMutation = new Error("reached release mutation");
+  it.each(["fetch.pruneTags", "remote.origin.pruneTags", "fetch.prune", "remote.origin.prune"])(
+    "refreshes a recreated release tag without pruning local tags when %s=true",
+    async (pruneConfig) => {
+      const { localRoot, releaseSha, releaseTag, localOnlyTag } =
+        await createRecreatedReleaseTagFixture();
+      await runRealGit(localRoot, "config", pruneConfig, "true");
+      const reachedMutation = new Error("reached release mutation");
 
-    await expect(
-      runWithCommand(createRealGitUpdateRunner(), {
-        cwd: localRoot,
-        channel: "stable",
-        beforeGitMutation: async () => {
-          throw reachedMutation;
-        },
-      }),
-    ).rejects.toBe(reachedMutation);
+      await expect(
+        runWithCommand(createRealGitUpdateRunner(), {
+          cwd: localRoot,
+          channel: "stable",
+          beforeGitMutation: async () => {
+            throw reachedMutation;
+          },
+        }),
+      ).rejects.toBe(reachedMutation);
 
-    await expect(runRealGit(localRoot, "rev-parse", `${releaseTag}^{}`)).resolves.toBe(releaseSha);
-    await expect(runRealGit(localRoot, "rev-parse", "refs/remotes/origin/main")).resolves.toBe(
-      releaseSha,
-    );
-    await expect(runRealGit(localRoot, "rev-parse", localOnlyTag)).resolves.toBeTruthy();
-  });
+      await expect(runRealGit(localRoot, "rev-parse", `${releaseTag}^{}`)).resolves.toBe(
+        releaseSha,
+      );
+      await expect(runRealGit(localRoot, "rev-parse", "refs/remotes/origin/main")).resolves.toBe(
+        releaseSha,
+      );
+      await expect(runRealGit(localRoot, "rev-parse", localOnlyTag)).resolves.toBeTruthy();
+    },
+  );
 
   it("keeps a configured non-tag non-fast-forward ref protected", async () => {
     const { sourceRoot, localRoot, baseSha, releaseSha } = await createRecreatedReleaseTagFixture();
@@ -908,7 +916,7 @@ describe("runGatewayUpdate", () => {
     { name: "target ref", options: { devTarget: { mode: "detached", ref: "main" } } },
   ] as const)("stops dev update when fetch fails before resolving $name", async ({ options }) => {
     await setupGitCheckout();
-    const fetchCommand = `git -C ${tempDir} fetch --all --prune --no-tags`;
+    const fetchCommand = `git -C ${tempDir} fetch --all --prune --no-prune-tags --no-tags`;
     const { runner, calls } = createRunner({
       ...buildGitWorktreeProbeResponses(),
       [fetchCommand]: {
@@ -935,7 +943,7 @@ describe("runGatewayUpdate", () => {
     });
     const { runner, calls } = createRunner({
       ...buildGitWorktreeProbeResponses(),
-      [`git -C ${tempDir} fetch --all --prune --no-tags`]: { stdout: "" },
+      [`git -C ${tempDir} fetch --all --prune --no-prune-tags --no-tags`]: { stdout: "" },
       [`git -C ${tempDir} rev-parse --abbrev-ref --symbolic-full-name @{upstream}`]: {
         stdout: "origin/main",
       },
@@ -963,7 +971,7 @@ describe("runGatewayUpdate", () => {
     expect(beforeGitMutation).toHaveBeenCalledWith({
       schemaVersions: { state: 3, agent: 11 },
     });
-    expect(calls).toContain(`git -C ${tempDir} fetch --all --prune --no-tags`);
+    expect(calls).toContain(`git -C ${tempDir} fetch --all --prune --no-prune-tags --no-tags`);
     expect(calls).not.toContain(`git -C ${tempDir} fetch --all --prune --tags`);
     const cleanupIndex = calls.findIndex(
       (call) =>
@@ -1024,7 +1032,7 @@ describe("runGatewayUpdate", () => {
     });
     const { runner } = createRunner({
       ...buildGitWorktreeProbeResponses(),
-      [`git -C ${tempDir} fetch --all --prune --no-tags`]: { stdout: "" },
+      [`git -C ${tempDir} fetch --all --prune --no-prune-tags --no-tags`]: { stdout: "" },
       [`git -C ${tempDir} rev-parse --abbrev-ref --symbolic-full-name @{upstream}`]: {
         stdout: "origin/main",
       },
@@ -1051,7 +1059,7 @@ describe("runGatewayUpdate", () => {
     const beforeGitMutation = vi.fn<() => Promise<void>>();
     const { runner, calls } = createRunner({
       ...buildGitWorktreeProbeResponses({ branch: "feature" }),
-      [`git -C ${tempDir} fetch --all --prune --no-tags`]: { stdout: "" },
+      [`git -C ${tempDir} fetch --all --prune --no-prune-tags --no-tags`]: { stdout: "" },
       [`git -C ${tempDir} show-ref --verify refs/heads/main`]: { stdout: "main\n" },
       [`git -C ${tempDir} rev-parse --abbrev-ref --symbolic-full-name main@{upstream}`]: {
         code: 1,
@@ -1092,7 +1100,7 @@ describe("runGatewayUpdate", () => {
       if (response) {
         return toCommandResult(response);
       }
-      if (key === `git -C ${tempDir} fetch --all --prune --no-tags`) {
+      if (key === `git -C ${tempDir} fetch --all --prune --no-prune-tags --no-tags`) {
         return { stdout: "", stderr: "", code: 0 };
       }
       if (key === `git -C ${tempDir} rev-parse --abbrev-ref --symbolic-full-name main@{upstream}`) {
@@ -1202,7 +1210,7 @@ describe("runGatewayUpdate", () => {
       if (response) {
         return toCommandResult(response);
       }
-      if (key === `git -C ${tempDir} fetch --all --prune --no-tags`) {
+      if (key === `git -C ${tempDir} fetch --all --prune --no-prune-tags --no-tags`) {
         return { stdout: "", stderr: "", code: 0 };
       }
       if (key === `git -C ${tempDir} rev-parse --abbrev-ref --symbolic-full-name main@{upstream}`) {
@@ -1292,11 +1300,12 @@ describe("runGatewayUpdate", () => {
     const doctorCommand = `${doctorNodePath} ${path.join(tempDir, "openclaw.mjs")} doctor --non-interactive --fix`;
     const { runner, calls } = createRunner({
       ...buildGitWorktreeProbeResponses(),
-      [`git -C ${tempDir} fetch --all --prune --no-tags`]: { stdout: "" },
+      [`git -C ${tempDir} fetch --all --prune --no-prune-tags --no-tags`]: { stdout: "" },
       [`git -C ${tempDir} remote`]: { stdout: "origin\n" },
-      [`git -C ${tempDir} fetch origin +refs/tags/v2026.5.19-beta.2:refs/tags/v2026.5.19-beta.2`]: {
-        stdout: "",
-      },
+      [`git -C ${tempDir} fetch --no-prune --no-tags -- origin +refs/tags/v2026.5.19-beta.2:refs/tags/v2026.5.19-beta.2`]:
+        {
+          stdout: "",
+        },
       [`git -C ${tempDir} rev-parse refs/tags/v2026.5.19-beta.2^{}`]: {
         stdout: `${targetSha}\n`,
       },
@@ -1317,10 +1326,10 @@ describe("runGatewayUpdate", () => {
     });
 
     expect(result.status).toBe("ok");
-    expect(calls).toContain(`git -C ${tempDir} fetch --all --prune --no-tags`);
+    expect(calls).toContain(`git -C ${tempDir} fetch --all --prune --no-prune-tags --no-tags`);
     expect(calls).not.toContain(`git -C ${tempDir} fetch --all --prune --tags`);
     expect(calls).toContain(
-      `git -C ${tempDir} fetch origin +refs/tags/v2026.5.19-beta.2:refs/tags/v2026.5.19-beta.2`,
+      `git -C ${tempDir} fetch --no-prune --no-tags -- origin +refs/tags/v2026.5.19-beta.2:refs/tags/v2026.5.19-beta.2`,
     );
     expect(calls).toContain(`git -C ${tempDir} rev-parse refs/tags/v2026.5.19-beta.2^{}`);
   });
@@ -1329,12 +1338,13 @@ describe("runGatewayUpdate", () => {
     await setupGitCheckout();
     const { runner, calls } = createRunner({
       ...buildGitWorktreeProbeResponses(),
-      [`git -C ${tempDir} fetch --all --prune --no-tags`]: { stdout: "" },
+      [`git -C ${tempDir} fetch --all --prune --no-prune-tags --no-tags`]: { stdout: "" },
       [`git -C ${tempDir} remote`]: { stdout: "origin\n" },
-      [`git -C ${tempDir} fetch origin +refs/tags/v2026.5.19-beta.2:refs/tags/v2026.5.19-beta.2`]: {
-        code: 1,
-        stderr: "would clobber existing tag",
-      },
+      [`git -C ${tempDir} fetch --no-prune --no-tags -- origin +refs/tags/v2026.5.19-beta.2:refs/tags/v2026.5.19-beta.2`]:
+        {
+          code: 1,
+          stderr: "would clobber existing tag",
+        },
     });
 
     const result = await runWithRunner(runner, {
@@ -1345,7 +1355,7 @@ describe("runGatewayUpdate", () => {
     expect(result.status).toBe("error");
     expect(result.reason).toBe("no-target-sha");
     expect(calls).toContain(
-      `git -C ${tempDir} fetch origin +refs/tags/v2026.5.19-beta.2:refs/tags/v2026.5.19-beta.2`,
+      `git -C ${tempDir} fetch --no-prune --no-tags -- origin +refs/tags/v2026.5.19-beta.2:refs/tags/v2026.5.19-beta.2`,
     );
     expect(calls).not.toContain(`git -C ${tempDir} rev-parse refs/tags/v2026.5.19-beta.2^{}`);
     expect(calls).not.toContain(`git -C ${tempDir} rev-parse refs/tags/v2026.5.19-beta.2`);
@@ -1593,7 +1603,7 @@ describe("runGatewayUpdate", () => {
       calls.push(key);
       const responses = {
         ...buildGitWorktreeProbeResponses(),
-        [`git -C ${tempDir} fetch --all --prune --no-tags`]: { stdout: "" },
+        [`git -C ${tempDir} fetch --all --prune --no-prune-tags --no-tags`]: { stdout: "" },
         [`git -C ${tempDir} rev-parse --abbrev-ref --symbolic-full-name @{upstream}`]: {
           stdout: "origin/main",
         },
@@ -1686,7 +1696,7 @@ describe("runGatewayUpdate", () => {
       calls.push(key);
       const responses = {
         ...buildGitWorktreeProbeResponses(),
-        [`git -C ${tempDir} fetch --all --prune --no-tags`]: { stdout: "" },
+        [`git -C ${tempDir} fetch --all --prune --no-prune-tags --no-tags`]: { stdout: "" },
         [`git -C ${tempDir} rev-parse --abbrev-ref --symbolic-full-name @{upstream}`]: {
           stdout: "origin/main",
         },
@@ -2315,7 +2325,7 @@ describe("runGatewayUpdate", () => {
       if (key === `git -C ${gitRoot} status --porcelain -- :!dist/control-ui/`) {
         return { stdout: "", stderr: "", code: 0 };
       }
-      if (key === `git -C ${gitRoot} fetch --all --prune --no-tags`) {
+      if (key === `git -C ${gitRoot} fetch --all --prune --no-prune-tags --no-tags`) {
         return { stdout: "", stderr: "", code: 0 };
       }
       if (key === `git -C ${gitRoot} rev-parse refs/remotes/origin/main`) {
