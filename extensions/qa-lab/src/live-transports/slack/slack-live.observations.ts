@@ -26,6 +26,11 @@ import {
 } from "./slack-live.contracts.js";
 import { buildSlackInvalidBlocksTableProbe } from "./slack-live.invalid-blocks.js";
 
+// Isolated flows share one channel, so presentation sends can move across pages
+// before their final markers arrive. Cap traversal to bound each polling pass.
+const SLACK_QA_CHANNEL_HISTORY_PAGE_LIMIT = 200;
+const SLACK_QA_CHANNEL_HISTORY_MAX_PAGES = 5;
+
 export async function getSlackIdentity(token: string): Promise<SlackAuthIdentity> {
   const client = createSlackWebClient(token, { timeout: SLACK_QA_WEB_API_TIMEOUT_MS });
   const auth = slackAuthTestSchema.parse(await client.auth.test());
@@ -66,15 +71,25 @@ export async function listSlackMessages(params: {
   client: WebClient;
   oldestTs: string;
 }) {
-  const history = slackHistorySchema.parse(
-    await params.client.conversations.history({
-      channel: params.channelId,
-      inclusive: true,
-      limit: 50,
-      oldest: params.oldestTs,
-    }),
-  );
-  return history.messages ?? [];
+  const messages: NonNullable<ReturnType<typeof slackHistorySchema.parse>["messages"]> = [];
+  let cursor: string | undefined;
+  for (let page = 0; page < SLACK_QA_CHANNEL_HISTORY_MAX_PAGES; page += 1) {
+    const history = slackHistorySchema.parse(
+      await params.client.conversations.history({
+        ...(cursor ? { cursor } : {}),
+        channel: params.channelId,
+        inclusive: true,
+        limit: SLACK_QA_CHANNEL_HISTORY_PAGE_LIMIT,
+        oldest: params.oldestTs,
+      }),
+    );
+    messages.push(...(history.messages ?? []));
+    cursor = history.response_metadata?.next_cursor?.trim() || undefined;
+    if (!cursor) {
+      break;
+    }
+  }
+  return messages;
 }
 
 export async function listSlackThreadMessages(params: {

@@ -993,39 +993,46 @@ describe("Slack live QA runtime helpers", () => {
       throw new Error("missing Slack chart scenario verifier");
     }
     const accessibleText = renderExpectedSlackChartAccessibleText(summaryText);
-    const history = vi.fn(async () => ({
-      messages: [
-        {
-          blocks: [
-            {
-              type: "data_visualization",
-              title: "QA latency trend",
-              chart: {
-                type: "line",
-                series: [
+    const history = vi.fn(async (request: { cursor?: string }) =>
+      request.cursor === "page-2"
+        ? {
+            messages: [
+              {
+                blocks: [
                   {
-                    name: "Latency",
-                    data: [
-                      { label: "P50", value: 120 },
-                      { label: "P95", value: 240 },
-                    ],
+                    type: "data_visualization",
+                    title: "QA latency trend",
+                    chart: {
+                      type: "line",
+                      series: [
+                        {
+                          name: "Latency",
+                          data: [
+                            { label: "P50", value: 120 },
+                            { label: "P95", value: 240 },
+                          ],
+                        },
+                      ],
+                      axis_config: {
+                        categories: ["P50", "P95"],
+                        x_label: "Percentile",
+                        y_label: "Milliseconds",
+                      },
+                    },
                   },
                 ],
-                axis_config: {
-                  categories: ["P50", "P95"],
-                  x_label: "Percentile",
-                  y_label: "Milliseconds",
-                },
+                // Slack history flattens the top-level accessibility newlines on readback.
+                text: accessibleText.replace(/\s+/gu, " "),
+                ts: "2.000000",
+                user: "U999999999",
               },
-            },
-          ],
-          // Slack history flattens the top-level accessibility newlines on readback.
-          text: accessibleText.replace(/\s+/gu, " "),
-          ts: "2.000000",
-          user: "U999999999",
-        },
-      ],
-    }));
+            ],
+          }
+        : {
+            messages: [],
+            response_metadata: { next_cursor: "page-2" },
+          },
+    );
 
     await expect(
       afterReply(
@@ -1038,10 +1045,17 @@ describe("Slack live QA runtime helpers", () => {
         } as never,
       ),
     ).resolves.toBe("verified native data_visualization block and deterministic accessible text");
-    expect(history).toHaveBeenCalledWith({
+    expect(history).toHaveBeenNthCalledWith(1, {
       channel: "C123456789",
       inclusive: true,
-      limit: 50,
+      limit: 200,
+      oldest: "1.000000",
+    });
+    expect(history).toHaveBeenNthCalledWith(2, {
+      channel: "C123456789",
+      cursor: "page-2",
+      inclusive: true,
+      limit: 200,
       oldest: "1.000000",
     });
   });
