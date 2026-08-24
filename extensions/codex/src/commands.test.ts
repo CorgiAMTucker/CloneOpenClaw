@@ -1433,7 +1433,7 @@ describe("codex command", () => {
 
     await expect(
       handleCodexCommand(createSandboxedContext("model", sessionFile), { deps: createDeps() }),
-    ).resolves.toEqual({ text: "Codex model: gpt-5.6-sol" });
+    ).resolves.toEqual({ text: "Codex model: codex-execution-model" });
     await expect(
       handleCodexCommand(createSandboxedContext("fast status", sessionFile), {
         deps: createDeps(),
@@ -6109,6 +6109,45 @@ describe("codex command", () => {
     });
   });
 
+  it("does not forward an outer session identity when setting the model on a bound conversation", async () => {
+    const setCodexConversationModel = vi.fn(async () => "Codex model set to gpt-5.5.");
+    const deps = createDeps({ setCodexConversationModel });
+    const getCurrentConversationBinding = async () => ({
+      bindingId: "binding-1",
+      pluginId: "codex",
+      pluginRoot: "/plugin",
+      channel: "test",
+      accountId: "default",
+      conversationId: "conversation",
+      boundAt: 1,
+      data: {
+        kind: "codex-app-server-session" as const,
+        version: 2 as const,
+        bindingId: "binding-data-1",
+        workspaceDir: "/repo",
+      },
+    });
+
+    await expect(
+      handleCodexCommand(
+        createContext("model gpt-5.5", undefined, {
+          sessionKey: "agent:main:session-1",
+          getCurrentConversationBinding,
+        }),
+        { deps },
+      ),
+    ).resolves.toEqual({ text: "Codex model set to gpt-5.5." });
+
+    expect(setCodexConversationModel).toHaveBeenCalledWith({
+      identity: { kind: "conversation", bindingId: "binding-data-1" },
+      bindingStore: testCodexAppServerBindingStore,
+      pluginConfig: undefined,
+      model: "gpt-5.5",
+      agentDir: expect.any(String),
+      config: {},
+    });
+  });
+
   it.each([
     {
       name: "rejects owner yolo without admin scope",
@@ -6284,6 +6323,34 @@ describe("codex command", () => {
 
     expect(setCodexConversationFastMode).toHaveBeenCalledOnce();
     expect(setCodexConversationPermissions).toHaveBeenCalledOnce();
+  });
+
+  it("reports the bound model, not a diverged outer session override", async () => {
+    const sessionKey = "agent:main:diverged-model";
+    const storePath = resolveStorePath(undefined, { agentId: "main" });
+    await upsertSessionEntry({
+      agentId: "main",
+      storePath,
+      sessionKey,
+      entry: {
+        sessionId: "session-1",
+        updatedAt: Date.now(),
+        modelOverride: "outer-override-model",
+      },
+    });
+    await writeTestBinding(
+      { kind: "session", agentId: "main", sessionId: "session-1", sessionKey },
+      { threadId: "thread-diverged", cwd: "/repo", model: "bound-model" },
+    );
+
+    await expect(
+      handleCodexCommand(
+        createContext("model", undefined, { sessionId: "session-1", sessionKey }),
+        {
+          deps: createDeps(),
+        },
+      ),
+    ).resolves.toEqual({ text: "Codex model: bound-model" });
   });
 
   it("escapes current bound model status before chat display", async () => {
