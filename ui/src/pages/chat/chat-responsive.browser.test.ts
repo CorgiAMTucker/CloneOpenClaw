@@ -186,6 +186,7 @@ function readUiCss(): string {
     "ui/src/styles/layout.mobile.css",
     "ui/src/styles/components.css",
     "ui/src/styles/chat/layout.css",
+    "ui/src/styles/chat/composer-queue.css",
     "ui/src/styles/chat/text.css",
     "ui/src/styles/chat/grouped.css",
     "ui/src/styles/chat/tool-cards.css",
@@ -3463,6 +3464,22 @@ describeBrowserLayout.concurrent("chat responsive browser layout", () => {
     }
   });
 
+  it("keeps the mobile queue steer label visible", async () => {
+    const page = await openBrowserPage(390, 844);
+    try {
+      await page.setContent(`<!doctype html><html><head><style>${readUiCss()}</style></head><body>
+        <button class="chat-queue__action chat-queue__steer"><span>Steer</span></button>
+      </body></html>`);
+      expect(
+        await page
+          .locator(".chat-queue__steer span")
+          .evaluate((node) => getComputedStyle(node).display),
+      ).not.toBe("none");
+    } finally {
+      await closeBrowserPage(page);
+    }
+  });
+
   describe("slash command keyboard navigation", () => {
     let page: Page;
 
@@ -3557,10 +3574,8 @@ describeBrowserLayout.concurrent("chat responsive browser layout", () => {
       const items = Array.from({ length: 16 }, (_, index) => {
         const active = index === 15 ? " slash-menu-item--active" : "";
         return `<div class="slash-menu-item${active}" role="option">
-          <span class="slash-menu-leading">
-            <span class="slash-menu-icon">${iconSvg()}</span>
-            <span class="slash-menu-name">$skill_${index + 1}</span>
-          </span>
+          <span class="slash-menu-icon">${iconSvg()}</span>
+          <span class="slash-menu-copy"><span class="slash-menu-name">$skill_${index + 1}</span></span>
         </div>`;
       }).join("");
       await page.setContent(`<!doctype html><html><head><style>${readUiCss()}</style></head><body>
