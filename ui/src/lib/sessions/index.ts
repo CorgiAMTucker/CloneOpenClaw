@@ -128,9 +128,11 @@ export function createSessionCapability(gateway: SessionGateway): SessionCapabil
 
   // Canonical Gateway rows are the source of truth for everything except the
   // UI-owned facts the capability keeps beside them, so every published result
-  // passes through the same overlay: swarm notes, then in-flight pin intents.
+  // passes through the same overlay: swarm notes, then confirmed mutations.
   const decorateRows = (result: SessionsListResult | null): SessionsListResult | null =>
-    mutations.applyConfirmedArchives(mutations.applyPendingPins(swarmActivity.decorate(result)));
+    mutations.applyConfirmedOwners(
+      mutations.applyConfirmedArchives(mutations.applyPendingPins(swarmActivity.decorate(result))),
+    );
 
   const roster = createSessionRosterRefresh({
     connection,
@@ -139,6 +141,10 @@ export function createSessionCapability(gateway: SessionGateway): SessionCapabil
     publish,
     observerError: () => sessionEventSubscriptionError,
     decorate: decorateRows,
+    observeCanonicalRows(result, requestRevision, scope) {
+      mutations.observeCanonicalOwners(result, requestRevision, scope);
+    },
+    retireCanonicalScope: (scope) => mutations.retireCanonicalOwnerScope(scope),
     onCanonicalList(result) {
       mutations.settlePrepared(result);
       canonicalListRevision += 1;
@@ -180,7 +186,11 @@ export function createSessionCapability(gateway: SessionGateway): SessionCapabil
     connection,
     readState: () => state,
     publish,
-    refreshReplacement: (agentId) => roster.refreshReplacement(agentId),
+    refreshReplacement: (agentId, ownerKey) =>
+      ownerKey
+        ? roster.refreshOwnerAssignmentScopes(ownerKey, agentId)
+        : roster.refreshReplacement(agentId),
+    ownerAssignmentScopeRevisions: (key) => roster.ownerAssignmentScopeRevisions(key),
     publishedRow: (key) => roster.publishedRow(key),
     redecorateLists: () => roster.redecorateLists(),
     notifyCreated(key) {

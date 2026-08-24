@@ -29,6 +29,7 @@ import type {
   SessionResetResult,
   SessionState,
 } from "./session-capability.ts";
+import { createSessionOwnerAssignmentOverlay } from "./session-owner-assignment-overlay.ts";
 import {
   confirmsSessionDeletion,
   requestSessionDelete,
@@ -45,7 +46,8 @@ type SessionMutationsHost = {
   connection: SessionConnectionOwner;
   readState: () => SessionState;
   publish: (state: SessionState, errorSource?: "session-observer" | "operation") => void;
-  refreshReplacement: (agentId?: string | null) => Promise<void>;
+  refreshReplacement: (agentId?: string | null, ownerKey?: string) => Promise<void>;
+  ownerAssignmentScopeRevisions: (key: string) => ReadonlyMap<string, number>;
   publishedRow: (key: string) => GatewaySessionRow | undefined;
   redecorateLists: () => void;
   notifyCreated: (key: string) => void;
@@ -62,6 +64,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
     { token: symbol; previous: SessionPinFields; next: SessionPinFields }
   >();
   const confirmedArchives = new Map<string, ConfirmedArchiveState>();
+  const ownerAssignments = createSessionOwnerAssignmentOverlay();
   const preparedWorkSessionKeys = new Set<string>();
 
   const setModelOverride = (key: string, value: string | null | undefined) => {
@@ -109,7 +112,8 @@ export function createSessionMutations(host: SessionMutationsHost) {
       return { ...row, ...patch };
     });
     if (changed) {
-      host.publish({ ...state, result: { ...state.result, sessions } });
+      const owners = Object.hasOwn(patch, "owner") ? undefined : state.result.owners;
+      host.publish({ ...state, result: { ...state.result, sessions, owners } });
     }
   };
 
@@ -464,6 +468,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
       const retireBeforeRevision = Date.now();
       host.retirePullRequestSummary(key);
       confirmedArchives.delete(key.trim());
+      ownerAssignments.retire(key.trim());
       preparedWorkSessionKeys.delete(key.trim());
       host.publish({
         ...host.readState(),
@@ -549,6 +554,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
       for (const key of deleted) {
         host.retirePullRequestSummary(key);
         confirmedArchives.delete(key.trim());
+        ownerAssignments.retire(key.trim());
         preparedWorkSessionKeys.delete(key.trim());
       }
       host.publish({
@@ -606,7 +612,15 @@ export function createSessionMutations(host: SessionMutationsHost) {
       if (!host.connection.isCurrent(scope)) {
         return null;
       }
+      ownerAssignments.confirm(
+        result.key,
+        result.owner,
+        host.ownerAssignmentScopeRevisions(result.key),
+        host.publishedRow(result.key)?.sessionId,
+      );
       patchRowLocal(result.key, { owner: result.owner });
+      host.redecorateLists();
+      void host.refreshReplacement(options.agentId, result.key);
       return result.owner;
     } catch (error) {
       if (host.connection.isCurrent(scope)) {
@@ -679,6 +693,13 @@ export function createSessionMutations(host: SessionMutationsHost) {
       });
       return changed ? { ...result, sessions } : result;
     },
+    applyConfirmedOwners: (result: SessionsListResult | null) => ownerAssignments.decorate(result),
+    observeCanonicalOwners: (
+      result: SessionsListResult | null,
+      requestRevision: number,
+      scope?: string,
+    ) => ownerAssignments.observeCanonical(result, requestRevision, scope),
+    retireCanonicalOwnerScope: (scope: string) => ownerAssignments.retireScope(scope),
     observeArchiveState(key: string, archived: boolean | null, row?: GatewaySessionRow): void {
       const normalizedKey = key.trim();
       if (!normalizedKey || archived === null) {
@@ -725,6 +746,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
       // replacement, so it is the one that needs an explicit rollback below.
       pendingPinPatches.clear();
       confirmedArchives.clear();
+      ownerAssignments.clear();
       preparedWorkSessionKeys.clear();
       const state = host.readState();
       if (Object.keys(state.modelOverrides).length > 0) {
@@ -735,6 +757,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
       pendingModelPatches.clear();
       pendingPinPatches.clear();
       confirmedArchives.clear();
+      ownerAssignments.clear();
       preparedWorkSessionKeys.clear();
     },
   };
