@@ -3,7 +3,10 @@ import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { toErrorObject } from "../../infra/errors.js";
 import { resolveExecutablePath } from "../../infra/executable-path.js";
-import { BLOCKED_TOOL_CALL_ABORT_FLOOR_MS } from "../../logging/diagnostic-run-activity.js";
+import {
+  BLOCKED_TOOL_CALL_ABORT_FLOOR_MS,
+  markDiagnosticOutstandingBackgroundWork,
+} from "../../logging/diagnostic-run-activity.js";
 import type {
   CliBackendExecute,
   CliBackendToolPermissionRequest,
@@ -378,6 +381,7 @@ export async function executePluginOwnedProcess(params: {
   let iterator: AsyncIterator<Record<string, unknown>> | undefined;
   let terminalResultSeen = false;
   let terminalErrorSeen = false;
+  let acceptsBackgroundWorkLiveness = true;
   try {
     resetNoOutputTimer();
     if (
@@ -423,6 +427,19 @@ export async function executePluginOwnedProcess(params: {
             }),
           }
         : {}),
+      reportBackgroundWorkLiveness: ({ outstanding: hasOutstandingBackgroundWork }) => {
+        // Plugins may retain callbacks after their iterator closes. A late fact
+        // must not recreate the diagnostic floor after this turn has released it.
+        if (!acceptsBackgroundWorkLiveness) {
+          return;
+        }
+        markDiagnosticOutstandingBackgroundWork({
+          runId: run.runId,
+          sessionId: run.sessionId,
+          sessionKey: run.sessionKey,
+          outstanding: hasOutstandingBackgroundWork,
+        });
+      },
       requestToolPermission: createPluginToolPermissionHandler({
         context: params.context,
         abortSignal: signal,
@@ -490,8 +507,17 @@ export async function executePluginOwnedProcess(params: {
       throw error;
     }
   } finally {
+    acceptsBackgroundWorkLiveness = false;
     clearTimeout(overallTimer);
     clearTimeout(noOutputTimer);
+    // A terminal result, iterator error, cancellation, or timeout can arrive
+    // before the plugin reports its final fact; do not leak its liveness floor.
+    markDiagnosticOutstandingBackgroundWork({
+      runId: run.runId,
+      sessionId: run.sessionId,
+      sessionKey: run.sessionKey,
+      outstanding: false,
+    });
     // Permission callbacks can be retained by the plugin or its subprocess.
     // Closing the turn fences those capabilities before any outer cleanup runs.
     if (!controller.signal.aborted) {

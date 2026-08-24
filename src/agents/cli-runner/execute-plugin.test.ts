@@ -2,6 +2,10 @@ import { SYSTEM_PROMPT_CACHE_BOUNDARY } from "@openclaw/ai/internal/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import {
+  getDiagnosticSessionActivitySnapshot,
+  resetDiagnosticRunActivityForTest,
+} from "../../logging/diagnostic-run-activity.js";
 import type {
   CliBackendExecute,
   CliBackendExecuteContext,
@@ -124,6 +128,13 @@ function runPlugin(
   });
 }
 
+function diagnosticActivity(context: PreparedCliRunContext) {
+  return getDiagnosticSessionActivitySnapshot({
+    sessionId: context.params.sessionId,
+    sessionKey: context.params.sessionKey,
+  });
+}
+
 function registerOwnerSession(context: PreparedCliRunContext, generation: string) {
   const capability = createCliLiveSessionCapability({
     context,
@@ -184,6 +195,7 @@ afterEach(() => {
     admission.close();
   }
   mockCallGatewayTool.mockReset();
+  resetDiagnosticRunActivityForTest();
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
@@ -860,6 +872,43 @@ describe("plugin-owned CLI execution host boundary", () => {
     });
     expect(approvalSignal?.aborted).toBe(true);
     approval.resolve({ id: "late-approval", decision: "allow-once" });
+  });
+
+  it("records only plugin-reported liveness and fences it after a terminal result", async () => {
+    const { context } = await createExecution({ runId: "plugin-diagnostic-terminal" });
+    let retainedFact: CliBackendExecuteContext["reportBackgroundWorkLiveness"];
+    const backgroundObserved = createDeferred();
+    const allowTerminalResult = createDeferred();
+    const run = runPlugin(
+      context,
+      async function* (execution) {
+        retainedFact = execution.reportBackgroundWorkLiveness;
+        retainedFact?.({ outstanding: true });
+        // The opaque stream record disagrees intentionally: only the plugin-owned
+        // fact may decide whether diagnostic recovery retains this turn.
+        yield { type: "system", subtype: "background_tasks_changed", tasks: [] };
+        await allowTerminalResult.promise;
+        yield {
+          type: "result",
+          subtype: "error_during_execution",
+          is_error: true,
+          result: "background agent failed",
+          session_id: "sdk-session",
+        };
+      },
+      { consumeStdout: () => backgroundObserved.resolve() },
+    );
+
+    try {
+      await backgroundObserved.promise;
+      expect(diagnosticActivity(context)).toMatchObject({ hasOutstandingBackgroundWork: true });
+    } finally {
+      allowTerminalResult.resolve();
+    }
+
+    await expect(run).resolves.toMatchObject({ reason: "exit", timedOut: false });
+    retainedFact?.({ outstanding: true });
+    expect(diagnosticActivity(context)).not.toHaveProperty("hasOutstandingBackgroundWork");
   });
 
   it("keeps tracked background work alive beyond the ordinary no-output watchdog", async () => {
