@@ -15,6 +15,7 @@ import {
   stringifyRouteThreadId,
   type ChannelRouteTargetInput,
 } from "../../plugin-sdk/channel-route.js";
+import { resolveSendableOutboundReplyParts } from "../../plugin-sdk/reply-payload.js";
 import { normalizeOptionalAccountId } from "../../routing/account-id.js";
 import {
   copyReplyPayloadMetadata,
@@ -46,7 +47,7 @@ function filterMessagingToolDuplicates(params: {
   }
   return payloads.filter(
     (payload) =>
-      Boolean(payload.mediaUrl || payload.mediaUrls?.length) ||
+      resolveSendableOutboundReplyParts(payload).hasMedia ||
       !isMessagingToolDuplicate(payload.text ?? "", sentTexts),
   );
 }
