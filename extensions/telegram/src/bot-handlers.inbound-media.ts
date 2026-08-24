@@ -365,6 +365,7 @@ export function createTelegramInboundMedia({
             path: media.path,
             contentType: media.contentType,
             kind: media.kind,
+            fileUniqueId: media.fileUniqueId,
             stickerMetadata: media.stickerMetadata,
             sourceMessageId,
           });

@@ -319,6 +319,7 @@ export function createTelegramInboundProcessing({
                 path: media.path,
                 contentType: media.contentType,
                 kind: media.kind,
+                fileUniqueId: media.fileUniqueId,
                 stickerMetadata: media.stickerMetadata,
               }
             : { kind: nativeMedia.kind },
