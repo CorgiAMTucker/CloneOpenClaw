@@ -37,6 +37,7 @@ type MemorySearchToolQuery = {
   sessionKey?: string;
   activeProjectKeys?: readonly string[];
   conversationRecall?: OpenClawPluginToolContext["conversationRecall"];
+  nonblockingRefresh?: boolean;
 };
 
 type MemorySearchToolVisibility = {
@@ -81,6 +82,10 @@ export async function executeMemorySearchToolQuery(params: {
   const searchOnce = async () => {
     const allowedSources = searchSources ? new Set(searchSources) : undefined;
     const searchesSessions = searchSources?.includes("sessions") === true;
+    // Capture the dirty flag before the nonblocking background sync can clear it.
+    // Candidates come from the pre-refresh index, so the stale warning must
+    // reflect the state at query time, not after the background sync settles.
+    const dirtyAtQuery = active.manager.status().dirty;
     const indexedCandidateCount = searchesSessions
       ? (active.manager.status().sourceCounts ?? [])
           .filter((entry) => allowedSources?.has(entry.source))
@@ -101,8 +106,9 @@ export async function executeMemorySearchToolQuery(params: {
       signal,
       onDebug: (debug) => runtimeDebug.push(debug),
       ...(searchSources ? { sources: searchSources } : {}),
+      ...(query.nonblockingRefresh ? { nonblockingRefresh: true } : {}),
     });
-    return { candidates, searchWindow };
+    return { candidates, searchWindow, dirtyAtQuery };
   };
 
   let searched: Awaited<ReturnType<typeof searchOnce>>;
@@ -121,6 +127,9 @@ export async function executeMemorySearchToolQuery(params: {
   }
 
   const status = active.manager.status();
+  if (searched.dirtyAtQuery && !status.dirty) {
+    status.dirty = true;
+  }
   const indexIdentity = asNullableRecord(asNullableRecord(status.custom)?.indexIdentity);
   const pausedIndexIdentityReason =
     indexIdentity?.status === "mismatched" || indexIdentity?.status === "missing"

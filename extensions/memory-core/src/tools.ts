@@ -373,6 +373,7 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
                   sessionKey: options.agentSessionKey,
                   activeProjectKeys: options.activeProjectKeys,
                   conversationRecall: options.conversationRecall,
+                  nonblockingRefresh: !options.oneShotCliRun,
                 },
                 visibility: { cfg, agentId, sandboxed: options.sandboxed === true },
                 signal,
