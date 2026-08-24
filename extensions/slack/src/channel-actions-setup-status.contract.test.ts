@@ -5,6 +5,7 @@ import {
   installChannelStatusContractSuite,
 } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { moveSingleAccountChannelSectionToDefaultAccount } from "openclaw/plugin-sdk/setup";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { slackPlugin } from "../api.js";
 import { slackSetupPlugin } from "../setup-plugin-api.js";
@@ -64,6 +65,32 @@ describe("slack actions contract", () => {
 });
 
 describe("slack setup contract", () => {
+  it("promotes a root HTTP signing secret into the default account", () => {
+    const cfg = {
+      channels: {
+        slack: {
+          enabled: true,
+          mode: "http",
+          botToken: "xoxb-default",
+          signingSecret: "default-signing-secret",
+        },
+      },
+    } as OpenClawConfig;
+
+    const next = moveSingleAccountChannelSectionToDefaultAccount({
+      cfg,
+      channelKey: "slack",
+      setupSurface: slackSetupPlugin.setupContract,
+    });
+
+    expect(next.channels?.slack).not.toHaveProperty("botToken");
+    expect(next.channels?.slack).not.toHaveProperty("signingSecret");
+    expect(next.channels?.slack?.accounts?.default).toMatchObject({
+      botToken: "xoxb-default",
+      signingSecret: "default-signing-secret",
+    });
+  });
+
   it("recognizes HTTP bot accounts at the setup plugin boundary without an app token", () => {
     const cfg = {
       channels: {
@@ -262,7 +289,28 @@ describe("slack setup contract", () => {
           "Slack user identity setup does not support --use-env; configure userToken and the transport credential explicitly.",
       },
       {
-        name: "explicit bot identity keeps the bot and app token setup contract",
+        name: "HTTP bot identity stores the bot token and signing secret",
+        cfg: {} as OpenClawConfig,
+        input: {
+          identity: "bot",
+          mode: "http",
+          botToken: "test-bot-token",
+          signingSecret: "test-signing-secret",
+        },
+        expectedAccountId: "default",
+        assertPatchedConfig: (cfg) => {
+          expect(cfg.channels?.slack).toMatchObject({
+            enabled: true,
+            postAs: "bot",
+            mode: "http",
+            botToken: "test-bot-token",
+            signingSecret: "test-signing-secret",
+          });
+          expect(cfg.channels?.slack?.appToken).toBeUndefined();
+        },
+      },
+      {
+        name: "HTTP bot identity rejects an app token without a signing secret",
         cfg: {} as OpenClawConfig,
         input: {
           identity: "bot",
@@ -271,15 +319,8 @@ describe("slack setup contract", () => {
           appToken: "test-app-token",
         },
         expectedAccountId: "default",
-        assertPatchedConfig: (cfg) => {
-          expect(cfg.channels?.slack).toMatchObject({
-            enabled: true,
-            postAs: "bot",
-            botToken: "test-bot-token",
-            appToken: "test-app-token",
-          });
-          expect(cfg.channels?.slack?.mode).toBeUndefined();
-        },
+        expectedValidation:
+          "Slack HTTP mode requires --bot-token and --signing-secret (or --use-env).",
       },
     ],
   });
