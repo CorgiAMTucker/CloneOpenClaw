@@ -3,6 +3,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { TERMINAL_OPEN_DEADLINE_MS } from "../../gateway/terminal/open-deadline.js";
 import { TerminalSessionManager } from "../../gateway/terminal/session-manager.js";
 import {
+  shellReadySentinel,
+  TERMINAL_SHELL_READY_ENV,
+} from "../../gateway/terminal/startup-handoff.js";
+import {
   bindAgentRunTaskRunId,
   claimAgentRunContext,
   getAgentRunContext,
@@ -31,6 +35,7 @@ function makeBackend() {
     writes: string[];
     resizes: Array<[number, number]>;
     killed: boolean;
+    env: Record<string, string>;
     emitData(data: string): void;
     emitExit(code: number): void;
   } = {
@@ -38,7 +43,18 @@ function makeBackend() {
     writes: [],
     resizes: [],
     killed: false,
-    write: (data) => backend.writes.push(data),
+    env: {},
+    write: (data) => {
+      backend.writes.push(data);
+      // Simulate an interactive shell echoing the readiness secret once the
+      // sentinel runs, so the shell-readiness handoff completes in tests.
+      if (data.includes(`"$${TERMINAL_SHELL_READY_ENV}"`)) {
+        const token = backend.env[TERMINAL_SHELL_READY_ENV];
+        if (token !== undefined) {
+          backend.emitData(`${token}\r\n`);
+        }
+      }
+    },
     resize: (cols, rows) => backend.resizes.push([cols, rows]),
     pause: vi.fn(),
     resume: vi.fn(),
@@ -107,7 +123,13 @@ describe("terminal tool", () => {
 
   it("opens in the background, reads, writes, resizes, lists, and closes its terminal", async () => {
     const backend = makeBackend();
-    const manager = new TerminalSessionManager({ emit: vi.fn(), spawn: async () => backend });
+    const manager = new TerminalSessionManager({
+      emit: vi.fn(),
+      spawn: async (params) => {
+        backend.env = params.env;
+        return backend;
+      },
+    });
     const tool = createTerminalTool({
       agentId: "main",
       agentSessionKey: "agent:main:main",
@@ -122,18 +144,22 @@ describe("terminal tool", () => {
     const opened = await tool.execute("open", { action: "open", command: "echo ready" });
     expect(Value.Check(tool.outputSchema!, opened.details)).toBe(true);
     const sessionId = (opened.details as { sessionId: string }).sessionId;
-    expect(backend.writes).toEqual(["echo ready\r"]);
+    // The initial command is delivered only after the shell-readiness sentinel
+    // echoes the per-open secret, so a long command cannot be mangled before
+    // the login shell reaches its read loop.
+    const readyToken = backend.env[TERMINAL_SHELL_READY_ENV];
+    expect(backend.writes).toEqual([shellReadySentinel(), "echo ready\r"]);
     expect(callInProcessGatewayTool).not.toHaveBeenCalled();
 
     backend.emitData("\u001b[31mready\u001b[0m\r\n");
     const read = await tool.execute("read", { action: "read", sessionId });
-    expect(read.details).toEqual({ sessionId, text: "ready\n" });
+    expect(read.details).toEqual({ sessionId, text: `${readyToken}\nready\n` });
     expect(Value.Check(tool.outputSchema!, read.details)).toBe(true);
 
     const input = await tool.execute("input", { action: "input", sessionId, data: "yes\r" });
     expect(input.details).toEqual({ ok: true });
     expect(Value.Check(tool.outputSchema!, input.details)).toBe(true);
-    expect(backend.writes).toEqual(["echo ready\r", "yes\r"]);
+    expect(backend.writes).toEqual([shellReadySentinel(), "echo ready\r", "yes\r"]);
     const resize = await tool.execute("resize", {
       action: "resize",
       sessionId,

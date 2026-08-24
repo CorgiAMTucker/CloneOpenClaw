@@ -8,6 +8,13 @@ import {
   waitForTerminalOpenDeadline,
 } from "../../gateway/terminal/open-deadline.js";
 import type { TerminalAgentActionOutcome } from "../../gateway/terminal/session-manager.types.js";
+import {
+  awaitShellReady,
+  generateShellReadyToken,
+  shellReadySentinel,
+  TERMINAL_SHELL_READY_ENV,
+  type TerminalShellReadyProbe,
+} from "../../gateway/terminal/startup-handoff.js";
 import { getAgentRunTaskRunId } from "../../infra/agent-run-registry.js";
 import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import { isTerminalTaskStatus } from "../../tasks/task-executor-policy.js";
@@ -215,6 +222,15 @@ export function createTerminalTool(opts: TerminalToolOptions = {}): AnyAgentTool
           ...launch.plan,
           ...(cwd ? { cwdOverride: cwd } : {}),
         });
+        // Inject a per-open readiness secret so the shell-readiness handoff can
+        // prove the login shell has reached its read loop before the initial
+        // command is written. Only a sentinel that reads this env echoes the
+        // value, so detecting it proves the shell accepted and ran a line.
+        const readyToken = generateShellReadyToken();
+        const env =
+          command !== undefined
+            ? { ...buildTerminalEnv(process.env), [TERMINAL_SHELL_READY_ENV]: readyToken }
+            : buildTerminalEnv(process.env);
         const runId = opts.runId?.trim();
         const taskLookupId = runId ? (getAgentRunTaskRunId(runId) ?? runId) : undefined;
         const task = taskLookupId ? await findOwnerTask(taskLookupId, agentSessionKey) : undefined;
@@ -246,7 +262,7 @@ export function createTerminalTool(opts: TerminalToolOptions = {}): AnyAgentTool
               args: spawnPlan.args,
               cols,
               rows,
-              env: buildTerminalEnv(process.env),
+              env,
               signal: deadline.controller.signal,
             });
             return openingTerminal;
@@ -273,6 +289,23 @@ export function createTerminalTool(opts: TerminalToolOptions = {}): AnyAgentTool
           throw new ToolInputError(outcome.message);
         }
         if (command !== undefined) {
+          // Wait for the login shell to prove it can accept input before
+          // delivering the initial command, so a long or interactive setup
+          // command is not truncated or mangled before shell readiness and
+          // cannot spill into a later prompt. A readiness failure tears down
+          // the session rather than risk delivering into a half-started shell.
+          const probe: TerminalShellReadyProbe = {
+            write: (data) => manager.writeAgent(owner, outcome.sessionId, data).ok,
+            snapshot: () => manager.snapshotAgent(owner, outcome.sessionId) ?? "",
+            isClosed: () => manager.snapshotAgent(owner, outcome.sessionId) === undefined,
+          };
+          const ready = await awaitShellReady(probe, shellReadySentinel(), readyToken, {
+            signal,
+          });
+          if (!ready.ok) {
+            manager.closeAgent(owner, outcome.sessionId);
+            terminalActionResult("initial command", { ok: false, code: "backend_failed" });
+          }
           const commandOutcome = manager.writeAgent(owner, outcome.sessionId, `${command}\r`);
           if (!commandOutcome.ok) {
             manager.closeAgent(owner, outcome.sessionId);
