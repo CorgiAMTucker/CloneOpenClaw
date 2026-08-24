@@ -145,6 +145,7 @@ export class CodexToolTranscriptProjection {
   private readonly trajectoryNamesById = new Map<string, string>();
   private readonly trajectoryItemsById = new Map<string, CodexThreadItem>();
   private readonly afterToolCallObservedItemIds = new Set<string>();
+  private readonly nativePostToolUseCoveredFileChangeIds = new Set<string>();
   private readonly nativeMcpAppResultDetails = new Map<string, unknown>();
   private readonly nativeMcpAppResultDetailsAttempted = new Set<string>();
   private readonly approvalReviewsByCallId = new Map<string, ToolApprovalReviewState>();
@@ -277,6 +278,13 @@ export class CodexToolTranscriptProjection {
           : undefined;
     if (!callId) {
       return;
+    }
+    if (
+      this.options.nativePostToolUseRelayEnabled &&
+      (type === "custom_tool_call" || type === "function_call") &&
+      item.name === "apply_patch"
+    ) {
+      this.nativePostToolUseCoveredFileChangeIds.add(callId);
     }
     if (
       (type === "custom_tool_call" || type === "function_call") &&
@@ -658,7 +666,16 @@ export class CodexToolTranscriptProjection {
     ) {
       return false;
     }
-    return !(this.options.nativePostToolUseRelayEnabled && isNativePostToolUseRelayItem(item));
+    if (!this.options.nativePostToolUseRelayEnabled) {
+      return true;
+    }
+    if (item.type === "fileChange") {
+      // Direct apply_patch calls are covered by Codex PostToolUse. FileChange
+      // items nested under exec_command/code mode are not: their PostToolUse
+      // belongs to the outer tool, so synthesize the apply_patch observation.
+      return !this.nativePostToolUseCoveredFileChangeIds.has(item.id);
+    }
+    return !isNativePostToolUseRelayItem(item);
   }
 
   private createToolCallMessage(params: ToolTranscriptCallInput): AgentMessage {
