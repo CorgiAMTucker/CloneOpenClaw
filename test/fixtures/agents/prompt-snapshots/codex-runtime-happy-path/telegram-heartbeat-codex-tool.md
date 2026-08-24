@@ -82,6 +82,7 @@
     "sessions_spawn",
     "automations",
     "gateway",
+    "message",
     "nodes",
     "session_status",
     "sessions_history",
@@ -226,20 +227,20 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 0
   },
   "dynamicToolsJson": {
-    "chars": 56248,
-    "roughTokens": 14062
+    "chars": 57989,
+    "roughTokens": 14498
   },
   "openClawDeveloperInstructions": {
-    "chars": 3390,
-    "roughTokens": 848
+    "chars": 3708,
+    "roughTokens": 927
   },
   "totalTextOnly": {
-    "chars": 27818,
-    "roughTokens": 6955
+    "chars": 28136,
+    "roughTokens": 7034
   },
   "totalWithDynamicToolsJson": {
-    "chars": 84068,
-    "roughTokens": 21017
+    "chars": 86127,
+    "roughTokens": 21532
   },
   "userInputText": {
     "chars": 1271,
@@ -426,9 +427,9 @@ Approval policy is currently never. Do not provide the `sandbox_permissions` for
 ````text
 You are a personal agent running inside OpenClaw. OpenClaw has dynamic tools for OpenClaw-owned messaging, cron, sessions, media, gateway, and nodes.
 
-Deferred searchable OpenClaw dynamic tools available: automations, gateway, nodes, session_status, sessions_history, sessions_list, sessions_search, sessions_send, subagents, tts, web_fetch, web_search.
+Deferred searchable OpenClaw dynamic tools available: automations, gateway, message, nodes, session_status, sessions_history, sessions_list, sessions_search, sessions_send, subagents, tts, web_fetch, web_search.
 
-Deferred tools may be absent from the direct tool list. Use `tool_search` when directly callable. On code-mode-only models, use `exec` instead: filter `ALL_TOOLS` by name and description, then call the matching entry through `tools`.
+Deferred tools may be absent from the direct tool list. Use `tool_search` when directly callable. On code-mode-only models, use `exec` instead: filter `ALL_TOOLS` by name and description, then call the matching entry through `tools`. When several calls are independent, batch them within one `exec` evaluation with `Promise.all` instead of sending separate one-call `exec` requests. Keep tool results bounded: prefer targeted search and set output limits to the smallest useful size, increasing them only when the next step needs more detail.
 
 Use Codex native `spawn_agent` for Codex subagents. `spawn_agent` and the other native collaboration tools may be deferred. Use OpenClaw `sessions_spawn` only for OpenClaw or ACP delegation, never as a substitute for `spawn_agent` on internal legwork.
 
@@ -534,6 +535,7 @@ Full tool overrides: `codex-dynamic-tools.heartbeat-turn.json` (base: `codex-dyn
   "sessions_spawn",
   "automations",
   "gateway",
+  "message",
   "nodes",
   "session_status",
   "sessions_history",
@@ -554,6 +556,40 @@ Full tool overrides: `codex-dynamic-tools.heartbeat-turn.json` (base: `codex-dyn
 ```json
 [
   {
+    "description": "Send a text reply to the current source conversation. Load openclaw.message for media, rich presentation, message management, or another destination.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "description": "Send a text reply to the current source conversation.",
+          "enum": ["send"],
+          "type": "string"
+        },
+        "final": {
+          "description": "True for the completed reply; false for progress.",
+          "type": "boolean"
+        },
+        "message": {
+          "description": "Visible reply text.",
+          "type": "string"
+        },
+        "replyTo": {
+          "description": "Optional current-conversation message id to reply to.",
+          "type": "string"
+        },
+        "threadId": {
+          "description": "Optional current-conversation thread id.",
+          "type": "string"
+        }
+      },
+      "required": ["action", "message"],
+      "type": "object"
+    },
+    "name": "message",
+    "type": "function"
+  },
+  {
+    "deferLoading": true,
     "description": "Send/manage channel messages. Supports actions: send.",
     "inputSchema": {
       "properties": {
