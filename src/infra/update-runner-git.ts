@@ -1,5 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
+import { escapeRegExp } from "../shared/regexp.js";
 import {
   resolveControlUiAssetHealth,
   resolveControlUiDistIndexPathForRoot,
@@ -71,9 +73,7 @@ export async function updateGitCheckout(params: {
   const devTarget = channel === "dev" ? opts.devTarget : undefined;
   const hasDevTarget = devTarget !== undefined;
   const needsCheckoutMain = channel === "dev" && !hasDevTarget && branch !== DEV_BRANCH;
-  const totalSteps = channel === "dev" ? (needsCheckoutMain ? 12 : 11) : 9;
   const steps: UpdateStepResult[] = [];
-  let stepIndex = 0;
   const step = (
     name: string,
     argv: string[],
@@ -87,8 +87,6 @@ export async function updateGitCheckout(params: {
     timeoutMs,
     env,
     progress: opts.progress,
-    stepIndex: stepIndex++,
-    totalSteps,
     results: steps,
   });
 
@@ -132,8 +130,6 @@ export async function updateGitCheckout(params: {
       argv,
       cwd: gitRoot,
       timeoutMs,
-      stepIndex: 0,
-      totalSteps: 1,
       results: steps,
     });
     return result.exitCode === 0;
@@ -148,8 +144,6 @@ export async function updateGitCheckout(params: {
       argv: ["git", "-C", gitRoot, "rev-parse", "HEAD"],
       cwd: gitRoot,
       timeoutMs,
-      stepIndex: 0,
-      totalSteps: 1,
       results: steps,
     });
     const verified = result.exitCode === 0 && result.stdoutTail?.trim() === beforeSha;
@@ -269,12 +263,20 @@ export async function updateGitCheckout(params: {
     return buildError("dirty", "skipped");
   }
 
+  // Configured pruneTags must not turn this branch refresh into deletion of operator-local tags.
+  // Explicit tag refspecs in remote config retain their operator-declared pruning semantics.
+  const fetchAllBranchesArgv = [
+    "git",
+    "-C",
+    gitRoot,
+    "fetch",
+    "--all",
+    "--prune",
+    "--no-prune-tags",
+    "--no-tags",
+  ];
   if (channel === "dev") {
-    const fetchFailure = await runRequiredStep(
-      "git fetch",
-      ["git", "-C", gitRoot, "fetch", "--all", "--prune", "--no-tags"],
-      "fetch-failed",
-    );
+    const fetchFailure = await runRequiredStep("git fetch", fetchAllBranchesArgv, "fetch-failed");
     if (fetchFailure) {
       return fetchFailure;
     }
@@ -359,8 +361,6 @@ export async function updateGitCheckout(params: {
             argv: ["git", "-C", gitRoot, "rebase", "--abort"],
             cwd: gitRoot,
             timeoutMs,
-            stepIndex: 0,
-            totalSteps: 1,
             results: steps,
           });
           return buildError("rebase-failed");
@@ -368,13 +368,52 @@ export async function updateGitCheckout(params: {
       }
     }
   } else {
-    const fetchFailure = await runRequiredStep(
-      "git fetch",
-      ["git", "-C", gitRoot, "fetch", "--all", "--prune", "--tags"],
-      "fetch-failed",
-    );
+    const fetchFailure = await runRequiredStep("git fetch", fetchAllBranchesArgv, "fetch-failed");
     if (fetchFailure) {
       return fetchFailure;
+    }
+    const remoteStep = await runStep(step("git remote", ["git", "-C", gitRoot, "remote"], gitRoot));
+    if (remoteStep.exitCode !== 0) {
+      return buildError("fetch-failed");
+    }
+    for (const remote of normalizeStringEntries((remoteStep.stdoutTail ?? "").split("\n"))) {
+      const skipConfig = await runCommand(
+        [
+          "git",
+          "-C",
+          gitRoot,
+          "config",
+          "--type=bool",
+          "--get-regexp",
+          `^remote\\.${escapeRegExp(remote)}\\.(skipfetchall|skipdefaultupdate)$`,
+        ],
+        { cwd: gitRoot, timeoutMs },
+      );
+      if (skipConfig.code !== 0 && skipConfig.code !== 1) {
+        return buildError("fetch-failed");
+      }
+      if (skipConfig.stdout.trimEnd().split("\n").at(-1)?.endsWith(" true")) {
+        continue;
+      }
+      // Configured pruning must not delete unrelated tags during this forced tag refresh.
+      const tagFetchFailure = await runRequiredStep(
+        `git fetch ${remote} tags`,
+        [
+          "git",
+          "-C",
+          gitRoot,
+          "fetch",
+          "--no-prune",
+          "--no-tags",
+          "--",
+          remote,
+          "+refs/tags/*:refs/tags/*",
+        ],
+        "fetch-failed",
+      );
+      if (tagFetchFailure) {
+        return tagFetchFailure;
+      }
     }
     const tag = await resolveChannelTag(runCommand, gitRoot, timeoutMs, channel);
     if (!tag) {
@@ -521,8 +560,6 @@ export async function updateGitCheckout(params: {
         cwd: gitRoot,
         timeoutMs,
         env: manager.env,
-        stepIndex: 0,
-        totalSteps: 1,
         results: steps,
       });
       if (repairStep.exitCode !== 0) {
