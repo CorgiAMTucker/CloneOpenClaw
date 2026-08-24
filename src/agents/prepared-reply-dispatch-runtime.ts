@@ -72,8 +72,24 @@ function removeReplyDispatchRuntimeProjections(
   });
 }
 
+function replaceReplyDispatchRuntimeProjections(
+  publication: PreparedReplyDispatchPublication,
+  replacement: PreparedReplyDispatchPublication,
+  agentIds: ReadonlySet<string>,
+): PreparedReplyDispatchPublication {
+  return Object.freeze({
+    runtimes: Object.freeze(
+      [
+        ...publication.runtimes.filter((runtime) => !agentIds.has(runtime.agentId)),
+        ...replacement.runtimes,
+      ].toSorted((left, right) => left.agentId.localeCompare(right.agentId)),
+    ),
+  });
+}
+
 type PreparedReplyDispatchPublicationHost = Readonly<{
   isGatewayLifecycleActive: () => boolean;
+  getPendingOwnerPublication: (agentId: string) => Promise<unknown> | undefined;
   getPendingReplacement: () => Promise<void> | undefined;
 }>;
 
@@ -97,6 +113,19 @@ export class PreparedReplyDispatchPublicationOwner {
     this.#publication = removeReplyDispatchRuntimeProjections(this.#publication, agentIds);
   }
 
+  replace(owners: Iterable<PreparedModelRuntimeOwner>, agentIds: ReadonlySet<string>): void {
+    const replacements = buildReplyDispatchPublication(
+      [...owners].filter((owner) =>
+        owner.input.agentId ? agentIds.has(owner.input.agentId) : false,
+      ),
+    );
+    this.#publication = replaceReplyDispatchRuntimeProjections(
+      this.#publication,
+      replacements,
+      agentIds,
+    );
+  }
+
   readonly load = async ({
     agentId,
   }: {
@@ -109,6 +138,11 @@ export class PreparedReplyDispatchPublicationOwner {
       const replacement = this.host.getPendingReplacement();
       if (replacement) {
         await replacement;
+        continue;
+      }
+      const pendingOwner = this.host.getPendingOwnerPublication(agentId);
+      if (pendingOwner) {
+        await pendingOwner;
         continue;
       }
       const matches = this.#publication.runtimes.filter((runtime) => runtime.agentId === agentId);
