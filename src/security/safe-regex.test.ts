@@ -1,6 +1,7 @@
 // Covers safe-regex checks for risky user-supplied patterns.
 import { describe, expect, it } from "vitest";
 import {
+  compileJsonSchemaPatternRegexDetailed,
   compileSafeRegex,
   compileSafeRegexDetailed,
   testRegexWithBoundedInput,
@@ -54,5 +55,15 @@ describe("safe regex", () => {
     [/discord:tail$/, `${"x".repeat(5000)}telegram:tail`, false],
   ] as const)("checks bounded regex windows for %s", (pattern, input, expected) => {
     expect(testRegexWithBoundedInput(pattern, input)).toBe(expected);
+  });
+
+  it("compiles JSON Schema patterns without trimming significant spaces", () => {
+    const compiled = compileJsonSchemaPatternRegexDetailed(" a");
+    expect(compiled.reason).toBeNull();
+    expect(compiled.regex?.test(" a")).toBe(true);
+  });
+
+  it("rejects nested-repetition JSON Schema patterns", () => {
+    expect(compileJsonSchemaPatternRegexDetailed("(a+)+$").reason).toBe("unsafe-nested-repetition");
   });
 });

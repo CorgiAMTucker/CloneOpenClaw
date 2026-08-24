@@ -361,3 +361,41 @@ export function compileSafeRegexDetailed(source: string, flags = ""): SafeRegexC
 export function compileSafeRegex(source: string, flags = ""): RegExp | null {
   return compileSafeRegexDetailed(source, flags).regex;
 }
+
+export function compileJsonSchemaPatternRegex(source: string, flags = ""): RegExp | null {
+  return compileJsonSchemaPatternRegexDetailed(source, flags).regex;
+}
+
+/** Exact-source compile for JSON Schema patternProperties (do not trim). */
+export function compileJsonSchemaPatternRegexDetailed(
+  source: string,
+  flags = "",
+): SafeRegexCompileResult {
+  if (!source) {
+    return { regex: null, source, flags, reason: "empty" };
+  }
+  const cacheKey = `exact::${flags}::${source}`;
+  if (safeRegexCache.has(cacheKey)) {
+    return (
+      safeRegexCache.get(cacheKey) ?? {
+        regex: null,
+        source,
+        flags,
+        reason: "invalid-regex",
+      }
+    );
+  }
+  let result: SafeRegexCompileResult;
+  if (hasNestedRepetition(source)) {
+    result = { regex: null, source, flags, reason: "unsafe-nested-repetition" };
+  } else {
+    try {
+      result = { regex: new RegExp(source, flags), source, flags, reason: null };
+    } catch {
+      result = { regex: null, source, flags, reason: "invalid-regex" };
+    }
+  }
+  safeRegexCache.set(cacheKey, result);
+  pruneMapToMaxSize(safeRegexCache, SAFE_REGEX_CACHE_MAX);
+  return result;
+}
