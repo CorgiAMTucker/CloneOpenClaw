@@ -32,6 +32,25 @@ describe("extractToolResultMediaArtifact", () => {
     });
   });
 
+  it("stops structured media collection after the accepted limit", () => {
+    let inspected = 0;
+    const mediaUrls = Array.from({ length: 100_000 }, (_, index) => `/tmp/${index}.png`);
+
+    expect(
+      extractToolResultMediaArtifact(
+        { details: { media: { mediaUrls } } },
+        {
+          maxMediaUrls: 64,
+          acceptMediaUrl: () => {
+            inspected += 1;
+            return true;
+          },
+        },
+      )?.mediaUrls,
+    ).toEqual(mediaUrls.slice(0, 64));
+    expect(inspected).toBe(64);
+  });
+
   it("does not deliver explicitly private image results", () => {
     expect(
       extractToolResultMediaArtifact({
