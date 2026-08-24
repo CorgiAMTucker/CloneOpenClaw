@@ -25,25 +25,45 @@ export function formatSharedAuthStoreOwnerDeleteError(agentId: string): string {
   return `Agent "${agentId}" owns the legacy shared auth store and cannot be deleted. Run openclaw doctor --fix to migrate shared auth, then retry.`;
 }
 
-function normalizeWorkspacePathForComparison(input: string): string {
+type NormalizedWorkspacePath = {
+  path: string;
+  /** True when realpath failed for any reason other than a missing path. */
+  unverifiable: boolean;
+};
+
+function normalizeWorkspacePathForComparison(input: string): NormalizedWorkspacePath {
   const resolved = path.resolve(input.replaceAll("\0", ""));
   let normalized = resolved;
+  let unverifiable = false;
   try {
     normalized = fs.realpathSync.native(resolved);
-  } catch {
-    // Keep lexical path for non-existent directories.
+  } catch (error) {
+    // Only a definitively missing path is safe for lexical comparison: a
+    // workspace that cannot be resolved because of access, loop, or other
+    // filesystem errors may still reach another workspace through symlinks,
+    // so the overlap check must fail closed instead of trusting lexical
+    // inequality for a live deletion-safety decision.
+    // SAFETY: filesystem errors carry a string errno code; read-only narrowing.
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (code !== "ENOENT" && code !== "ENOTDIR") {
+      unverifiable = true;
+    }
   }
   if (process.platform === "win32") {
-    return lowercasePreservingWhitespace(normalized);
+    return { path: lowercasePreservingWhitespace(normalized), unverifiable };
   }
-  return normalized;
+  return { path: normalized, unverifiable };
 }
 
 function workspacePathsOverlap(left: string, right: string): boolean {
   const normalizedLeft = normalizeWorkspacePathForComparison(left);
   const normalizedRight = normalizeWorkspacePathForComparison(right);
+  if (normalizedLeft.unverifiable || normalizedRight.unverifiable) {
+    return true;
+  }
   return (
-    isPathInside(normalizedRight, normalizedLeft) || isPathInside(normalizedLeft, normalizedRight)
+    isPathInside(normalizedRight.path, normalizedLeft.path) ||
+    isPathInside(normalizedLeft.path, normalizedRight.path)
   );
 }
 
