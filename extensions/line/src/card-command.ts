@@ -3,7 +3,6 @@ import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { messageAction, postbackAction, uriAction } from "./actions.js";
 import {
   createActionCard,
   createImageCard,
@@ -75,17 +74,17 @@ function parseActions(actionsStr: string | undefined): CardAction[] {
     if (actionData.startsWith("http://") || actionData.startsWith("https://")) {
       results.push({
         label,
-        action: uriAction(label, actionData),
+        action: { type: "uri", label, uri: actionData },
       });
     } else if (actionData.includes("=")) {
       results.push({
         label,
-        action: postbackAction(label, actionData, label),
+        action: { type: "postback", label, data: actionData, displayText: label },
       });
     } else {
       results.push({
         label,
-        action: messageAction(label, actionData),
+        action: { type: "message", label, text: actionData },
       });
     }
   }
