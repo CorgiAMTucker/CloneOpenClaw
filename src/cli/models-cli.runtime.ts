@@ -20,16 +20,25 @@ export function resolveModelAgentOption(
   );
 }
 
-export function rejectAgentScopedModelWrite(
+/** `models` subcommands that only ever read or write global model config. */
+export type GlobalOnlyModelCommandName =
+  | "set"
+  | "set-image"
+  | "scan"
+  | "aliases list"
+  | "aliases add"
+  | "aliases remove";
+
+export function rejectAgentScopedModelCommand(
   command: Command,
-  commandName: "set" | "set-image",
+  commandName: GlobalOnlyModelCommandName,
 ): void {
-  // Write commands update global defaults; accepting --agent here would imply per-agent mutation.
+  // These commands only touch global config; accepting --agent would imply per-agent scope.
   const agent = resolveOptionFromCommand<string>(command, "agent");
   if (!agent) {
     return;
   }
   throw new Error(
-    `openclaw models ${commandName} does not support --agent; it only updates global model defaults. Remove --agent, or run ${formatCliCommand("openclaw agents list")} and set the per-agent model in agent config.`,
+    `openclaw models ${commandName} does not support --agent; it only reads or writes global model config. Remove --agent, or run ${formatCliCommand("openclaw agents list")} and set the per-agent model in agent config.`,
   );
 }
