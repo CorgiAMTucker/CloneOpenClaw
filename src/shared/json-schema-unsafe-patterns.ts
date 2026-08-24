@@ -26,6 +26,10 @@ const schemaValueKeywords = new Set([
 ]);
 const schemaArrayKeywords = new Set(["allOf", "anyOf", "oneOf", "prefixItems"]);
 
+function asSchemaRecord(value: object): Record<string, unknown> {
+  return value as Record<string, unknown>; // SAFETY: caller already excluded arrays and primitives.
+}
+
 /** Locate nested-repetition patternProperties that TypeBox would compile unsafely. */
 export function findUnsafePatternProperty(schema: unknown, path = "$"): string | null {
   if (!schema || typeof schema !== "object") {
@@ -40,10 +44,10 @@ export function findUnsafePatternProperty(schema: unknown, path = "$"): string |
     }
     return null;
   }
-  const record = schema as Record<string, unknown>;
+  const record = asSchemaRecord(schema);
   const patterns = record.patternProperties;
   if (patterns && typeof patterns === "object" && !Array.isArray(patterns)) {
-    for (const pattern of Object.keys(patterns as Record<string, unknown>)) {
+    for (const pattern of Object.keys(asSchemaRecord(patterns))) {
       const compiled = compileJsonSchemaPatternRegexDetailed(pattern);
       if (!compiled.regex && compiled.reason === "unsafe-nested-repetition") {
         return `${path}.patternProperties[${JSON.stringify(pattern)}]`;
@@ -55,7 +59,7 @@ export function findUnsafePatternProperty(schema: unknown, path = "$"): string |
     if (value === undefined || !value || typeof value !== "object" || Array.isArray(value)) {
       continue;
     }
-    for (const [entryKey, entry] of Object.entries(value as Record<string, unknown>)) {
+    for (const [entryKey, entry] of Object.entries(asSchemaRecord(value))) {
       // dependencies may map to property-name arrays; only schema objects nest patterns.
       if (Array.isArray(entry) || typeof entry !== "object" || entry === null) {
         continue;
