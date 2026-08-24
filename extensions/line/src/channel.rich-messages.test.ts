@@ -77,6 +77,46 @@ describe("LINE rich-message boundaries", () => {
     });
   });
 
+  it.each([
+    ["command", { type: "command" as const, command: "/status" }],
+    ["callback", { type: "callback" as const, value: "status" }],
+    ["URL", { type: "url" as const, url: "https://example.com/status" }],
+    ["web app", { type: "web-app" as const, url: "https://example.com/app" }],
+  ])(
+    "preserves Flex button labels through the advertised 40-character limit for %s actions",
+    async (_kind, action) => {
+      const withinLimit = "123456789012345678901234567890";
+      const overLimit = "12345678901234567890123456789012345678901234567890";
+
+      const result = await lineOutboundAdapter.renderPresentation?.({
+        payload: { text: "Choose one" },
+        presentation: {
+          title: "Menu",
+          blocks: [
+            {
+              type: "buttons",
+              buttons: [
+                { label: withinLimit, action },
+                { label: overLimit, action },
+              ],
+            },
+          ],
+        },
+        ctx: {} as never,
+      });
+
+      const line = result?.channelData?.line as {
+        flexMessage?: {
+          contents?: { footer?: { contents?: Array<{ action?: { label?: string } }> } };
+        };
+      };
+      expect(line.flexMessage?.contents?.footer?.contents).toMatchObject([
+        { action: { label: withinLimit } },
+        { action: { label: overLimit.slice(0, 40) } },
+      ]);
+    },
+  );
+
   it("validates every typed LINE-specific rich-message shape", () => {
     const schema = resolveChannelDataSchema();
     const valid = [

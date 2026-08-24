@@ -514,6 +514,24 @@ describe("action label/data surrogate-safe truncation", () => {
     });
   });
 
+  it.each([
+    ["message", "open"],
+    ["postback", "action=open"],
+    ["URI", "https://example.com/open"],
+  ])(
+    "/card action preserves Flex labels through 40 characters for %s actions",
+    async (_kind, data) => {
+      const label = "1234567890123456789012345678901234567890";
+      const message = await runLineFlexCardCommand(
+        `action "Menu" "Body" --actions "${label}|${data}"`,
+      );
+      const bubble = message.contents as messagingApi.FlexBubble;
+      const footer = bubble.footer as messagingApi.FlexBox;
+
+      expect(footer.contents).toMatchObject([{ action: { label } }]);
+    },
+  );
+
   it.each(lineFlexCardCommandScenarios)(
     "/card $kind preserves provider-valid Flex alternative text",
     async (scenario) => {

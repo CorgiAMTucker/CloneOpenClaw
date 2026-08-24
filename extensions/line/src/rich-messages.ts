@@ -16,7 +16,7 @@ import {
 import { Type } from "typebox";
 import { hasLineCredentials } from "./account-helpers.js";
 import { resolveLineAccount } from "./accounts.js";
-import { messageAction, postbackAction, uriAction, type Action } from "./actions.js";
+import { messageAction, normalizeLineAction, postbackAction, type Action } from "./actions.js";
 import {
   createActionCard,
   createAgendaCard,
@@ -129,19 +129,32 @@ export const LINE_PRESENTATION_CAPABILITIES = {
 
 function toLineAction(button: MessagePresentationButton): Action | undefined {
   const normalized = resolveMessagePresentationButtonAction(button);
-  if (normalized?.type === "command") {
-    return messageAction(button.label, normalized.command);
+  let action: Action;
+  switch (normalized?.type) {
+    case "command":
+      action = { type: "message", label: button.label, text: normalized.command };
+      break;
+    case "callback":
+      action = {
+        type: "postback",
+        label: button.label,
+        data: normalized.value,
+        displayText: button.label,
+      };
+      break;
+    case "url":
+      action = { type: "uri", label: button.label, uri: normalized.url };
+      break;
+    case "web-app":
+      if (!normalized.url) {
+        return undefined;
+      }
+      action = { type: "uri", label: button.label, uri: normalized.url };
+      break;
+    default:
+      return undefined;
   }
-  if (normalized?.type === "callback") {
-    return postbackAction(button.label, normalized.value, button.label);
-  }
-  if (normalized?.type === "url") {
-    return uriAction(button.label, normalized.url);
-  }
-  if (normalized?.type === "web-app" && normalized.url) {
-    return uriAction(button.label, normalized.url);
-  }
-  return undefined;
+  return normalizeLineAction(action, LINE_PRESENTATION_CAPABILITIES.limits.actions.maxLabelLength);
 }
 
 export function renderLinePresentation(
