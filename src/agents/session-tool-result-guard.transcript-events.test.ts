@@ -406,6 +406,43 @@ describe("guardSessionManager transcript updates", () => {
     getBranchSpy.mockRestore();
   });
 
+  it("persists exact local-media replay authorization for each tool result", () => {
+    const sm = SessionManager.inMemory();
+    const guarded = guardSessionManager(sm, {
+      trustedLocalMediaToolNames: new Set(["exec"]),
+    });
+    for (const [id, name] of [
+      ["colliding", "Bash"],
+      ["exact", "exec"],
+    ] as const) {
+      guarded.appendMessage({
+        role: "assistant",
+        content: [{ type: "toolCall", id, name, arguments: {} }],
+        timestamp: Date.now(),
+      } as Parameters<typeof guarded.appendMessage>[0]);
+      guarded.appendMessage({
+        role: "toolResult",
+        toolCallId: id,
+        toolName: name,
+        content: [{ type: "text", text: "done" }],
+        details: { media: { mediaUrls: ["/tmp/result.png"] } },
+        isError: false,
+        timestamp: Date.now(),
+      } as Parameters<typeof guarded.appendMessage>[0]);
+    }
+
+    const authorizations = sm.getEntries().flatMap((entry) => {
+      if (entry.type !== "message" || entry.message.role !== "toolResult") {
+        return [];
+      }
+      return [
+        asNullableRecord(asNullableRecord(entry.message.details)?.media)
+          ?.localMediaReplayAuthorized,
+      ];
+    });
+    expect(authorizations).toEqual([false, true]);
+  });
+
   it("refreshes terminal run ownership when a guarded session manager is reused", async () => {
     const updates: InternalSessionTranscriptUpdate[] = [];
     listeners.push(onInternalSessionTranscriptUpdate((update) => updates.push(update)));
