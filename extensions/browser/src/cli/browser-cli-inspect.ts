@@ -165,6 +165,7 @@ export function registerBrowserInspectCommands(
         const timeout = leafTimeout ?? inheritOptionFromParent<string>(cmd, "timeout");
         const requestParent = timeout === undefined ? parent : { ...parent, timeout };
         const snapshotTimeout = timeout === undefined ? { timeoutMs: 20_000 } : undefined;
+        const snapshotTimeoutMs = timeout ?? 20_000;
         const query: Record<string, string | number | boolean | undefined> = {
           format,
           targetId: normalizeOptionalString(opts.targetId),
@@ -178,6 +179,7 @@ export function registerBrowserInspectCommands(
           urls: opts.urls ? true : undefined,
           mode,
           profile,
+          timeoutMs: snapshotTimeoutMs,
         };
         const result = await callBrowserRequest<SnapshotResult>(
           requestParent,

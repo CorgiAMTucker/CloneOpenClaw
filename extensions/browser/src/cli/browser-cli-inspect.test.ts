@@ -204,7 +204,11 @@ describe("browser cli snapshot defaults", () => {
 
     const [parent, params, extra] = sharedMocks.callBrowserRequest.mock.calls.at(-1) ?? [];
     expect(parent).toMatchObject({ timeout: "60000" });
-    expect(params).toMatchObject({ method: "GET", path: "/snapshot" });
+    expect(params).toMatchObject({
+      method: "GET",
+      path: "/snapshot",
+      query: { timeoutMs: "60000" },
+    });
     expect(extra).toBeUndefined();
   });
 
@@ -213,7 +217,11 @@ describe("browser cli snapshot defaults", () => {
 
     const [parent, params, extra] = sharedMocks.callBrowserRequest.mock.calls.at(-1) ?? [];
     expect(parent).toMatchObject({ timeout: "30000" });
-    expect(params).toMatchObject({ method: "GET", path: "/snapshot" });
+    expect(params).toMatchObject({
+      method: "GET",
+      path: "/snapshot",
+      query: { timeoutMs: 20_000 },
+    });
     expect(extra).toEqual({ timeoutMs: 20_000 });
   });
 
